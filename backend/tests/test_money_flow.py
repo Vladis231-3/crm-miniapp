@@ -189,6 +189,29 @@ class MoneyFlowEndpointTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 422, response.text)
 
+    def test_piggy_adjustments_include_signed_amount_and_details(self) -> None:
+        date = datetime.now().strftime("%d.%m.%Y")
+        period = {"date_from": date, "date_to": date}
+        baseline = self.get_money_flow(**period)["summary"]
+
+        for amount, purpose in ((125.5, "Излишек при пересчёте"), (-50.25, "Недостача при пересчёте")):
+            response = self.client.post(
+                "/api/owner/piggy-bank/adjust",
+                headers=self.auth_headers(self.owner_token),
+                json={"amount": amount, "purpose": purpose, "date": date, "resourceGroup": "wash"},
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            entry_id = f"mf-pb:{response.json()['id']}"
+            flow = self.get_money_flow(**period)
+            entry = next(item for item in flow["entries"] if item["id"] == entry_id)
+            self.assertEqual(entry["type"], "piggy_adjust")
+            self.assertEqual(entry["kind"], "move")
+            self.assertEqual(entry["piggyAdjustmentAmount"], amount)
+            self.assertEqual(entry["counterparty"], "wash")
+            self.assertEqual(entry["note"], purpose)
+            self.assertEqual(entry["date"], date)
+            self.assertEqual(flow["summary"]["cashBalance"], baseline["cashBalance"])
+
     # ── Приход выручки + распределение ──
 
     def test_booking_payment_entry_with_distribution(self) -> None:

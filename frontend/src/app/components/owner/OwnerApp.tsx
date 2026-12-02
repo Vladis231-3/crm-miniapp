@@ -203,6 +203,7 @@ interface MoneyFlowEntry {
   type: string;
   date: string; time: string;
   title: string; amount: number;
+  piggyAdjustmentAmount?: number | null;
   counterparty: string;
   method: string; methodLabel: string;
   note: string;
@@ -6863,27 +6864,48 @@ paymentSettled: false,
                           const meta = typeMeta[entry.type] ?? { color: kindColor[entry.kind] ?? '#94A3B8', label: entry.type };
                           const expanded = expandedFlowIds.has(entry.id);
                           const d = entry.distribution;
+                          const isPiggyAdjustment = entry.type === 'piggy_adjust';
+                          const expandable = Boolean(d) || isPiggyAdjustment;
+                          const adjustment = entry.piggyAdjustmentAmount;
+                          const adjustmentLabel = adjustment == null ? null : adjustment > 0 ? 'Увеличение остатка' : adjustment < 0 ? 'Уменьшение остатка' : 'Без изменения остатка';
+                          const amountLabel = isPiggyAdjustment && adjustment != null
+                            ? `${adjustment > 0 ? '+' : ''}${fmt(adjustment)}`
+                            : `${entry.kind === 'in' ? '+' : entry.kind === 'out' ? '-' : ''}${entry.amount.toLocaleString('ru-RU')} ₽`;
+                          const counterparty = isPiggyAdjustment && entry.counterparty ? piggyBankLabel(entry.counterparty) : entry.counterparty;
                           const distSum = d ? d.materialsCost + d.masterTotal + d.piggyDeposit + d.ownersTotal + d.outsourceTotal : 0;
                           return (
                             <div key={entry.id} className={`${glass} rounded-xl mb-1.5 overflow-hidden`}>
-                              <button onClick={() => d ? toggleFlowExpanded(entry.id) : undefined} className="w-full p-3 flex items-center gap-3 text-left" style={{ cursor: d ? 'pointer' : 'default' }}>
+                              <button type="button" onClick={expandable ? () => toggleFlowExpanded(entry.id) : undefined}
+                                aria-expanded={expandable ? expanded : undefined}
+                                className={`w-full p-3 flex items-center gap-3 text-left ${expandable ? 'cursor-pointer hover:bg-slate-500/10 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2' : 'cursor-default'}`}>
                                 <div className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0" style={{ background: `${meta.color}18` }}>
                                   {React.createElement(flowIcon(entry), { size: 16, strokeWidth: 1.75, style: { color: meta.color } })}
                                 </div>
                                 <div className="flex-1 min-w-0">
                                   <div className="text-sm font-medium truncate">{entry.title}</div>
                                   <div className={`text-[11px] ${sub} truncate`}>
-                                    {meta.label}{entry.methodLabel ? ` · ${entry.methodLabel}` : ''}{entry.counterparty ? ` · ${entry.counterparty}` : ''}
+                                    {isPiggyAdjustment ? counterparty : <>{meta.label}{entry.methodLabel ? ` · ${entry.methodLabel}` : ''}{counterparty ? ` · ${counterparty}` : ''}</>}
                                   </div>
                                   {d && <div className={`text-[11px] mt-0.5 ${expanded ? '' : sub}`} style={{ color: expanded ? primary : undefined }}>{expanded ? '▲ Скрыть цепочку' : '▼ Показать цепочку распределения'}</div>}
                                 </div>
                                 <div className="text-right shrink-0">
-                                  <div className="text-sm font-semibold tabular-nums" style={{ color: meta.color }}>
-                                    {entry.kind === 'in' ? '+' : entry.kind === 'out' ? '-' : ''}{entry.amount.toLocaleString('ru-RU')} ₽
+                                  <div className="flex items-center justify-end gap-1 text-sm font-semibold tabular-nums" style={{ color: isPiggyAdjustment ? undefined : meta.color }}>
+                                    {amountLabel}
+                                    {isPiggyAdjustment && (expanded ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />)}
                                   </div>
                                   {entry.time && <div className={`text-[11px] ${sub}`}>{entry.time}</div>}
                                 </div>
                               </button>
+                              {expanded && isPiggyAdjustment && (
+                                <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 border-t border-slate-400/15 px-3 py-3 text-xs">
+                                  <dt className={sub}>Дата операции</dt>
+                                  <dd>{entry.date}</dd>
+                                  {counterparty && <><dt className={sub}>Копилка</dt><dd className="break-words">{counterparty}</dd></>}
+                                  {adjustmentLabel && <><dt className={sub}>Изменение</dt><dd>{adjustmentLabel}</dd></>}
+                                  <dt className={sub}>Причина</dt>
+                                  <dd className="whitespace-pre-wrap break-words">{entry.note.trim() || 'Не указана'}</dd>
+                                </dl>
+                              )}
                               {expanded && d && (
                                 <div className="px-3 pb-3 pt-1 border-t" style={{ borderColor: 'rgba(148,163,184,0.12)' }}>
                                   <div className="space-y-1.5 mt-2">

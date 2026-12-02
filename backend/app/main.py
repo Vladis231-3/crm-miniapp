@@ -26400,6 +26400,7 @@ def get_owner_money_flow(
                 date=t.date,
                 title=titles[mapped],
                 amount=int(abs(t.amount or 0)),
+                piggyAdjustmentAmount=float(money(t.amount or 0)) if mapped == "piggy_adjust" else None,
                 counterparty=t.resource_group or "",
                 note=t.purpose or "",
                 createdAt=t.created_at,

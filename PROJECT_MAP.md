@@ -1,6 +1,6 @@
 # PROJECT_MAP — карта проекта
 
-> Автосгенерировано 2026-12-02 06:48 UTC. **НЕ РЕДАКТИРОВАТЬ ВРУЧНУЮ.**
+> Автосгенерировано 2026-12-02 06:50 UTC. **НЕ РЕДАКТИРОВАТЬ ВРУЧНУЮ.**
 
 **Обновление:**
 
@@ -13,7 +13,7 @@ python scripts/generate_project_map.py --install-hook  # git pre-commit хук (
 ## Статистика
 
 - Файлов кода: **502**
-- Строк кода: **181 718**
+- Строк кода: **181 765**
 - По расширениям: `.js`: 3, `.mjs`: 5, `.py`: 134, `.ts`: 42, `.tsx`: 318
 
 ## Архитектура
@@ -32,7 +32,7 @@ graph TD
 ## Дерево каталогов
 
 ```
-crm-outsource-push-2e698782b587432dbfb2411b56133aef/
+concept-piggy-push-1796194162550/
 ├── .github/
 │   └── workflows/
 │       └── ci.yml
@@ -823,7 +823,7 @@ crm-outsource-push-2e698782b587432dbfb2411b56133aef/
 - `_pull_one_calendardef _pull_one_calendar(db: Any, settings: Settings, conn: dict[str, Any]) -> dict[str, Any]: """Обратная синхронизация одного календаря. Возвращает свою статистику. result["ok"]=Fa` (стр. 1899)
 - `_pull_calendar_changes_impldef _pull_calendar_changes_impl(db: Any, settings: Settings) -> dict[str, Any]: result = _empty_pull_result() if not is_configured(settings, db):` (стр. 1953)
 
-### backend/app/main.py (29670 строк)
+### backend/app/main.py (29671 строк)
 
 Роуты (160):
 
@@ -967,27 +967,27 @@ crm-outsource-push-2e698782b587432dbfb2411b56133aef/
   `GET /api/owner/bookings-history/totals` -> `get_owner_bookings_history_totals` (декоратор: стр. 25453)
   `GET /api/owner/archive` -> `get_owner_archive` (декоратор: стр. 25654)
   `GET /api/owner/money-flow` -> `get_owner_money_flow` (декоратор: стр. 25982)
-  `GET /api/owner/bookings/{booking_id}/money-split` -> `get_owner_booking_money_split` (декоратор: стр. 26535)
-  `PUT /api/owner/bookings/{booking_id}/money-split` -> `update_owner_booking_money_split` (декоратор: стр. 26549)
-  `POST /api/admin/maintenance/repair-owner-shares` -> `repair_missing_owner_shares` (декоратор: стр. 26731)
-  `POST /api/admin/maintenance/recalc-money` -> `recalc_money_by_formulas` (декоратор: стр. 26795)
-  `GET /api/owner/workers/{worker_id}/salary-detail` -> `owner_worker_salary_detail` (декоратор: стр. 27283)
-  `GET /api/worker/salary-detail` -> `worker_my_salary_detail` (декоратор: стр. 27756)
-  `POST /api/owner/workers/{worker_id}/pay-salary` -> `owner_worker_pay_salary` (декоратор: стр. 28173)
-  `GET /api/owner/owners/salary-detail` -> `owner_salary_detail` (декоратор: стр. 28482)
-  `PATCH /api/owner/owners/{owner_id}/master-role` -> `set_owner_master_role` (декоратор: стр. 28755)
-  `POST /api/owner/owners/pay-salary` -> `owner_pay_salary` (декоратор: стр. 28782)
-  `POST /api/workers` -> `create_worker` (декоратор: стр. 29074)
-  `POST /api/workers/{worker_id}/reset-password` -> `reset_worker_password` (декоратор: стр. 29212)
-  `DELETE /api/workers/{worker_id}` -> `fire_worker` (декоратор: стр. 29272)
-  `GET /api/auth/session` -> `get_session_bootstrap` (декоратор: стр. 29468)
-  `GET /api/auth/role-preview` -> `get_role_preview` (декоратор: стр. 29482)
-  `POST /api/auth/role-preview` -> `set_role_preview` (декоратор: стр. 29497)
-  `GET /api/auth/consent/check` -> `check_consent` (декоратор: стр. 29549)
-  `POST /api/auth/consent` -> `record_consent` (декоратор: стр. 29561)
-  `GET /api/auth/sessions` -> `get_active_sessions` (декоратор: стр. 29585)
-  `POST /api/auth/logout` -> `logout` (декоратор: стр. 29593)
-  `POST /api/auth/change-password` -> `change_password` (декоратор: стр. 29606)
+  `GET /api/owner/bookings/{booking_id}/money-split` -> `get_owner_booking_money_split` (декоратор: стр. 26536)
+  `PUT /api/owner/bookings/{booking_id}/money-split` -> `update_owner_booking_money_split` (декоратор: стр. 26550)
+  `POST /api/admin/maintenance/repair-owner-shares` -> `repair_missing_owner_shares` (декоратор: стр. 26732)
+  `POST /api/admin/maintenance/recalc-money` -> `recalc_money_by_formulas` (декоратор: стр. 26796)
+  `GET /api/owner/workers/{worker_id}/salary-detail` -> `owner_worker_salary_detail` (декоратор: стр. 27284)
+  `GET /api/worker/salary-detail` -> `worker_my_salary_detail` (декоратор: стр. 27757)
+  `POST /api/owner/workers/{worker_id}/pay-salary` -> `owner_worker_pay_salary` (декоратор: стр. 28174)
+  `GET /api/owner/owners/salary-detail` -> `owner_salary_detail` (декоратор: стр. 28483)
+  `PATCH /api/owner/owners/{owner_id}/master-role` -> `set_owner_master_role` (декоратор: стр. 28756)
+  `POST /api/owner/owners/pay-salary` -> `owner_pay_salary` (декоратор: стр. 28783)
+  `POST /api/workers` -> `create_worker` (декоратор: стр. 29075)
+  `POST /api/workers/{worker_id}/reset-password` -> `reset_worker_password` (декоратор: стр. 29213)
+  `DELETE /api/workers/{worker_id}` -> `fire_worker` (декоратор: стр. 29273)
+  `GET /api/auth/session` -> `get_session_bootstrap` (декоратор: стр. 29469)
+  `GET /api/auth/role-preview` -> `get_role_preview` (декоратор: стр. 29483)
+  `POST /api/auth/role-preview` -> `set_role_preview` (декоратор: стр. 29498)
+  `GET /api/auth/consent/check` -> `check_consent` (декоратор: стр. 29550)
+  `POST /api/auth/consent` -> `record_consent` (декоратор: стр. 29562)
+  `GET /api/auth/sessions` -> `get_active_sessions` (декоратор: стр. 29586)
+  `POST /api/auth/logout` -> `logout` (декоратор: стр. 29594)
+  `POST /api/auth/change-password` -> `change_password` (декоратор: стр. 29607)
 ```
 
 Классы и функции (362):
@@ -1315,7 +1315,7 @@ crm-outsource-push-2e698782b587432dbfb2411b56133aef/
 - `downgradedef downgrade(version: str) -> None: """Downgrade отдельных версий не поддерживается. Рантайм-DDL (ADD COLUMN / backfill / CREATE INDEX) частично необратим без потери данных. Откат` (стр. 252)
 - `maindef main(argv: list[str]) -> int: from .database import engine as default_engine command = argv[1] if len(argv) > 1 else "plan" if command == "plan": print(json.dumps(plan(default_` (стр. 265)
 
-### backend/app/schemas.py (2955 строк)
+### backend/app/schemas.py (2956 строк)
 
 Классы и функции (269):
 
@@ -2826,9 +2826,9 @@ crm-outsource-push-2e698782b587432dbfb2411b56133aef/
 - `OwnerPaySalaryIdempotencyTest.test_duplicate_request_creates_single_payoutdef test_duplicate_request_creates_single_payout(self) -> None: owner_db_id = self._pending_owner_with_share() first = self._pay(owner_db_id, "owner-key-123") second = self._pay(ow` (стр. 912)
 - `OwnerPaySalaryIdempotencyTest.test_different_keys_create_separate_payoutsdef test_different_keys_create_separate_payouts(self) -> None: owner_db_id = self._pending_owner_with_share() first = self._pay(owner_db_id, "owner-key-a") second = self._pay(owner` (стр. 932)
 
-### backend/tests/test_money_flow.py (409 строк)
+### backend/tests/test_money_flow.py (432 строк)
 
-Классы и функции (22):
+Классы и функции (23):
 
 - `reset_app_modulesdef reset_app_modules() -> None: for name in list(sys.modules):` (стр. 21)
 - `build_init_datadef build_init_data(telegram_id: str) -> str: """Build Telegram init data that passes insecure validation (no HMAC).""" return urllib.parse.urlencode({"user": json.dumps({"id": int` (стр. 27)
@@ -2844,14 +2844,15 @@ crm-outsource-push-2e698782b587432dbfb2411b56133aef/
 - `MoneyFlowEndpointTests.get_money_flowdef get_money_flow(self, *, token: str | None = None, **params) -> dict: query = urllib.parse.urlencode(params) response = self.client.get( f"/api/owner/money-flow?{query}", header` (стр. 161)
 - `MoneyFlowEndpointTests.test_money_flow_requires_owner_roledef test_money_flow_requires_owner_role(self) -> None: response = self.client.get( "/api/owner/money-flow", headers=self.auth_headers(self.admin_token), ) self.assertEqual(response` (стр. 172)
 - `MoneyFlowEndpointTests.test_money_flow_rejects_invalid_datedef test_money_flow_rejects_invalid_date(self) -> None: response = self.client.get( "/api/owner/money-flow?date_from=not-a-date", headers=self.auth_headers(self.owner_token), ) sel` (стр. 185)
-- `MoneyFlowEndpointTests.test_booking_payment_entry_with_distributiondef test_booking_payment_entry_with_distribution(self) -> None: baseline = self.get_money_flow() booking = self.create_completed_booking(price=1200) data = self.get_money_flow() en` (стр. 194)
-- `MoneyFlowEndpointTests.test_credit_booking_is_not_cash_inflowdef test_credit_booking_is_not_cash_inflow(self) -> None: from app.database import SessionLocal from app.models import Booking baseline = self.get_money_flow() booking = self.creat` (стр. 227)
-- `MoneyFlowEndpointTests.test_unpaid_booking_marked_as_allocationdef test_unpaid_booking_marked_as_allocation(self) -> None: baseline = self.get_money_flow() booking = self.create_completed_booking(price=700, settled=False) data = self.get_money` (стр. 246)
-- `MoneyFlowEndpointTests.test_income_and_expense_entriesdef test_income_and_expense_entries(self) -> None: today = datetime.now().strftime("%d.%m.%Y") baseline = self.get_money_flow() income = self.client.post( "/api/owner/incomes", hea` (стр. 258)
-- `MoneyFlowEndpointTests.test_worker_payout_counts_oncedef test_worker_payout_counts_once(self) -> None: from app.database import SessionLocal from app.models import StaffUser self.create_completed_booking(price=3000) with SessionLocal` (стр. 288)
-- `MoneyFlowEndpointTests.test_bonus_visible_as_allocation_not_expensedef test_bonus_visible_as_allocation_not_expense(self) -> None: from app.database import SessionLocal from app.models import StaffUser with SessionLocal() as db: worker = db.scalar` (стр. 324)
-- `MoneyFlowEndpointTests.test_deposit_topup_is_inflowdef test_deposit_topup_is_inflow(self) -> None: from app.database import SessionLocal from app.models import Client client_id = f"c-{uuid4().hex[:12]}" client_name = "Депозит Клиен` (стр. 350)
-- `MoneyFlowEndpointTests.test_period_filtering_excludes_other_datesdef test_period_filtering_excludes_other_dates(self) -> None: booking = self.create_completed_booking(price=1200) old_date = (datetime.now() - timedelta(days=365)).strftime("%d.%m.` (стр. 389)
+- `MoneyFlowEndpointTests.test_piggy_adjustments_include_signed_amount_and_detailsdef test_piggy_adjustments_include_signed_amount_and_details(self) -> None: date = datetime.now().strftime("%d.%m.%Y") period = {"date_from": date, "date_to": date} baseline = self` (стр. 192)
+- `MoneyFlowEndpointTests.test_booking_payment_entry_with_distributiondef test_booking_payment_entry_with_distribution(self) -> None: baseline = self.get_money_flow() booking = self.create_completed_booking(price=1200) data = self.get_money_flow() en` (стр. 217)
+- `MoneyFlowEndpointTests.test_credit_booking_is_not_cash_inflowdef test_credit_booking_is_not_cash_inflow(self) -> None: from app.database import SessionLocal from app.models import Booking baseline = self.get_money_flow() booking = self.creat` (стр. 250)
+- `MoneyFlowEndpointTests.test_unpaid_booking_marked_as_allocationdef test_unpaid_booking_marked_as_allocation(self) -> None: baseline = self.get_money_flow() booking = self.create_completed_booking(price=700, settled=False) data = self.get_money` (стр. 269)
+- `MoneyFlowEndpointTests.test_income_and_expense_entriesdef test_income_and_expense_entries(self) -> None: today = datetime.now().strftime("%d.%m.%Y") baseline = self.get_money_flow() income = self.client.post( "/api/owner/incomes", hea` (стр. 281)
+- `MoneyFlowEndpointTests.test_worker_payout_counts_oncedef test_worker_payout_counts_once(self) -> None: from app.database import SessionLocal from app.models import StaffUser self.create_completed_booking(price=3000) with SessionLocal` (стр. 311)
+- `MoneyFlowEndpointTests.test_bonus_visible_as_allocation_not_expensedef test_bonus_visible_as_allocation_not_expense(self) -> None: from app.database import SessionLocal from app.models import StaffUser with SessionLocal() as db: worker = db.scalar` (стр. 347)
+- `MoneyFlowEndpointTests.test_deposit_topup_is_inflowdef test_deposit_topup_is_inflow(self) -> None: from app.database import SessionLocal from app.models import Client client_id = f"c-{uuid4().hex[:12]}" client_name = "Депозит Клиен` (стр. 373)
+- `MoneyFlowEndpointTests.test_period_filtering_excludes_other_datesdef test_period_filtering_excludes_other_dates(self) -> None: booking = self.create_completed_booking(price=1200) old_date = (datetime.now() - timedelta(days=365)).strftime("%d.%m.` (стр. 412)
 
 ### backend/tests/test_money_matrix.py (843 строк)
 
@@ -4731,208 +4732,208 @@ crm-outsource-push-2e698782b587432dbfb2411b56133aef/
 - `totals` (стр. 145) — локальный
 - `isRealCard` (стр. 154) — локальный
 
-### frontend/src/app/components/owner/OwnerApp.tsx (13895 строк)
+### frontend/src/app/components/owner/OwnerApp.tsx (13917 строк)
 
 - `stockCategoryIdsWithDescendants` (стр. 56) — локальный
 - `map` (стр. 57) — локальный
 - `queue` (стр. 60) — локальный
 - `visited` (стр. 61) — локальный
-- `EXPENSE_CATEGORIES` (стр. 334) — локальный
-- `STOCK_UNITS` (стр. 345) — локальный
-- `SERVICE_TYPE_OPTIONS` (стр. 346) — локальный
-- `ownerBookingStatusRequiresScheduledSlot` (стр. 357) — локальный
-- `employeeRoleLabel` (стр. 360) — локальный
-- `ownerServiceResourceGroup` (стр. 366) — локальный
-- `ownerBookingBoxes` (стр. 370) — локальный
-- `ownerLocationLabel` (стр. 378) — локальный
-- `parseOwnerBookingMinutes` (стр. 382) — локальный
-- `match` (стр. 383) — локальный
-- `hours` (стр. 385) — локальный
-- `minutes` (стр. 386) — локальный
-- `formatSlotMinutesLabel` (стр. 391) — локальный
-- `safe` (стр. 392) — локальный
-- `dayShift` (стр. 393) — локальный
-- `minutesOfDay` (стр. 394) — локальный
-- `label` (стр. 395) — локальный
-- `OWNER_CALENDAR_WEEKDAYS` (стр. 399) — локальный
-- `OWNER_CALENDAR_MONTHS` (стр. 400) — локальный
-- `OWNER_CALENDAR_DEFAULT_OPEN` (стр. 404) — локальный
-- `OWNER_CALENDAR_DEFAULT_CLOSE` (стр. 405) — локальный
-- `ownerScheduleTimeToMinutes` (стр. 407) — локальный
-- `ownerMonthTitle` (стр. 411) — локальный
-- `ownerBuildMonthCells` (стр. 415) — локальный
-- `year` (стр. 416) — локальный
-- `month` (стр. 417) — локальный
-- `first` (стр. 418) — локальный
-- `offset` (стр. 419) — локальный
-- `daysInMonth` (стр. 420) — локальный
-- `date` (стр. 426) — локальный
-- `ownerCalendarDayHours` (стр. 435) — локальный
-- `parsedDate` (стр. 436) — локальный
-- `daySchedule` (стр. 440) — локальный
-- `open` (стр. 444) — локальный
-- `close` (стр. 445) — локальный
-- `OWNER_CALENDAR_LOAD_COLORS` (стр. 449) — локальный
-- `ownerCalendarLoadTone` (стр. 455) — локальный
-- `ratio` (стр. 457) — локальный
-- `ownerGroupBookingsByHour` (стр. 467) — локальный
-- `timed` (стр. 472) — локальный
-- `hourLabel` (стр. 475) — локальный
-- `slotEnd` (стр. 476) — локальный
-- `slotBookings` (стр. 477) — локальный
-- `start` (стр. 479) — локальный
-- `ownerOpenBookingDetail` (стр. 491) — локальный
-- `piggyDepositLabel` (стр. 502) — локальный
-- `p` (стр. 503) — локальный
-- `pct` (стр. 506) — локальный
-- `ownerBookingBlocksBox` (стр. 513) — локальный
-- `nextStart` (стр. 516) — локальный
-- `existingStart` (стр. 517) — локальный
-- `nextEnd` (стр. 519) — локальный
-- `existingEnd` (стр. 520) — локальный
-- `ownerPickDefaultBookingBox` (стр. 524) — локальный
-- `resourceGroup` (стр. 533) — локальный
-- `preferred` (стр. 534) — локальный
-- `fallback` (стр. 535) — локальный
-- `candidates` (стр. 536) — локальный
-- `serviceResourceGroupForCategory` (стр. 541) — локальный
-- `numberInputValue` (стр. 545) — локальный
-- `defaultPiggyGroup` (стр. 561) — локальный
-- `rg` (стр. 562) — локальный
-- `ORDER_STEPS` (стр. 567) — локальный
-- `serviceMoneySummary` (стр. 589) — локальный
-- `piggyTargetLabel` (стр. 590) — локальный
-- `master` (стр. 594) — локальный
-- `piggy` (стр. 599) — локальный
-- `owners` (стр. 610) — локальный
-- `previewServiceSplit` (стр. 618) — локальный
-- `materials` (стр. 623) — локальный
-- `net` (стр. 624) — локальный
-- `order` (стр. 625) — локальный
-- `pipeline` (стр. 626) — локальный
-- `piggyType` (стр. 627) — локальный
-- `computeMaster` (стр. 634) — локальный
-- `cap` (стр. 636) — локальный
-- `computePiggy` (стр. 645) — локальный
-- `grp` (стр. 650) — локальный
-- `m` (стр. 655) — локальный
-- `p` (стр. 657) — локальный
-- `afterMasterPiggy` (стр. 662) — локальный
-- `m` (стр. 681) — локальный
-- `p` (стр. 685) — локальный
-- `claimed` (стр. 690) — локальный
-- `numberFromInput` (стр. 716) — локальный
-- `parseDecimalInput` (стр. 721) — локальный
-- `normalized` (стр. 722) — локальный
-- `parsed` (стр. 723) — локальный
-- `isValidAmountInput` (стр. 727) — локальный
-- `n` (стр. 728) — локальный
-- `toISODate` (стр. 732) — локальный
-- `parsed` (стр. 733) — локальный
-- `y` (стр. 735) — локальный
-- `m` (стр. 736) — локальный
-- `d` (стр. 737) — локальный
-- `TIME_SLOTS` (стр. 741) — локальный
-- `h` (стр. 742) — локальный
-- `m` (стр. 743) — локальный
-- `OwnerPayoutWeightsEditor` (стр. 750) — локальный
-- `total` (стр. 768) — локальный
-- `save` (стр. 769) — локальный
-- `body` (стр. 773) — локальный
-- `saved` (стр. 778) — локальный
-- `w` (стр. 802) — локальный
-- `share` (стр. 803) — локальный
-- `OwnerApp` (стр. 835)
-- `isAccountant` (стр. 905) — локальный
-- `modalMaxHeight` (стр. 906) — локальный
-- `financeRoleTitle` (стр. 907) — локальный
-- `financeNotificationRole` (стр. 908) — локальный
-- `__nowRpt` (стр. 991) — локальный
-- `__dowRpt` (стр. 992) — локальный
-- `__monRpt` (стр. 993) — локальный
-- `__sunRpt` (стр. 994) — локальный
-- `newPayRequestId` (стр. 1009) — локальный
-- `piggyWithdrawRequestIdRef` (стр. 1018) — локальный
-- `piggyAdjustRequestIdRef` (стр. 1020) — локальный
-- `piggyDepositRequestIdRef` (стр. 1021) — локальный
-- `entryRequestIdRef` (стр. 1074) — локальный
-- `salaryBookingsRef` (стр. 1091) — локальный
-- `salaryPayoutRef` (стр. 1092) — локальный
-- `salaryHistoryRef` (стр. 1093) — локальный
-- `flashSalaryForm` (стр. 1095) — локальный
-- `el` (стр. 1098) — локальный
-- `input` (стр. 1101) — локальный
-- `outsourcersApi` (стр. 1112) — локальный
-- `today` (стр. 1248) — локальный
-- `previewDraftRef` (стр. 1277) — локальный
-- `simDraftRef` (стр. 1278) — локальный
-- `addSimDop` (стр. 1291) — локальный
-- `patchSimDop` (стр. 1296) — локальный
-- `removeSimDop` (стр. 1298) — локальный
-- `pd` (стр. 1301) — локальный
-- `sd` (стр. 1306) — локальный
-- `t` (стр. 1312) — локальный
-- `clearOwnerResetFlow` (стр. 1426) — локальный
-- `nextBoxes` (стр. 1449) — локальный
-- `params` (стр. 1487) — локальный
-- `params` (стр. 1502) — локальный
-- `handlePayOwnerSalary` (стр. 1513) — локальный
-- `amount` (стр. 1514) — локальный
-- `updated` (стр. 1533) — локальный
-- `handleToggleOwnerMasterRole` (стр. 1541) — локальный
-- `params` (стр. 1546) — локальный
-- `updated` (стр. 1551) — локальный
-- `loadPiggyBank` (стр. 1562) — локальный
-- `params` (стр. 1566) — локальный
-- `qs` (стр. 1569) — локальный
-- `data` (стр. 1571) — локальный
-- `loadWallet` (стр. 1579) — локальный
-- `params` (стр. 1583) — локальный
-- `qs` (стр. 1586) — локальный
-- `data` (стр. 1588) — локальный
-- `handlePiggyWithdraw` (стр. 1594) — локальный
-- `f` (стр. 1595) — локальный
-- `amount` (стр. 1598) — локальный
-- `buyerLabel` (стр. 1630) — локальный
-- `segmentLabel` (стр. 1633) — локальный
-- `toastMsg` (стр. 1634) — локальный
-- `openPiggyWithdraw` (стр. 1649) — локальный
-- `handlePiggyBankExport` (стр. 1656) — локальный
-- `openPiggyAdjust` (стр. 1667) — локальный
-- `current` (стр. 1668) — локальный
-- `currentPrecise` (стр. 1672) — локальный
-- `handlePiggyAdjust` (стр. 1680) — локальный
-- `newBalance` (стр. 1681) — локальный
-- `delta` (стр. 1684) — локальный
-- `openPiggyDeposit` (стр. 1721) — локальный
-- `handlePiggyDeposit` (стр. 1727) — локальный
-- `amount` (стр. 1728) — локальный
-- `target` (стр. 1731) — локальный
-- `handlePiggyDeleteTx` (стр. 1759) — локальный
-- `syncCountdown` (стр. 1818) — локальный
-- `diffMs` (стр. 1819) — локальный
-- `intervalId` (стр. 1824) — локальный
-- `handleOpenShiftForMasters` (стр. 1854) — локальный
-- `saved` (стр. 1863) — локальный
-- `ownerNotifications` (стр. 1879) — локальный
-- `unreadCount` (стр. 1880) — локальный
-- `completedBookings` (стр. 1881) — локальный
-- `todayBookings` (стр. 1882) — локальный
-- `activeMasters` (стр. 1884) — локальный
-- `broadcastTargets` (стр. 1888) — локальный
-- `masterCameOutTodayAt` (стр. 1893) — локальный
-- `times` (стр. 1894) — локальный
-- `mastersCameOutToday` (стр. 1903) — локальный
-- `vv` (стр. 1907) — локальный
-- `handler` (стр. 1909) — локальный
-- `el` (стр. 1910) — локальный
-- `bookingFormBoxes` (стр. 1917) — локальный
-- `bookingFormLocationLabel` (стр. 1918) — локальный
-- `editBookingLocationLabel` (стр. 1919) — локальный
-- `todayRevenue` (стр. 1920) — локальный
-- `now` (стр. 1923) — локальный
-- `dayOfWeek` (стр. 1924) — локальный
-- `diffToSaturday` (стр. 1925) — локальный
+- `EXPENSE_CATEGORIES` (стр. 335) — локальный
+- `STOCK_UNITS` (стр. 346) — локальный
+- `SERVICE_TYPE_OPTIONS` (стр. 347) — локальный
+- `ownerBookingStatusRequiresScheduledSlot` (стр. 358) — локальный
+- `employeeRoleLabel` (стр. 361) — локальный
+- `ownerServiceResourceGroup` (стр. 367) — локальный
+- `ownerBookingBoxes` (стр. 371) — локальный
+- `ownerLocationLabel` (стр. 379) — локальный
+- `parseOwnerBookingMinutes` (стр. 383) — локальный
+- `match` (стр. 384) — локальный
+- `hours` (стр. 386) — локальный
+- `minutes` (стр. 387) — локальный
+- `formatSlotMinutesLabel` (стр. 392) — локальный
+- `safe` (стр. 393) — локальный
+- `dayShift` (стр. 394) — локальный
+- `minutesOfDay` (стр. 395) — локальный
+- `label` (стр. 396) — локальный
+- `OWNER_CALENDAR_WEEKDAYS` (стр. 400) — локальный
+- `OWNER_CALENDAR_MONTHS` (стр. 401) — локальный
+- `OWNER_CALENDAR_DEFAULT_OPEN` (стр. 405) — локальный
+- `OWNER_CALENDAR_DEFAULT_CLOSE` (стр. 406) — локальный
+- `ownerScheduleTimeToMinutes` (стр. 408) — локальный
+- `ownerMonthTitle` (стр. 412) — локальный
+- `ownerBuildMonthCells` (стр. 416) — локальный
+- `year` (стр. 417) — локальный
+- `month` (стр. 418) — локальный
+- `first` (стр. 419) — локальный
+- `offset` (стр. 420) — локальный
+- `daysInMonth` (стр. 421) — локальный
+- `date` (стр. 427) — локальный
+- `ownerCalendarDayHours` (стр. 436) — локальный
+- `parsedDate` (стр. 437) — локальный
+- `daySchedule` (стр. 441) — локальный
+- `open` (стр. 445) — локальный
+- `close` (стр. 446) — локальный
+- `OWNER_CALENDAR_LOAD_COLORS` (стр. 450) — локальный
+- `ownerCalendarLoadTone` (стр. 456) — локальный
+- `ratio` (стр. 458) — локальный
+- `ownerGroupBookingsByHour` (стр. 468) — локальный
+- `timed` (стр. 473) — локальный
+- `hourLabel` (стр. 476) — локальный
+- `slotEnd` (стр. 477) — локальный
+- `slotBookings` (стр. 478) — локальный
+- `start` (стр. 480) — локальный
+- `ownerOpenBookingDetail` (стр. 492) — локальный
+- `piggyDepositLabel` (стр. 503) — локальный
+- `p` (стр. 504) — локальный
+- `pct` (стр. 507) — локальный
+- `ownerBookingBlocksBox` (стр. 514) — локальный
+- `nextStart` (стр. 517) — локальный
+- `existingStart` (стр. 518) — локальный
+- `nextEnd` (стр. 520) — локальный
+- `existingEnd` (стр. 521) — локальный
+- `ownerPickDefaultBookingBox` (стр. 525) — локальный
+- `resourceGroup` (стр. 534) — локальный
+- `preferred` (стр. 535) — локальный
+- `fallback` (стр. 536) — локальный
+- `candidates` (стр. 537) — локальный
+- `serviceResourceGroupForCategory` (стр. 542) — локальный
+- `numberInputValue` (стр. 546) — локальный
+- `defaultPiggyGroup` (стр. 562) — локальный
+- `rg` (стр. 563) — локальный
+- `ORDER_STEPS` (стр. 568) — локальный
+- `serviceMoneySummary` (стр. 590) — локальный
+- `piggyTargetLabel` (стр. 591) — локальный
+- `master` (стр. 595) — локальный
+- `piggy` (стр. 600) — локальный
+- `owners` (стр. 611) — локальный
+- `previewServiceSplit` (стр. 619) — локальный
+- `materials` (стр. 624) — локальный
+- `net` (стр. 625) — локальный
+- `order` (стр. 626) — локальный
+- `pipeline` (стр. 627) — локальный
+- `piggyType` (стр. 628) — локальный
+- `computeMaster` (стр. 635) — локальный
+- `cap` (стр. 637) — локальный
+- `computePiggy` (стр. 646) — локальный
+- `grp` (стр. 651) — локальный
+- `m` (стр. 656) — локальный
+- `p` (стр. 658) — локальный
+- `afterMasterPiggy` (стр. 663) — локальный
+- `m` (стр. 682) — локальный
+- `p` (стр. 686) — локальный
+- `claimed` (стр. 691) — локальный
+- `numberFromInput` (стр. 717) — локальный
+- `parseDecimalInput` (стр. 722) — локальный
+- `normalized` (стр. 723) — локальный
+- `parsed` (стр. 724) — локальный
+- `isValidAmountInput` (стр. 728) — локальный
+- `n` (стр. 729) — локальный
+- `toISODate` (стр. 733) — локальный
+- `parsed` (стр. 734) — локальный
+- `y` (стр. 736) — локальный
+- `m` (стр. 737) — локальный
+- `d` (стр. 738) — локальный
+- `TIME_SLOTS` (стр. 742) — локальный
+- `h` (стр. 743) — локальный
+- `m` (стр. 744) — локальный
+- `OwnerPayoutWeightsEditor` (стр. 751) — локальный
+- `total` (стр. 769) — локальный
+- `save` (стр. 770) — локальный
+- `body` (стр. 774) — локальный
+- `saved` (стр. 779) — локальный
+- `w` (стр. 803) — локальный
+- `share` (стр. 804) — локальный
+- `OwnerApp` (стр. 836)
+- `isAccountant` (стр. 906) — локальный
+- `modalMaxHeight` (стр. 907) — локальный
+- `financeRoleTitle` (стр. 908) — локальный
+- `financeNotificationRole` (стр. 909) — локальный
+- `__nowRpt` (стр. 992) — локальный
+- `__dowRpt` (стр. 993) — локальный
+- `__monRpt` (стр. 994) — локальный
+- `__sunRpt` (стр. 995) — локальный
+- `newPayRequestId` (стр. 1010) — локальный
+- `piggyWithdrawRequestIdRef` (стр. 1019) — локальный
+- `piggyAdjustRequestIdRef` (стр. 1021) — локальный
+- `piggyDepositRequestIdRef` (стр. 1022) — локальный
+- `entryRequestIdRef` (стр. 1075) — локальный
+- `salaryBookingsRef` (стр. 1092) — локальный
+- `salaryPayoutRef` (стр. 1093) — локальный
+- `salaryHistoryRef` (стр. 1094) — локальный
+- `flashSalaryForm` (стр. 1096) — локальный
+- `el` (стр. 1099) — локальный
+- `input` (стр. 1102) — локальный
+- `outsourcersApi` (стр. 1113) — локальный
+- `today` (стр. 1249) — локальный
+- `previewDraftRef` (стр. 1278) — локальный
+- `simDraftRef` (стр. 1279) — локальный
+- `addSimDop` (стр. 1292) — локальный
+- `patchSimDop` (стр. 1297) — локальный
+- `removeSimDop` (стр. 1299) — локальный
+- `pd` (стр. 1302) — локальный
+- `sd` (стр. 1307) — локальный
+- `t` (стр. 1313) — локальный
+- `clearOwnerResetFlow` (стр. 1427) — локальный
+- `nextBoxes` (стр. 1450) — локальный
+- `params` (стр. 1488) — локальный
+- `params` (стр. 1503) — локальный
+- `handlePayOwnerSalary` (стр. 1514) — локальный
+- `amount` (стр. 1515) — локальный
+- `updated` (стр. 1534) — локальный
+- `handleToggleOwnerMasterRole` (стр. 1542) — локальный
+- `params` (стр. 1547) — локальный
+- `updated` (стр. 1552) — локальный
+- `loadPiggyBank` (стр. 1563) — локальный
+- `params` (стр. 1567) — локальный
+- `qs` (стр. 1570) — локальный
+- `data` (стр. 1572) — локальный
+- `loadWallet` (стр. 1580) — локальный
+- `params` (стр. 1584) — локальный
+- `qs` (стр. 1587) — локальный
+- `data` (стр. 1589) — локальный
+- `handlePiggyWithdraw` (стр. 1595) — локальный
+- `f` (стр. 1596) — локальный
+- `amount` (стр. 1599) — локальный
+- `buyerLabel` (стр. 1631) — локальный
+- `segmentLabel` (стр. 1634) — локальный
+- `toastMsg` (стр. 1635) — локальный
+- `openPiggyWithdraw` (стр. 1650) — локальный
+- `handlePiggyBankExport` (стр. 1657) — локальный
+- `openPiggyAdjust` (стр. 1668) — локальный
+- `current` (стр. 1669) — локальный
+- `currentPrecise` (стр. 1673) — локальный
+- `handlePiggyAdjust` (стр. 1681) — локальный
+- `newBalance` (стр. 1682) — локальный
+- `delta` (стр. 1685) — локальный
+- `openPiggyDeposit` (стр. 1722) — локальный
+- `handlePiggyDeposit` (стр. 1728) — локальный
+- `amount` (стр. 1729) — локальный
+- `target` (стр. 1732) — локальный
+- `handlePiggyDeleteTx` (стр. 1760) — локальный
+- `syncCountdown` (стр. 1819) — локальный
+- `diffMs` (стр. 1820) — локальный
+- `intervalId` (стр. 1825) — локальный
+- `handleOpenShiftForMasters` (стр. 1855) — локальный
+- `saved` (стр. 1864) — локальный
+- `ownerNotifications` (стр. 1880) — локальный
+- `unreadCount` (стр. 1881) — локальный
+- `completedBookings` (стр. 1882) — локальный
+- `todayBookings` (стр. 1883) — локальный
+- `activeMasters` (стр. 1885) — локальный
+- `broadcastTargets` (стр. 1889) — локальный
+- `masterCameOutTodayAt` (стр. 1894) — локальный
+- `times` (стр. 1895) — локальный
+- `mastersCameOutToday` (стр. 1904) — локальный
+- `vv` (стр. 1908) — локальный
+- `handler` (стр. 1910) — локальный
+- `el` (стр. 1911) — локальный
+- `bookingFormBoxes` (стр. 1918) — локальный
+- `bookingFormLocationLabel` (стр. 1919) — локальный
+- `editBookingLocationLabel` (стр. 1920) — локальный
+- `todayRevenue` (стр. 1921) — локальный
+- `now` (стр. 1924) — локальный
+- `dayOfWeek` (стр. 1925) — локальный
+- `diffToSaturday` (стр. 1926) — локальный
 
 ### frontend/src/app/components/owner/OwnerCleanupSection.tsx (498 строк)
 
@@ -6081,18 +6082,18 @@ crm-outsource-push-2e698782b587432dbfb2411b56133aef/
 
 ## Недавно изменённые файлы
 
-- `frontend/src/app/components/owner/OwnerApp.tsx` (2026-12-02 09:48)
-- `frontend/src/app/components/shared/CancelReasonDialog.tsx` (2026-12-02 09:48)
-- `frontend/src/app/context/AppContext.tsx` (2026-12-02 09:48)
-- `frontend/src/app/components/admin/AdminApp.tsx` (2026-12-02 09:48)
-- `vercel.json` (2026-12-02 09:47)
-- `training/frontend/vercel.json` (2026-12-02 09:47)
-- `training/frontend/vite.config.ts` (2026-12-02 09:47)
-- `training/frontend/src/styles/theme.css` (2026-12-02 09:47)
-- `training/frontend/src/styles/fonts.css` (2026-12-02 09:47)
-- `training/frontend/src/styles/index.css` (2026-12-02 09:47)
-- `training/frontend/src/styles/tailwind.css` (2026-12-02 09:47)
-- `training/frontend/src/imports/pasted_text/telegram-webapp-design.txt` (2026-12-02 09:47)
-- `training/frontend/src/main.tsx` (2026-12-02 09:47)
-- `training/frontend/src/app/utils/useVisualViewport.ts` (2026-12-02 09:47)
-- `training/frontend/src/app/utils/validation.ts` (2026-12-02 09:47)
+- `backend/tests/test_money_flow.py` (2026-12-02 09:49)
+- `frontend/src/app/components/owner/OwnerApp.tsx` (2026-12-02 09:49)
+- `backend/app/schemas.py` (2026-12-02 09:49)
+- `backend/app/main.py` (2026-12-02 09:49)
+- `training/frontend/src/styles/tailwind.css` (2026-12-02 09:49)
+- `training/frontend/src/styles/theme.css` (2026-12-02 09:49)
+- `training/frontend/vercel.json` (2026-12-02 09:49)
+- `training/frontend/vite.config.ts` (2026-12-02 09:49)
+- `vercel.json` (2026-12-02 09:49)
+- `training/frontend/src/styles/index.css` (2026-12-02 09:49)
+- `training/frontend/src/styles/fonts.css` (2026-12-02 09:49)
+- `training/frontend/src/app/mocks/trainingStubs.ts` (2026-12-02 09:49)
+- `training/frontend/src/app/utils/complaints.ts` (2026-12-02 09:49)
+- `training/frontend/src/app/utils/date.ts` (2026-12-02 09:49)
+- `training/frontend/src/app/utils/useVisualViewport.ts` (2026-12-02 09:49)

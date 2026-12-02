@@ -2559,6 +2559,7 @@ class MoneyFlowEntry(BaseModel):
     time: str = ""
     title: str
     amount: int = 0  # всегда положительная сумма операции
+    piggyAdjustmentAmount: float | None = None  # изменение остатка копилки со знаком
     counterparty: str = ""  # от кого пришли / кому выплачено
     method: str = ""  # cash | transfer | invoice | credit
     methodLabel: str = ""
