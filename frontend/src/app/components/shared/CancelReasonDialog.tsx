@@ -124,13 +124,13 @@ type GuardedUpdates = { status?: string; cancelReason?: string; cancelComment?: 
  * (кнопка, селект статуса, форма редактирования) сначала спрашивает причину.
  * Диалог закрыли без выбора — бросает Error(CANCEL_ABORTED_MESSAGE), запись не меняется.
  */
-export function useCancelGuardedUpdate<U extends GuardedUpdates>(
+export function useCancelGuardedUpdate<U extends GuardedUpdates, T>(
   bookings: GuardedBooking[],
-  rawUpdate: (id: string, updates: U) => Promise<void>,
+  rawUpdate: (id: string, updates: U) => Promise<T>,
 ) {
   const { askCancelReason, cancelReasonDialog } = useCancelReasonDialog();
 
-  const updateBooking = async (id: string, updates: U): Promise<void> => {
+  const updateBooking = async (id: string, updates: U): Promise<T> => {
     const next = updates.status;
     if ((next === 'cancelled' || next === 'no_show') && updates.cancelReason === undefined) {
       const target = bookings.find((booking) => booking.id === id);

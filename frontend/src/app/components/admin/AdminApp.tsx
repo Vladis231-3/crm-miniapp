@@ -2255,7 +2255,10 @@ const [assignedWorkers, setAssignedWorkers] = useState<{ id: string; percent: nu
                     <BookingOutsourceEditor
                       api={outsourcersApi}
                       booking={selectedBooking}
-                      onSave={(patch) => updateBooking(selectedBooking.id, patch)}
+                      onSave={async (patch) => {
+                        const updated = await updateBooking(selectedBooking.id, patch);
+                        setSelectedBooking((current) => current?.id === updated.id ? updated : current);
+                      }}
                       inputCls={inputCls}
                       sub={sub}
                       primary="var(--primary-600)"

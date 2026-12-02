@@ -917,7 +917,7 @@ interface AppContextType {
   sendDepositExport: (clientId: string) => Promise<OwnerExportDelivery>;
   sendDepositExportAll: () => Promise<OwnerExportDelivery>;
   addBooking: (booking: BookingCreateInput) => Promise<Booking>;
-  updateBooking: (id: string, updates: BookingUpdateInput) => Promise<void>;
+  updateBooking: (id: string, updates: BookingUpdateInput) => Promise<Booking>;
   deleteBooking: (id: string) => Promise<void>;
   addBookingService: (bookingId: string, service: Omit<BookingServiceItem, 'serviceId'> & { serviceId: string }) => Promise<Booking>;
   addBookingAdditionalService: (bookingId: string, service: AddAdditionalServiceInput) => Promise<Booking>;
@@ -1541,6 +1541,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           : client
       )));
     }
+    return updated;
   }
 
   async function deleteBooking(id: string) {

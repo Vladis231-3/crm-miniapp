@@ -1,6 +1,6 @@
 # PROJECT_MAP — карта проекта
 
-> Автосгенерировано 2026-11-23 14:25 UTC. **НЕ РЕДАКТИРОВАТЬ ВРУЧНУЮ.**
+> Автосгенерировано 2026-12-02 06:48 UTC. **НЕ РЕДАКТИРОВАТЬ ВРУЧНУЮ.**
 
 **Обновление:**
 
@@ -12,9 +12,9 @@ python scripts/generate_project_map.py --install-hook  # git pre-commit хук (
 
 ## Статистика
 
-- Файлов кода: **550**
-- Строк кода: **193 114**
-- По расширениям: `.js`: 3, `.mjs`: 9, `.py`: 178, `.ts`: 42, `.tsx`: 318
+- Файлов кода: **502**
+- Строк кода: **181 718**
+- По расширениям: `.js`: 3, `.mjs`: 5, `.py`: 134, `.ts`: 42, `.tsx`: 318
 
 ## Архитектура
 
@@ -32,144 +32,12 @@ graph TD
 ## Дерево каталогов
 
 ```
-concept1.0/
+crm-outsource-push-2e698782b587432dbfb2411b56133aef/
 ├── .github/
 │   └── workflows/
 │       └── ci.yml
-├── .mcacp/
-│   └── dsh/
-│       └── sessions/
-│           └── 33dbd8ef-f201-4aa2-a2f6-8753298304b1.json
 ├── .postman/
 │   └── resources.yaml
-├── .skill-staging/
-│   ├── ui-styling/
-│   │   ├── canvas-fonts/
-│   │   │   ├── ArsenalSC-OFL.txt
-│   │   │   ├── BigShoulders-OFL.txt
-│   │   │   ├── Boldonse-OFL.txt
-│   │   │   ├── BricolageGrotesque-OFL.txt
-│   │   │   ├── CrimsonPro-OFL.txt
-│   │   │   ├── DMMono-OFL.txt
-│   │   │   ├── EricaOne-OFL.txt
-│   │   │   ├── GeistMono-OFL.txt
-│   │   │   ├── Gloock-OFL.txt
-│   │   │   ├── IBMPlexMono-OFL.txt
-│   │   │   ├── InstrumentSans-OFL.txt
-│   │   │   ├── Italiana-OFL.txt
-│   │   │   ├── JetBrainsMono-OFL.txt
-│   │   │   ├── Jura-OFL.txt
-│   │   │   ├── LibreBaskerville-OFL.txt
-│   │   │   ├── Lora-OFL.txt
-│   │   │   ├── NationalPark-OFL.txt
-│   │   │   ├── NothingYouCouldDo-OFL.txt
-│   │   │   ├── Outfit-OFL.txt
-│   │   │   ├── PixelifySans-OFL.txt
-│   │   │   ├── PoiretOne-OFL.txt
-│   │   │   ├── RedHatMono-OFL.txt
-│   │   │   ├── Silkscreen-OFL.txt
-│   │   │   ├── SmoochSans-OFL.txt
-│   │   │   ├── Tektur-OFL.txt
-│   │   │   ├── WorkSans-OFL.txt
-│   │   │   └── YoungSerif-OFL.txt
-│   │   ├── references/
-│   │   │   ├── canvas-design-system.md
-│   │   │   ├── shadcn-accessibility.md
-│   │   │   ├── shadcn-components.md
-│   │   │   ├── shadcn-theming.md
-│   │   │   ├── tailwind-customization.md
-│   │   │   ├── tailwind-responsive.md
-│   │   │   └── tailwind-utilities.md
-│   │   ├── scripts/
-│   │   │   ├── tests/
-│   │   │   │   ├── coverage-ui.json
-│   │   │   │   ├── requirements.txt
-│   │   │   │   ├── test_shadcn_add.py
-│   │   │   │   └── test_tailwind_config_gen.py
-│   │   │   ├── .coverage
-│   │   │   ├── requirements.txt
-│   │   │   ├── shadcn_add.py
-│   │   │   └── tailwind_config_gen.py
-│   │   ├── LICENSE.txt
-│   │   └── SKILL.md
-│   └── ui-ux-pro-max/
-│       ├── data/
-│       │   ├── stacks/
-│       │   │   ├── angular.csv
-│       │   │   ├── astro.csv
-│       │   │   ├── avalonia.csv
-│       │   │   ├── flutter.csv
-│       │   │   ├── html-tailwind.csv
-│       │   │   ├── javafx.csv
-│       │   │   ├── jetpack-compose.csv
-│       │   │   ├── laravel.csv
-│       │   │   ├── nextjs.csv
-│       │   │   ├── nuxt-ui.csv
-│       │   │   ├── nuxtjs.csv
-│       │   │   ├── react-native.csv
-│       │   │   ├── react.csv
-│       │   │   ├── shadcn.csv
-│       │   │   ├── svelte.csv
-│       │   │   ├── swiftui.csv
-│       │   │   ├── threejs.csv
-│       │   │   ├── uno.csv
-│       │   │   ├── uwp.csv
-│       │   │   ├── vue.csv
-│       │   │   ├── winui.csv
-│       │   │   └── wpf.csv
-│       │   ├── app-interface.csv
-│       │   ├── catalog-summary.json
-│       │   ├── charts.csv
-│       │   ├── colors.csv
-│       │   ├── data-provenance.json
-│       │   ├── google-font-licenses.json
-│       │   ├── google-fonts.csv
-│       │   ├── icons.csv
-│       │   ├── landing.csv
-│       │   ├── motion.csv
-│       │   ├── phosphor-icons-upstream.json
-│       │   ├── products.csv
-│       │   ├── react-performance.csv
-│       │   ├── styles.csv
-│       │   ├── typography.csv
-│       │   ├── ui-reasoning.csv
-│       │   └── ux-guidelines.csv
-│       ├── references/
-│       │   ├── pro-rules.md
-│       │   └── quick-reference.md
-│       ├── scripts/
-│       │   ├── tests/
-│       │   │   ├── fixtures/
-│       │   │   │   ├── catalogs/
-│       │   │   │   │   ├── google-api.json
-│       │   │   │   │   ├── google-catalog.json
-│       │   │   │   │   ├── google-existing.csv
-│       │   │   │   │   ├── google-metadata.json
-│       │   │   │   │   ├── google-overrides.json
-│       │   │   │   │   ├── icons-curated.csv
-│       │   │   │   │   ├── phosphor-core.json
-│       │   │   │   │   ├── phosphor-package.json
-│       │   │   │   │   ├── phosphor-react-exports.json
-│       │   │   │   │   └── phosphor-react-package.json
-│       │   │   │   ├── relevance-baseline.json
-│       │   │   │   ├── relevance-cases.json
-│       │   │   │   └── relevance-thresholds.json
-│       │   │   ├── test_catalog_refresh.py
-│       │   │   ├── test_core.py
-│       │   │   ├── test_core_data_quality.py
-│       │   │   ├── test_data_contracts.py
-│       │   │   ├── test_design_system_mode.py
-│       │   │   ├── test_native_desktop_stack_freshness.py
-│       │   │   ├── test_relevance_evaluator.py
-│       │   │   ├── test_style_taxonomy.py
-│       │   │   ├── test_text_layout_resilience.py
-│       │   │   └── test_web_stack_freshness.py
-│       │   ├── core.py
-│       │   ├── design_system.py
-│       │   ├── reasoning_contract.py
-│       │   ├── search.py
-│       │   └── validate_data.py
-│       └── SKILL.md
 ├── api/
 │   └── index.py
 ├── audit/
@@ -529,9 +397,7 @@ concept1.0/
 │   │   │   ├── theme.css
 │   │   │   └── tokens.css
 │   │   └── main.tsx
-│   ├── .env.desktop
 │   ├── .env.example
-│   ├── .env.local
 │   ├── ATTRIBUTIONS.md
 │   ├── eslint.config.mjs
 │   ├── index.html
@@ -555,7 +421,6 @@ concept1.0/
 │   └── globals/
 │       └── workspace.globals.yaml
 ├── scripts/
-│   ├── .project-map-watch.lock
 │   ├── assert-safe-for-tunnel.ps1
 │   ├── generate_project_map.py
 │   ├── install-tunnel-watchdog-task.ps1
@@ -604,37 +469,7 @@ concept1.0/
 │   ├── postcss.config.mjs
 │   ├── README.md
 │   └── vite.config.ts
-├── showreel/
-│   ├── film90/
-│   │   ├── src/
-│   │   │   ├── bench.mjs
-│   │   │   ├── build.py
-│   │   │   ├── make_audio.py
-│   │   │   ├── probe.html
-│   │   │   ├── probe_floor.html
-│   │   │   ├── sheet.py
-│   │   │   └── still.mjs
-│   │   ├── film.template.html
-│   │   ├── film90.html
-│   │   ├── film90.vertical.html
-│   │   └── README.md
-│   ├── fonts/
-│   │   └── fonts.css
-│   ├── src/
-│   │   ├── build.py
-│   │   ├── fetch-fonts.py
-│   │   ├── make_audio.py
-│   │   ├── perf.mjs
-│   │   ├── reel.template.html
-│   │   ├── render.mjs
-│   │   └── sheet.py
-│   ├── README.md
-│   └── reel.html
 ├── training/
-│   ├── backend/
-│   │   └── data/
-│   │       ├── diag_asvc.py
-│   │       └── diag_asvc2.py
 │   └── frontend/
 │       ├── guidelines/
 │       │   └── Guidelines.md
@@ -710,9 +545,7 @@ concept1.0/
 │       │   │   ├── tailwind.css
 │       │   │   └── theme.css
 │       │   └── main.tsx
-│       ├── .env.desktop
 │       ├── .env.example
-│       ├── .env.local
 │       ├── .env.production
 │       ├── .gitignore
 │       ├── ATTRIBUTIONS.md
@@ -724,7 +557,7 @@ concept1.0/
 │       └── vite.config.ts
 ├── .dockerignore
 ├── .editorconfig
-├── .env.local
+├── .git
 ├── .gitignore
 ├── .pre-commit-config.yaml
 ├── .python-version
@@ -737,38 +570,7 @@ concept1.0/
 ├── DEPLOY_AMVERA.md
 ├── DEPLOY_RENDER_SUPABASE.md
 ├── DEPLOY_VERCEL.md
-├── diag_194.py
-├── diag_194.txt
-├── diag_194_audit.py
-├── diag_194_audit.txt
-├── diag_194_deep.py
-├── diag_194_deep.txt
-├── diag_194_pairs.py
-├── diag_194_pairs.txt
-├── diag_3772_traces.py
-├── diag_3772_traces.txt
-├── diag_backdated.py
-├── diag_backdated.txt
-├── diag_cheque_3772.py
-├── diag_cheque_3772.txt
-├── diag_duplicates.py
-├── diag_duplicates.txt
-├── diag_no_deposit.py
-├── diag_no_deposit.txt
-├── diag_odd_deposits.py
-├── diag_odd_deposits.txt
-├── diag_piggy_balance.py
-├── diag_piggy_deep.py
-├── diag_piggy_nov.py
-├── diag_piggy_report.txt
-├── diag_recent_22.py
-├── diag_recent_22.txt
-├── diag_recon.py
-├── diag_recon.txt
-├── diag_who_3772.py
-├── diag_who_3772.txt
 ├── Dockerfile
-├── piggy_reconciliation_2026-11-20.md
 ├── REDESIGN_PLAN.md
 ├── render.yaml
 ├── requirements.txt
@@ -4007,7 +3809,7 @@ concept1.0/
 - `App` (стр. 737)
 - `path` (стр. 739) — локальный
 
-### frontend/src/app/components/admin/AdminApp.tsx (3805 строк)
+### frontend/src/app/components/admin/AdminApp.tsx (3808 строк)
 
 - `stockCategoryIdsWithDescendants` (стр. 60) — локальный
 - `map` (стр. 61) — локальный
@@ -4929,7 +4731,7 @@ concept1.0/
 - `totals` (стр. 145) — локальный
 - `isRealCard` (стр. 154) — локальный
 
-### frontend/src/app/components/owner/OwnerApp.tsx (13892 строк)
+### frontend/src/app/components/owner/OwnerApp.tsx (13895 строк)
 
 - `stockCategoryIdsWithDescendants` (стр. 56) — локальный
 - `map` (стр. 57) — локальный
@@ -5720,7 +5522,7 @@ concept1.0/
 
 - `REFERRAL_SOURCES` (стр. 1)
 
-### frontend/src/app/context/AppContext.tsx (2277 строк)
+### frontend/src/app/context/AppContext.tsx (2278 строк)
 
 - `newClientRequestId` (стр. 274)
 - `g` (стр. 275) — локальный
@@ -5807,121 +5609,121 @@ concept1.0/
 - `nextClient` (стр. 1494) — локальный
 - `updateBooking` (стр. 1518) — локальный
 - `updated` (стр. 1519) — локальный
-- `deleteBooking` (стр. 1546) — локальный
-- `addBookingService` (стр. 1551) — локальный
-- `updated` (стр. 1552) — локальный
-- `addBookingAdditionalService` (стр. 1573) — локальный
-- `updated` (стр. 1574) — локальный
-- `updateBookingAdditionalService` (стр. 1595) — локальный
-- `updated` (стр. 1596) — локальный
-- `removeBookingAdditionalService` (стр. 1617) — локальный
-- `updated` (стр. 1618) — локальный
-- `addNotification` (стр. 1639) — локальный
-- `created` (стр. 1640) — локальный
-- `markNotificationRead` (стр. 1660) — локальный
-- `markAllNotificationsRead` (стр. 1665) — локальный
-- `refreshNotifications` (стр. 1679) — локальный
-- `list` (стр. 1680) — локальный
-- `sendWorkerBroadcast` (стр. 1684) — локальный
-- `body` (стр. 1685) — локальный
-- `result` (стр. 1686) — локальный
-- `takeNotificationToWork` (стр. 1691) — локальный
-- `updated` (стр. 1692) — локальный
-- `completeNotificationTask` (стр. 1696) — локальный
-- `updated` (стр. 1697) — локальный
-- `addStockItem` (стр. 1701) — локальный
-- `created` (стр. 1702) — локальный
-- `updateStockItem` (стр. 1706) — локальный
-- `updated` (стр. 1707) — локальный
-- `writeOffStock` (стр. 1711) — локальный
-- `updated` (стр. 1712) — локальный
-- `getWriteOffHistory` (стр. 1716) — локальный
-- `deleteStockItem` (стр. 1720) — локальный
-- `addStockCategory` (стр. 1725) — локальный
-- `created` (стр. 1726) — локальный
-- `updateStockCategory` (стр. 1730) — локальный
-- `updated` (стр. 1731) — локальный
-- `deleteStockCategory` (стр. 1735) — локальный
-- `addExpense` (стр. 1744) — локальный
-- `created` (стр. 1745) — локальный
-- `addIncome` (стр. 1749) — локальный
-- `created` (стр. 1750) — локальный
-- `updateExpense` (стр. 1754) — локальный
-- `updated` (стр. 1755) — локальный
-- `updateIncome` (стр. 1759) — локальный
-- `updated` (стр. 1760) — локальный
-- `addPenalty` (стр. 1764) — локальный
-- `revokePenalty` (стр. 1769) — локальный
-- `revokeAllPenalties` (стр. 1774) — локальный
-- `createTelegramLinkCode` (стр. 1779) — локальный
-- `created` (стр. 1780) — локальный
-- `downloadOwnerExport` (стр. 1784) — локальный
-- `fallback` (стр. 1785) — локальный
-- `qs` (стр. 1788) — локальный
-- `qstr` (стр. 1793) — локальный
-- `sendOwnerExportToTelegram` (стр. 1799) — локальный
-- `fallback` (стр. 1800) — локальный
-- `qs` (стр. 1803) — локальный
-- `qstr` (стр. 1808) — локальный
-- `sendOwnerSummaryReport` (стр. 1814) — локальный
-- `response` (стр. 1815) — локальный
-- `failedCount` (стр. 1819) — локальный
-- `dispatchOwnerReminders` (стр. 1825) — локальный
-- `saveServices` (стр. 1835) — локальный
-- `saveBoxes` (стр. 1840) — локальный
-- `saveSchedule` (стр. 1844) — локальный
-- `saveAdminProfile` (стр. 1848) — локальный
-- `saved` (стр. 1849) — локальный
-- `saveAdminNotificationSettings` (стр. 1853) — локальный
-- `saved` (стр. 1854) — локальный
-- `saveWorkerProfile` (стр. 1858) — локальный
-- `saved` (стр. 1859) — локальный
-- `normalized` (стр. 1860) — локальный
-- `saveWorkerNotificationSettings` (стр. 1867) — локальный
-- `saved` (стр. 1868) — локальный
-- `saveOwnerCompany` (стр. 1875) — локальный
-- `saved` (стр. 1876) — локальный
-- `saveOwnerNotificationSettings` (стр. 1880) — локальный
-- `saved` (стр. 1881) — локальный
-- `saveOwnerIntegrations` (стр. 1885) — локальный
-- `saved` (стр. 1886) — локальный
-- `saveOwnerSecurity` (стр. 1890) — локальный
-- `saved` (стр. 1891) — локальный
-- `saveWorkerSettings` (стр. 1895) — локальный
-- `saved` (стр. 1896) — локальный
-- `saveAdminWorkerPayroll` (стр. 1900) — локальный
-- `params` (стр. 1903) — локальный
-- `saved` (стр. 1908) — локальный
-- `normalized` (стр. 1909) — локальный
-- `nextWorker` (стр. 1911) — локальный
-- `setOwnerMasterRole` (стр. 1916) — локальный
-- `saved` (стр. 1917) — локальный
-- `normalized` (стр. 1918) — локальный
-- `exists` (стр. 1920) — локальный
-- `saveContent` (стр. 1927) — локальный
-- `saved` (стр. 1928) — локальный
-- `createPayrollEntry` (стр. 1932) — локальный
-- `checkConsent` (стр. 1937) — локальный
-- `response` (стр. 1938) — локальный
-- `submitConsent` (стр. 1942) — локальный
-- `listShiftChecklists` (стр. 1946) — локальный
-- `entries` (стр. 1947) — локальный
-- `submitShiftChecklist` (стр. 1951) — локальный
-- `entry` (стр. 1952) — локальный
-- `listAdminShiftInspections` (стр. 1959) — локальный
-- `entries` (стр. 1960) — локальный
-- `submitAdminShiftInspection` (стр. 1968) — локальный
-- `entry` (стр. 1975) — локальный
-- `openShiftForMasters` (стр. 1986) — локальный
-- `entry` (стр. 1987) — локальный
-- `hireWorker` (стр. 1998) — локальный
-- `created` (стр. 1999) — локальный
-- `normalized` (стр. 2000) — локальный
-- `fireWorker` (стр. 2010) — локальный
-- `resetWorkerPassword` (стр. 2015) — локальный
-- `changePassword` (стр. 2022) — локальный
-- `requestOwnerDatabaseReset` (стр. 2029) — локальный
-- `response` (стр. 2030) — локальный
+- `deleteBooking` (стр. 1547) — локальный
+- `addBookingService` (стр. 1552) — локальный
+- `updated` (стр. 1553) — локальный
+- `addBookingAdditionalService` (стр. 1574) — локальный
+- `updated` (стр. 1575) — локальный
+- `updateBookingAdditionalService` (стр. 1596) — локальный
+- `updated` (стр. 1597) — локальный
+- `removeBookingAdditionalService` (стр. 1618) — локальный
+- `updated` (стр. 1619) — локальный
+- `addNotification` (стр. 1640) — локальный
+- `created` (стр. 1641) — локальный
+- `markNotificationRead` (стр. 1661) — локальный
+- `markAllNotificationsRead` (стр. 1666) — локальный
+- `refreshNotifications` (стр. 1680) — локальный
+- `list` (стр. 1681) — локальный
+- `sendWorkerBroadcast` (стр. 1685) — локальный
+- `body` (стр. 1686) — локальный
+- `result` (стр. 1687) — локальный
+- `takeNotificationToWork` (стр. 1692) — локальный
+- `updated` (стр. 1693) — локальный
+- `completeNotificationTask` (стр. 1697) — локальный
+- `updated` (стр. 1698) — локальный
+- `addStockItem` (стр. 1702) — локальный
+- `created` (стр. 1703) — локальный
+- `updateStockItem` (стр. 1707) — локальный
+- `updated` (стр. 1708) — локальный
+- `writeOffStock` (стр. 1712) — локальный
+- `updated` (стр. 1713) — локальный
+- `getWriteOffHistory` (стр. 1717) — локальный
+- `deleteStockItem` (стр. 1721) — локальный
+- `addStockCategory` (стр. 1726) — локальный
+- `created` (стр. 1727) — локальный
+- `updateStockCategory` (стр. 1731) — локальный
+- `updated` (стр. 1732) — локальный
+- `deleteStockCategory` (стр. 1736) — локальный
+- `addExpense` (стр. 1745) — локальный
+- `created` (стр. 1746) — локальный
+- `addIncome` (стр. 1750) — локальный
+- `created` (стр. 1751) — локальный
+- `updateExpense` (стр. 1755) — локальный
+- `updated` (стр. 1756) — локальный
+- `updateIncome` (стр. 1760) — локальный
+- `updated` (стр. 1761) — локальный
+- `addPenalty` (стр. 1765) — локальный
+- `revokePenalty` (стр. 1770) — локальный
+- `revokeAllPenalties` (стр. 1775) — локальный
+- `createTelegramLinkCode` (стр. 1780) — локальный
+- `created` (стр. 1781) — локальный
+- `downloadOwnerExport` (стр. 1785) — локальный
+- `fallback` (стр. 1786) — локальный
+- `qs` (стр. 1789) — локальный
+- `qstr` (стр. 1794) — локальный
+- `sendOwnerExportToTelegram` (стр. 1800) — локальный
+- `fallback` (стр. 1801) — локальный
+- `qs` (стр. 1804) — локальный
+- `qstr` (стр. 1809) — локальный
+- `sendOwnerSummaryReport` (стр. 1815) — локальный
+- `response` (стр. 1816) — локальный
+- `failedCount` (стр. 1820) — локальный
+- `dispatchOwnerReminders` (стр. 1826) — локальный
+- `saveServices` (стр. 1836) — локальный
+- `saveBoxes` (стр. 1841) — локальный
+- `saveSchedule` (стр. 1845) — локальный
+- `saveAdminProfile` (стр. 1849) — локальный
+- `saved` (стр. 1850) — локальный
+- `saveAdminNotificationSettings` (стр. 1854) — локальный
+- `saved` (стр. 1855) — локальный
+- `saveWorkerProfile` (стр. 1859) — локальный
+- `saved` (стр. 1860) — локальный
+- `normalized` (стр. 1861) — локальный
+- `saveWorkerNotificationSettings` (стр. 1868) — локальный
+- `saved` (стр. 1869) — локальный
+- `saveOwnerCompany` (стр. 1876) — локальный
+- `saved` (стр. 1877) — локальный
+- `saveOwnerNotificationSettings` (стр. 1881) — локальный
+- `saved` (стр. 1882) — локальный
+- `saveOwnerIntegrations` (стр. 1886) — локальный
+- `saved` (стр. 1887) — локальный
+- `saveOwnerSecurity` (стр. 1891) — локальный
+- `saved` (стр. 1892) — локальный
+- `saveWorkerSettings` (стр. 1896) — локальный
+- `saved` (стр. 1897) — локальный
+- `saveAdminWorkerPayroll` (стр. 1901) — локальный
+- `params` (стр. 1904) — локальный
+- `saved` (стр. 1909) — локальный
+- `normalized` (стр. 1910) — локальный
+- `nextWorker` (стр. 1912) — локальный
+- `setOwnerMasterRole` (стр. 1917) — локальный
+- `saved` (стр. 1918) — локальный
+- `normalized` (стр. 1919) — локальный
+- `exists` (стр. 1921) — локальный
+- `saveContent` (стр. 1928) — локальный
+- `saved` (стр. 1929) — локальный
+- `createPayrollEntry` (стр. 1933) — локальный
+- `checkConsent` (стр. 1938) — локальный
+- `response` (стр. 1939) — локальный
+- `submitConsent` (стр. 1943) — локальный
+- `listShiftChecklists` (стр. 1947) — локальный
+- `entries` (стр. 1948) — локальный
+- `submitShiftChecklist` (стр. 1952) — локальный
+- `entry` (стр. 1953) — локальный
+- `listAdminShiftInspections` (стр. 1960) — локальный
+- `entries` (стр. 1961) — локальный
+- `submitAdminShiftInspection` (стр. 1969) — локальный
+- `entry` (стр. 1976) — локальный
+- `openShiftForMasters` (стр. 1987) — локальный
+- `entry` (стр. 1988) — локальный
+- `hireWorker` (стр. 1999) — локальный
+- `created` (стр. 2000) — локальный
+- `normalized` (стр. 2001) — локальный
+- `fireWorker` (стр. 2011) — локальный
+- `resetWorkerPassword` (стр. 2016) — локальный
+- `changePassword` (стр. 2023) — локальный
+- `requestOwnerDatabaseReset` (стр. 2030) — локальный
+- `response` (стр. 2031) — локальный
 
 ### frontend/src/app/hooks/useTelegramBackButton.ts (23 строк)
 
@@ -6276,37 +6078,21 @@ concept1.0/
 - `scripts/generate_project_map.py`
 - `scripts/repair_source_mojibake.py`
 - `app.py`
-- `diag_194.py`
-- `diag_194_audit.py`
-- `diag_194_deep.py`
-- `diag_194_pairs.py`
-- `diag_3772_traces.py`
-- `diag_backdated.py`
-- `diag_cheque_3772.py`
-- `diag_duplicates.py`
-- `diag_no_deposit.py`
-- `diag_odd_deposits.py`
-- `diag_piggy_balance.py`
-- `diag_piggy_deep.py`
-- `diag_piggy_nov.py`
-- `diag_recent_22.py`
-- `diag_recon.py`
-- `diag_who_3772.py`
 
 ## Недавно изменённые файлы
 
-- `backend/tests/test_booking_logic.py` (2026-11-23 17:23)
-- `frontend/src/app/utils/bookingClient.ts` (2026-11-23 17:23)
-- `backend/app/main.py` (2026-11-23 17:10)
-- `frontend/src/app/context/AppContext.tsx` (2026-11-23 17:10)
-- `frontend/src/app/components/admin/AdminApp.tsx` (2026-11-23 17:10)
-- `frontend/src/app/components/owner/OwnerApp.tsx` (2026-11-23 17:10)
-- `backend/app/schemas.py` (2026-11-23 17:09)
-- `frontend/src/app/components/shared/BookingReferralSourceSelect.tsx` (2026-11-23 17:09)
-- `frontend/src/app/components/owner/screens/OwnerPiggyBankScreen.tsx` (2026-11-22 11:34)
-- `frontend/src/app/components/owner/screens/PiggyDailyReconciliation.tsx` (2026-11-22 11:34)
-- `backend/tests/test_piggy_daily_reconciliation.py` (2026-11-22 11:33)
-- `backend/app/models.py` (2026-11-22 11:31)
-- `piggy_reconciliation_2026-11-20.md` (2026-11-22 11:21)
-- `diag_who_3772.txt` (2026-11-22 11:21)
-- `diag_no_deposit.txt` (2026-11-22 11:21)
+- `frontend/src/app/components/owner/OwnerApp.tsx` (2026-12-02 09:48)
+- `frontend/src/app/components/shared/CancelReasonDialog.tsx` (2026-12-02 09:48)
+- `frontend/src/app/context/AppContext.tsx` (2026-12-02 09:48)
+- `frontend/src/app/components/admin/AdminApp.tsx` (2026-12-02 09:48)
+- `vercel.json` (2026-12-02 09:47)
+- `training/frontend/vercel.json` (2026-12-02 09:47)
+- `training/frontend/vite.config.ts` (2026-12-02 09:47)
+- `training/frontend/src/styles/theme.css` (2026-12-02 09:47)
+- `training/frontend/src/styles/fonts.css` (2026-12-02 09:47)
+- `training/frontend/src/styles/index.css` (2026-12-02 09:47)
+- `training/frontend/src/styles/tailwind.css` (2026-12-02 09:47)
+- `training/frontend/src/imports/pasted_text/telegram-webapp-design.txt` (2026-12-02 09:47)
+- `training/frontend/src/main.tsx` (2026-12-02 09:47)
+- `training/frontend/src/app/utils/useVisualViewport.ts` (2026-12-02 09:47)
+- `training/frontend/src/app/utils/validation.ts` (2026-12-02 09:47)
