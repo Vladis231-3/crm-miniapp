@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { motion } from "motion/react";
+import * as m from "motion/react-m";
 import { Check } from "lucide-react";
 import { ServiceSearchInput } from "./ServiceSearchInput";
 
@@ -68,7 +68,7 @@ export function PricingSection() {
       <div className="absolute bottom-0 right-0 w-[500px] h-[500px] bg-sky-600/5 rounded-full blur-[150px] pointer-events-none" />
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6">
-        <motion.div
+        <m.div
           className="text-center mb-10 md:mb-16"
           initial={{ opacity: 0, y: 20 }}
           whileInView={{ opacity: 1, y: 0 }}
@@ -85,7 +85,7 @@ export function PricingSection() {
             No hidden fees. No surprises. Just exceptional results at every
             price point.
           </p>
-        </motion.div>
+        </m.div>
 
         <div className="max-w-md mx-auto mb-10">
           <ServiceSearchInput value={query} onChange={setQuery} placeholder="Search plans..." />
@@ -98,7 +98,7 @@ export function PricingSection() {
         ) : (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-stretch">
           {visiblePlans.map((plan, i) => (
-            <motion.div
+            <m.div
               key={plan.name}
               initial={{ opacity: 0, y: 30 }}
               whileInView={{ opacity: 1, y: 0 }}
@@ -157,7 +157,7 @@ export function PricingSection() {
               >
                 {plan.cta}
               </a>
-            </motion.div>
+            </m.div>
           ))}
         </div>
         )}

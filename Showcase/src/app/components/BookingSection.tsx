@@ -1,5 +1,5 @@
 import { useState, useRef } from "react";
-import { motion } from "motion/react";
+import * as m from "motion/react-m";
 import { Calendar, Car, User, Phone, CheckCircle2, Search } from "lucide-react";
 
 const services = [
@@ -45,14 +45,14 @@ export function BookingSection() {
       <div className="absolute top-0 left-0 w-full h-px bg-gradient-to-r from-transparent via-sky-500/40 to-transparent" />
       <div className="absolute inset-0">
         <img
-          src="https://images.unsplash.com/photo-1561646114-780004e1fe33?crop=entropy&cs=tinysrgb&fit=max&fm=jpg&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHwzfHxsdXh1cnklMjBzcG9ydHMlMjBjYXIlMjBzaGlueSUyMHJlZmxlY3Rpb258ZW58MXx8fHwxNzgwNDE5NjczfDA&ixlib=rb-4.1.0&q=80&w=1080"
+          src="https://images.unsplash.com/photo-1561646114-780004e1fe33?crop=entropy&cs=tinysrgb&fit=max&auto=format&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHwzfHxsdXh1cnklMjBzcG9ydHMlMjBjYXIlMjBzaGlueSUyMHJlZmxlY3Rpb258ZW58MXx8fHwxNzgwNDE5NjczfDA&ixlib=rb-4.1.0&q=80&w=1080"
           alt="Sports car"
           className="w-full h-full object-cover opacity-10"
         />
       </div>
 
       <div className="relative z-10 max-w-6xl mx-auto px-4 sm:px-6">
-        <motion.div
+        <m.div
           className="text-center mb-10 md:mb-16"
           initial={{ opacity: 0, y: 20 }}
           whileInView={{ opacity: 1, y: 0 }}
@@ -69,11 +69,11 @@ export function BookingSection() {
             Fill out the form below and we'll confirm your appointment within 2
             business hours.
           </p>
-        </motion.div>
+        </m.div>
 
         <div className="max-w-2xl mx-auto">
           {submitted ? (
-            <motion.div
+            <m.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               className="text-center py-16 bg-white/5 border border-white/10 rounded-2xl"
@@ -83,9 +83,9 @@ export function BookingSection() {
               <p className="text-white/60 text-base max-w-sm mx-auto">
                 We'll reach out to {form.name} at {form.phone} shortly to confirm your appointment.
               </p>
-            </motion.div>
+            </m.div>
           ) : (
-            <motion.form
+            <m.form
               onSubmit={handleSubmit}
               initial={{ opacity: 0, y: 20 }}
               whileInView={{ opacity: 1, y: 0 }}
@@ -206,7 +206,7 @@ export function BookingSection() {
               >
                 Confirm Booking Request
               </button>
-            </motion.form>
+            </m.form>
           )}
         </div>
       </div>

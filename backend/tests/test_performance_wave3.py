@@ -213,6 +213,67 @@ class PerformanceIndexesTests(unittest.TestCase):
         )
         self.assertEqual(self.history(limit=1, offset=99), [])
 
+    def test_session_batches_client_vehicles_and_booking_materials(self) -> None:
+        from sqlalchemy import event
+
+        from app.database import SessionLocal
+        from app.main import _build_bootstrap
+        from app.models import AppSetting, BookingMaterial, Client
+
+        first = self.create_booking(1, 10)
+        self.create_booking(2, 10)
+        with SessionLocal() as db:
+            db.add(Client(id="extra-client", name="Second client", phone="79001112233"))
+            db.merge(AppSetting(key="client_vehicles", value={
+                "extra-client": [{"car": "Kia Rio", "plate": "A123BC77"}],
+            }))
+            db.add(BookingMaterial(id="sample-material", booking_id=first["id"],
+                                   name="Cloth", qty=1, unit="pc", unit_price=10))
+            db.commit()
+            reads = []
+            event.listen(
+                db.connection(), "before_cursor_execute",
+                lambda conn, cursor, sql, params, ctx, many: reads.append((sql, params)),
+            )
+            result = _build_bootstrap(
+                db, {"role": "admin", "actorId": "admin-1", "displayName": "Admin"}
+            )
+            self.assertEqual(sum("FROM booking_materials" in sql for sql, _ in reads), 1)
+            self.assertEqual(sum("client_vehicles" in params for _, params in reads), 1)
+            client = next(client for client in result.clients if client.id == "extra-client")
+            self.assertEqual(client.vehicles[0].car, "Kia Rio")
+            booking = next(booking for booking in result.bookings if booking.id == first["id"])
+            self.assertEqual([material.id for material in booking.materials], ["sample-material"])
+
+    def test_day_availability_reads_occupancy_once_and_handles_overnight_booking(self) -> None:
+        from sqlalchemy import event
+
+        from app.database import SessionLocal
+        from app.date_utils import parse_dmy
+        from app.main import _booking_slot_availability
+        from app.models import Booking
+
+        booking = self.create_booking(1, 10)
+        day = parse_dmy(booking["date"])
+        with SessionLocal() as db:
+            row = db.get(Booking, booking["id"])
+            row.date = (day - timedelta(days=1)).strftime("%d.%m.%Y")
+            row.time = "23:30"
+            row.duration = 600  # Освободит бокс ровно в 09:30 следующего дня.
+            db.commit()
+            reads = []
+            event.listen(
+                db.connection(), "before_cursor_execute",
+                lambda conn, cursor, sql, params, ctx, many: reads.append(sql),
+            )
+            result = _booking_slot_availability(
+                db, date_value=booking["date"], duration=30, service_id="s1",
+            )
+            self.assertEqual(sum("FROM bookings" in sql for sql in reads), 1)
+            slots = {slot.time: slot for slot in result.slots}
+            self.assertEqual(slots["09:00"].occupiedBoxes, 1)
+            self.assertEqual(slots["09:30"].occupiedBoxes, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,7 +1,7 @@
 import { ChevronDown, Star, Clock, Shield } from "lucide-react";
 
 const HERO_IMG =
-  "https://images.unsplash.com/photo-1607860108855-64acf2078ed9?crop=entropy&cs=tinysrgb&fit=max&fm=jpg&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHwzfHxjYXIlMjB3YXNoJTIwZGV0YWlsaW5nJTIwbHV4dXJ5fGVufDF8fHx8MTc4MDQxMDI0OXww&ixlib=rb-4.1.0&q=80&w=1080";
+  "https://images.unsplash.com/photo-1607860108855-64acf2078ed9?crop=entropy&cs=tinysrgb&fit=max&auto=format&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHwzfHxjYXIlMjB3YXNoJTIwZGV0YWlsaW5nJTIwbHV4dXJ5fGVufDF8fHx8MTc4MDQxMDI0OXww&ixlib=rb-4.1.0&q=80&w=1080";
 
 const stats = [
   { icon: Star, value: "4.9★", label: "Average Rating" },
@@ -9,7 +9,7 @@ const stats = [
   { icon: Shield, value: "100%", label: "Satisfaction Guarantee" },
 ];
 
-export function Hero({ content }: { content?: { about?: { text?: string; features?: string[] } } | null }) {
+export function Hero() {
   const scrollToServices = () => {
     document.querySelector("#services")?.scrollIntoView({ behavior: "smooth" });
   };

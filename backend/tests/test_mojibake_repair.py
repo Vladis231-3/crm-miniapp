@@ -111,8 +111,6 @@ class MojibakeEndpointTests(unittest.TestCase):
 
         self.restart_app()
         self._set_staff_telegram_ids()
-        # consume one-time text repair (fires on first get_db request)
-        self.client.get("/api/debug/db")
         self.admin_token = build_init_data(self.ADMIN_TG_ID)
         self.worker_token = build_init_data(self.WORKER_TG_ID)
         self.owner_token = build_init_data(self.OWNER_TG_ID)
@@ -170,6 +168,25 @@ class MojibakeEndpointTests(unittest.TestCase):
             assert service is not None
             service.name = as_cp1251_mojibake("Выручка за мойку")
             db.commit()
+
+    def test_first_database_request_repairs_without_lifespan(self) -> None:
+        from unittest.mock import patch
+
+        from app import main
+        from app.database import SessionLocal
+        from app.models import Service
+
+        self._break_one_service()
+        # A serverless worker can receive its first request without a startup event.
+        with patch.object(main, "_text_repair_attempted", False), patch.object(
+            main, "_repair_text_data", wraps=main._repair_text_data
+        ) as repair:
+            for _ in range(2):
+                response = self.client.get("/api/debug/db", headers=self.auth_headers(self.owner_token))
+                self.assertEqual(response.status_code, 200, response.text)
+            repair.assert_called_once()
+        with SessionLocal() as db:
+            self.assertIsNotNone(db.scalar(select(Service.id).where(Service.name == "Выручка за мойку")))
 
     def test_scan_and_repair_endpoints(self) -> None:
         self._break_one_service()

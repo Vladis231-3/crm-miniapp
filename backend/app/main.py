@@ -26,7 +26,8 @@ from pathlib import Path
 
 from threading import Event, Thread
 
-from typing import Any, Callable
+from functools import lru_cache
+from typing import TYPE_CHECKING, Any, Callable
 
 from uuid import uuid4
 
@@ -53,7 +54,7 @@ from sqlalchemy import String, and_, cast, delete as sa_delete, inspect, or_, se
 
 from sqlalchemy.exc import IntegrityError
 
-from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy.orm import Session, joinedload, load_only, selectinload
 
 import time as time_module
 
@@ -81,6 +82,7 @@ from .config import get_settings, PERSISTENT_DATA_DIR
 from .date_utils import parse_date_param, parse_dmy, validate_range
 from .finance import money, money_int, salary_base_for_period
 from .finance_sync import sync_expense_piggy_transaction
+from .frontend_assets import FrontendAssets
 from .money_formula import formula_signature, formula_tail_error
 
 from .google_calendar import (
@@ -118,21 +120,8 @@ from .audit_log import log_action
 
 from .authz import authorize_role
 
-from .exports import (
-
-    GeneratedExport,
-
-    OwnerSummaryReport,
-
-    build_owner_export,
-
-    build_owner_summary_export,
-
-    build_owner_summary_report,
-
-    build_piggy_bank_export,
-
-)
+if TYPE_CHECKING:
+    from .exports import GeneratedExport, OwnerSummaryReport
 
 from .models import (
 
@@ -1060,7 +1049,7 @@ def _check_rate_limit(ip: str) -> None:
 
 if frontend_assets.exists():
 
-    app.mount("/assets", StaticFiles(directory=frontend_assets), name="frontend-assets")
+    app.mount("/assets", FrontendAssets(directory=frontend_assets), name="frontend-assets")
 
 
 
@@ -1168,7 +1157,7 @@ async def serve_single_page_app(request: Request, call_next):
 def on_startup() -> None:
     """Стартап-последовательность (вызывается из lifespan)."""
 
-    global bot_thread
+    global bot_thread, _text_repair_attempted
 
     Base.metadata.create_all(bind=engine)
 
@@ -1191,6 +1180,7 @@ def on_startup() -> None:
         _apply_default_shift_pay(db)
 
         db.commit()
+        _text_repair_attempted = True
 
     finally:
 
@@ -3195,7 +3185,7 @@ def _repair_text_value(value: str) -> str:
 
     """
 
-    if not value:
+    if not value or value.isascii():
 
         return value
 
@@ -3237,11 +3227,15 @@ def _repair_nested_text(value):
 
 
 
-def _repair_model_text_fields(db: Session, model, fields: tuple[str, ...]) -> bool:
+def _repair_model_text_fields(
+    db: Session, model, fields: tuple[str, ...], repair_value: Callable[[str], str],
+) -> bool:
 
     changed = False
 
-    for item in db.scalars(select(model)).all():
+    columns = [getattr(model, field) for field in fields]
+    query = select(model).options(load_only(*columns)).execution_options(yield_per=512)
+    for item in db.scalars(query):
 
         for field in fields:
 
@@ -3251,7 +3245,7 @@ def _repair_model_text_fields(db: Session, model, fields: tuple[str, ...]) -> bo
 
                 continue
 
-            fixed = _repair_text_value(current)
+            fixed = repair_value(current)
 
             if fixed != current:
 
@@ -3316,12 +3310,15 @@ _TEXT_REPAIR_TARGETS: tuple[tuple[type, tuple[str, ...]], ...] = (
 
 def _repair_text_data(db: Session) -> None:
     changed = False
+    # Names of services, boxes and workers recur across bookings. Keep this cache local to the scan.
+    repair_value = lru_cache(maxsize=1024)(_repair_text_value)
     for model, fields in _TEXT_REPAIR_TARGETS:
-        changed |= _repair_model_text_fields(db, model, fields)
+        changed |= _repair_model_text_fields(db, model, fields, repair_value)
 
 
 
-    for notification in db.scalars(select(Notification)).all():
+    messages = select(Notification).options(load_only(Notification.message)).execution_options(yield_per=512)
+    for notification in db.scalars(messages):
 
         fixed_message = _sanitize_notification_message(notification.message)
 
@@ -3565,9 +3562,9 @@ def _client_vehicles_map(db: Session) -> dict[str, Any]:
 
 
 
-def _client_vehicles_payload(db: Session, client: Client) -> list[ClientVehiclePayload]:
+def _client_vehicles_payload(client: Client, vehicles_by_client: dict[str, Any]) -> list[ClientVehiclePayload]:
 
-    raw = _client_vehicles_map(db).get(client.id, [])
+    raw = vehicles_by_client.get(client.id, [])
 
     return _normalize_client_vehicles(
 
@@ -3677,21 +3674,14 @@ def _require_client_phone_verification(
 
 
 
-def _client_payload(client: Client | None) -> ClientProfilePayload | None:
+def _client_payload(db: Session, client: Client | None) -> ClientProfilePayload | None:
 
     if client is None:
 
         return None
 
-    with Session(engine) as vehicles_db:
-
-        vehicles = _client_vehicles_payload(vehicles_db, client)
-
-        phone_verified = _client_phone_is_verified(
-
-            vehicles_db, client.telegram_id, client.phone
-
-        )
+    vehicles = _client_vehicles_payload(client, _client_vehicles_map(db))
+    phone_verified = _client_phone_is_verified(db, client.telegram_id, client.phone)
 
     return ClientProfilePayload(
 
@@ -3719,19 +3709,11 @@ def _client_payload(client: Client | None) -> ClientProfilePayload | None:
 
 def _client_summary_payload(
 
-    client: Client, db: Session | None = None
+    client: Client, vehicles_by_client: dict[str, Any]
 
 ) -> ClientSummaryPayload:
 
-    if db is not None:
-
-        vehicles = _client_vehicles_payload(db, client)
-
-    else:
-
-        with Session(engine) as vehicles_db:
-
-            vehicles = _client_vehicles_payload(vehicles_db, client)
+    vehicles = _client_vehicles_payload(client, vehicles_by_client)
 
     return ClientSummaryPayload(
 
@@ -4141,6 +4123,14 @@ def _candidate_day_strings(date_value: str) -> list[str]:
     return [_dmy(base + timedelta(days=shift)) for shift in (-1, 0, 1)]
 
 
+def _active_bookings_near_day(date_value: str):
+    return (
+        Booking.deleted_at.is_(None),
+        Booking.status.in_(BOOKING_ACTIVE_STATUSES),
+        Booking.date.in_(_candidate_day_strings(date_value)),
+    )
+
+
 def _overlapping_bookings(
     db: Session,
     *,
@@ -4161,11 +4151,7 @@ def _overlapping_bookings(
     query = (
         select(Booking)
         .options(joinedload(Booking.worker_links))
-        .where(
-            Booking.deleted_at.is_(None),
-            Booking.status.in_(BOOKING_ACTIVE_STATUSES),
-            Booking.date.in_(_candidate_day_strings(date_value)),
-        )
+        .where(*_active_bookings_near_day(date_value))
     )
     if booking_id:
         query = query.where(Booking.id != booking_id)
@@ -4345,7 +4331,20 @@ def _booking_slot_availability(
 
     )
 
+    busy_intervals: dict[str, list[tuple[datetime, datetime]]] = {}
+    if active_boxes:
+        occupied = db.execute(
+            select(Booking.box, Booking.date, Booking.time, Booking.duration)
+            .where(*_active_bookings_near_day(date_value), Booking.box.in_(active_boxes))
+        )
+        for box, booking_date, booking_time, booking_duration in occupied:
+            if box != DETAILING_REQUEST_BOX:
+                interval = _booking_time_range(booking_date, booking_time, booking_duration or 0)
+                if interval is not None:
+                    busy_intervals.setdefault(box, []).append(interval)
+
     slots: list[BookingAvailabilitySlotPayload] = []
+    now_local = datetime.now().replace(second=0, microsecond=0)
 
     for slot in _build_schedule_slots(open_minutes, close_minutes):
 
@@ -4379,35 +4378,16 @@ def _booking_slot_availability(
 
 
 
+        slot_dt = parsed_date + timedelta(minutes=slot_start)
+        slot_end_dt = parsed_date + timedelta(minutes=slot_end)
         free_boxes = sum(
-
-            1
-
-            for box_name in active_boxes
-
-            if _box_is_available(
-
-                db,
-
-                booking_id=None,
-
-                date_value=date_value,
-
-                time_value=slot,
-
-                duration=duration,
-
-                box=box_name,
-
+            not any(
+                _time_ranges_overlap(slot_dt, slot_end_dt, start, end)
+                for start, end in busy_intervals.get(box_name, ())
             )
-
+            for box_name in active_boxes
         )
-
-        slot_dt = _parse_booking_datetime(date_value, slot)
-
-        now_local = datetime.now().replace(second=0, microsecond=0)
-
-        is_past = slot_dt is not None and slot_dt < now_local
+        is_past = slot_dt < now_local
 
         slots.append(
 
@@ -4731,38 +4711,33 @@ def _worker_payroll_summaries(
     workers: list[StaffUser],
 
     complaints_by_worker: dict[str, list[Penalty]],
+    *,
+    loaded_bookings: dict[str, Booking] | None = None,
 
 ) -> dict[str, WorkerPayrollSummaryPayload]:
 
     if not workers:
         return {}
     worker_ids = [worker.id for worker in workers]
-    completed_bookings = (
-        db.scalars(
-            select(Booking)
-            .options(
-                joinedload(Booking.worker_links),
-                joinedload(Booking.additional_services).joinedload(BookingAdditionalService.worker_links),
-            )
-            .where(
-                Booking.deleted_at.is_(None),
-                Booking.status == "completed",
-                or_(
-                    Booking.worker_links.any(BookingWorker.worker_id.in_(worker_ids)),
-                    Booking.additional_services.any(
-                        BookingAdditionalService.worker_links.any(
-                            AdditionalServiceWorker.worker_id.in_(worker_ids)
-                        )
-                    ),
-                ),
-            )
-            .order_by(
-                Booking.date.desc(), Booking.time.desc(), Booking.created_at.desc()
-            )
-        )
-        .unique()
-        .all()
-    )
+    completed_query = select(Booking).where(
+        Booking.deleted_at.is_(None),
+        Booking.status == "completed",
+        or_(
+            Booking.worker_links.any(BookingWorker.worker_id.in_(worker_ids)),
+            Booking.additional_services.any(
+                BookingAdditionalService.worker_links.any(AdditionalServiceWorker.worker_id.in_(worker_ids))
+            ),
+        ),
+    ).order_by(Booking.date.desc(), Booking.time.desc(), Booking.created_at.desc())
+    if loaded_bookings is None:
+        completed_bookings = db.scalars(completed_query.options(
+            joinedload(Booking.worker_links),
+            joinedload(Booking.additional_services).joinedload(BookingAdditionalService.worker_links),
+        )).unique().all()
+    else:
+        # Сохраняем отбор и порядок зарплатной ведомости, повторно читая только ID.
+        completed_ids = db.scalars(completed_query.with_only_columns(Booking.id)) if loaded_bookings else ()
+        completed_bookings = [loaded_bookings[key] for key in completed_ids if key in loaded_bookings]
     entries = db.scalars(
         select(PayrollEntry)
         .where(PayrollEntry.deleted_at.is_(None), PayrollEntry.worker_id.in_(worker_ids))
@@ -5752,6 +5727,9 @@ def _scoped_settings_payload(
 
 ) -> SettingsBundlePayload:
 
+    if role == "client":
+        return _empty_settings_payload()
+
     full = _settings_payload(db)
 
     if role == "owner":
@@ -5866,7 +5844,9 @@ def _mark_overdue_bookings_for_admin_review(db: Session) -> None:
 
     for booking in db.scalars(
 
-        select(Booking).where(
+        select(Booking).options(load_only(
+            Booking.id, Booking.date, Booking.time, Booking.duration,
+        )).where(
 
             Booking.status.in_(tuple(BOOKING_ACTIVE_STATUSES)),
 
@@ -5926,7 +5906,7 @@ def _build_bootstrap(
 
     owner_ids = [sid for sid, _, _, _ in PERMANENT_TELEGRAM_OWNERS]
 
-    workers = db.scalars(
+    workers_query = (
 
         select(StaffUser)
 
@@ -5938,21 +5918,14 @@ def _build_bootstrap(
 
         .order_by(StaffUser.role.asc(), StaffUser.name.asc())
 
-    ).all()
+    )
+    if role == "worker":
+        workers_query = workers_query.where(StaffUser.id == actor_id)
+    workers = [] if role == "client" else db.scalars(workers_query).all()
 
     all_penalties = _load_penalties(db)
 
     complaints_by_worker = _complaints_by_worker(all_penalties)
-
-    payroll_summaries = (
-
-        _worker_payroll_summaries(db, workers, complaints_by_worker)
-
-        if role in {"admin", "owner", "worker", "accountant"}
-
-        else {}
-
-    )
 
     clients: list[ClientSummaryPayload] = []
 
@@ -5967,6 +5940,7 @@ def _build_bootstrap(
             joinedload(Booking.worker_links),
 
             joinedload(Booking.additional_services).joinedload(BookingAdditionalService.worker_links),
+            selectinload(Booking.materials),
 
         )
 
@@ -6057,22 +6031,6 @@ def _build_bootstrap(
 
             )
 
-            clients = [
-
-                _client_summary_payload(item, db)
-
-                for item in db.scalars(
-
-                    select(Client).where(Client.deleted_at.is_(None)).order_by(
-
-                        Client.updated_at.desc(), Client.created_at.desc()
-
-                    )
-
-                ).all()
-
-            ]
-
         else:
 
             notifications_query = notifications_query.where(
@@ -6093,9 +6051,10 @@ def _build_bootstrap(
 
         if role in {"admin", "owner", "accountant"}:
 
+            vehicles_by_client = _client_vehicles_map(db)
             clients = [
 
-                _client_summary_payload(item, db)
+                _client_summary_payload(item, vehicles_by_client)
 
                 for item in db.scalars(
 
@@ -6155,11 +6114,18 @@ def _build_bootstrap(
 
 
 
+    booking_rows = db.scalars(bookings_query).unique().all()
+    payroll_summaries = {}
+    if workers:
+        payroll_summaries = _worker_payroll_summaries(
+            db, workers, complaints_by_worker,
+            loaded_bookings={row.id: row for row in booking_rows if row.status == "completed"},
+        )
     bookings = [
 
         _hide_outsource_for_role(_booking_payload(item, complaints_by_worker), role)
 
-        for item in db.scalars(bookings_query).unique().all()
+        for item in booking_rows
 
     ]
 
@@ -6175,7 +6141,7 @@ def _build_bootstrap(
 
         session=_session_payload(session_data),
 
-        clientProfile=_client_payload(client),
+        clientProfile=_client_payload(db, client),
 
         staffProfile=_worker_payload_with_payroll(staff_profile, payroll_summaries)
 
@@ -10101,6 +10067,8 @@ def _owner_export_file(
 
     export_kind = "report" if kind == "report" else "pdf"
 
+    from .exports import build_owner_export
+
     return build_owner_export(
 
         kind=export_kind,
@@ -10220,6 +10188,8 @@ def _piggy_bank_export_file(
     )
 
     piggy_transactions = _live_piggy_transactions(db)
+
+    from .exports import build_piggy_bank_export
 
     return build_piggy_bank_export(
 
@@ -10530,6 +10500,8 @@ def _owner_summary_report(
 
     piggy_transactions = _live_piggy_transactions(db)
 
+    from .exports import build_owner_summary_report
+
     return build_owner_summary_report(
 
         company_name=str(company_settings.get("name") or "ATMOSFERA"),
@@ -10643,6 +10615,8 @@ def _owner_summary_export_file(
     penalties = db.scalars(select(Penalty).order_by(Penalty.created_at.desc())).all()
 
     piggy_transactions = _live_piggy_transactions(db)
+
+    from .exports import build_owner_summary_export
 
     return build_owner_summary_export(
 
@@ -12117,7 +12091,7 @@ def update_client_me(
     if payload.vehicles is not None:
         _save_client_vehicles(db, client.id, payload.vehicles)
 
-        vehicles = _client_vehicles_payload(db, client)
+        vehicles = _client_vehicles_payload(client, _client_vehicles_map(db))
         if vehicles:
             client.car = vehicles[0].car
             client.plate = vehicles[0].plate
@@ -12138,7 +12112,7 @@ def update_client_me(
     db.commit()
     db.refresh(client)
 
-    vehicles = _client_vehicles_payload(db, client)
+    vehicles = _client_vehicles_payload(client, _client_vehicles_map(db))
     phone_verified = _client_phone_is_verified(db, client.telegram_id, client.phone)
     return ClientProfilePayload(
         name=client.name,
@@ -12253,7 +12227,7 @@ def update_client_card(
 
         _save_client_vehicles(db, client_id, payload.vehicles)
 
-        vehicles = _client_vehicles_payload(db, client)
+        vehicles = _client_vehicles_payload(client, _client_vehicles_map(db))
 
         if vehicles:
 
@@ -12275,7 +12249,7 @@ def update_client_card(
 
     db.refresh(client)
 
-    return _client_summary_payload(client, db)
+    return _client_summary_payload(client, _client_vehicles_map(db))
 
 
 @app.post("/api/clients", response_model=ClientSummaryPayload, status_code=status.HTTP_200_OK)
@@ -12332,7 +12306,7 @@ def create_client(
 
     db.refresh(client)
 
-    return _client_summary_payload(client, db)
+    return _client_summary_payload(client, _client_vehicles_map(db))
 
 @app.get("/api/health", response_model=GenericMessage)
 

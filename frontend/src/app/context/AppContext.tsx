@@ -1,5 +1,5 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
-import { apiDownload, apiRequest, getTelegramInitData, getTelegramWebApp } from '../api';
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { apiDownload, apiRequest, getTelegramWebApp } from '../api';
 import { getScheduleDayIndex, getUpcomingDates, isPastTimeSlot, parseFlexibleDate } from '../utils/date';
 
 export type Role = 'client' | 'admin' | 'worker' | 'owner' | 'accountant';
@@ -1091,6 +1091,11 @@ function normalizeBootstrap(bootstrap: BootstrapPayload) {
   };
 }
 
+async function checkConsent() {
+  const response = await apiRequest<{ consented: boolean }>('/api/auth/consent/check');
+  return response.consented;
+}
+
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [authLoading, setAuthLoading] = useState(false);
@@ -1265,7 +1270,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  async function logout() {
+  const logout = useCallback(async () => {
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' });
     } catch {
@@ -1288,7 +1293,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setSettings(EMPTY_SETTINGS);
     setContent(EMPTY_CONTENT);
     setError(null);
-  }
+  }, []);
 
   async function loginClient(profile: { name: string; car?: string; plate?: string; registered?: boolean }) {
     try {
@@ -1933,11 +1938,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   async function createPayrollEntry(entry: PayrollEntryCreateInput) {
     await apiRequest<Worker>('/api/payroll/entries', { method: 'POST', body: entry });
     await refreshBootstrap();
-  }
-
-  async function checkConsent() {
-    const response = await apiRequest<{ consented: boolean }>('/api/auth/consent/check');
-    return response.consented;
   }
 
   async function submitConsent() {

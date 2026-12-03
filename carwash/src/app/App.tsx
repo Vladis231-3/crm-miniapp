@@ -8,7 +8,6 @@ import { Testimonials } from "./components/Testimonials";
 import { Contact } from "./components/Contact";
 import { Footer } from "./components/Footer";
 import { useContent } from "./useContent";
-import type { ContentService } from "../api";
 
 export default function App() {
   const { content, loading } = useContent();
@@ -22,21 +21,13 @@ export default function App() {
     }, 50);
   };
 
-  if (loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-white">
-        <div className="text-gray-400 text-sm">Загрузка...</div>
-      </div>
-    );
-  }
-
   return (
     <div className="min-h-screen">
       <Navbar />
       <main>
-        <Hero content={content} />
-        <Services onBook={handleBook} apiServices={content?.services ?? []} />
-        <Pricing services={content?.services ?? []} />
+        <Hero />
+        <Services onBook={handleBook} apiServices={content?.services ?? []} loading={loading} />
+        <Pricing services={content?.services ?? []} loading={loading} />
         <Testimonials />
         <Contact ref={contactRef} preselectedService={selectedService} />
       </main>

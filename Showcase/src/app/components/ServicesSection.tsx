@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { motion } from "motion/react";
+import * as m from "motion/react-m";
 import { Sparkles, Wind, Shield, Zap, Droplets, Eye } from "lucide-react";
 import { ServiceSearchInput } from "./ServiceSearchInput";
 
@@ -9,42 +9,42 @@ const services = [
     title: "Exterior Wash",
     desc: "Hand wash, foam cannon, spot-free rinse, and air dry. Your paint stays pristine.",
     color: "sky",
-    img: "https://images.unsplash.com/photo-1607860108855-64acf2078ed9?crop=entropy&cs=tinysrgb&fit=max&fm=jpg&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHwzfHxjYXIlMjB3YXNoJTIwZGV0YWlsaW5nJTIwbHV4dXJ5fGVufDF8fHx8MTc4MDQxOTY2OHww&ixlib=rb-4.1.0&q=80&w=400",
+    img: "https://images.unsplash.com/photo-1607860108855-64acf2078ed9?crop=entropy&cs=tinysrgb&fit=max&auto=format&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHwzfHxjYXIlMjB3YXNoJTIwZGV0YWlsaW5nJTIwbHV4dXJ5fGVufDF8fHx8MTc4MDQxOTY2OHww&ixlib=rb-4.1.0&q=80&w=400",
   },
   {
     icon: Sparkles,
     title: "Full Detail",
     desc: "Interior vacuum, steam clean, leather conditioning, and deep carpet extraction.",
     color: "violet",
-    img: "https://images.unsplash.com/photo-1605437241278-c1806d14a4d9?crop=entropy&cs=tinysrgb&fit=max&fm=jpg&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHwxfHxjYXIlMjBpbnRlcmlvciUyMGRldGFpbGluZyUyMGNsZWFufGVufDF8fHx8MTc4MDQxOTY3Mnww&ixlib=rb-4.1.0&q=80&w=400",
+    img: "https://images.unsplash.com/photo-1605437241278-c1806d14a4d9?crop=entropy&cs=tinysrgb&fit=max&auto=format&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHwxfHxjYXIlMjBpbnRlcmlvciUyMGRldGFpbGluZyUyMGNsZWFufGVufDF8fHx8MTc4MDQxOTY3Mnww&ixlib=rb-4.1.0&q=80&w=400",
   },
   {
     icon: Shield,
     title: "Paint Protection",
     desc: "Ceramic coating and paint sealant that shields against UV, dirt, and oxidation.",
     color: "emerald",
-    img: "https://images.unsplash.com/photo-1575844611398-2a68400b437c?crop=entropy&cs=tinysrgb&fit=max&fm=jpg&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHw3fHxjYXIlMjB3YXNoJTIwZGV0YWlsaW5nJTIwbHV4dXJ5fGVufDF8fHx8MTc4MDQxOTY2OHww&ixlib=rb-4.1.0&q=80&w=400",
+    img: "https://images.unsplash.com/photo-1575844611398-2a68400b437c?crop=entropy&cs=tinysrgb&fit=max&auto=format&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHw3fHxjYXIlMjB3YXNoJTIwZGV0YWlsaW5nJTIwbHV4dXJ5fGVufDF8fHx8MTc4MDQxOTY2OHww&ixlib=rb-4.1.0&q=80&w=400",
   },
   {
     icon: Zap,
     title: "Paint Correction",
     desc: "Multi-stage machine polish to eliminate swirl marks, scratches, and water spots.",
     color: "amber",
-    img: "https://images.unsplash.com/photo-1608506375591-b90e1f955e4b?crop=entropy&cs=tinysrgb&fit=max&fm=jpg&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHw0fHxjYXIlMjB3YXNoJTIwZGV0YWlsaW5nJTIwbHV4dXJ5fGVufDF8fHx8MTc4MDQxOTY2OHww&ixlib=rb-4.1.0&q=80&w=400",
+    img: "https://images.unsplash.com/photo-1608506375591-b90e1f955e4b?crop=entropy&cs=tinysrgb&fit=max&auto=format&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHw0fHxjYXIlMjB3YXNoJTIwZGV0YWlsaW5nJTIwbHV4dXJ5fGVufDF8fHx8MTc4MDQxOTY2OHww&ixlib=rb-4.1.0&q=80&w=400",
   },
   {
     icon: Wind,
     title: "Engine Bay Clean",
     desc: "Degreased and steam-cleaned engine compartment for peak appearance and cooling.",
     color: "rose",
-    img: "https://images.unsplash.com/photo-1533630217389-3a5e4dff5683?crop=entropy&cs=tinysrgb&fit=max&fm=jpg&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHwzfHxjYXIlMjBpbnRlcmlvciUyMGRldGFpbGluZyUyMGNsZWFufGVufDF8fHx8MTc4MDQxOTY3Mnww&ixlib=rb-4.1.0&q=80&w=400",
+    img: "https://images.unsplash.com/photo-1533630217389-3a5e4dff5683?crop=entropy&cs=tinysrgb&fit=max&auto=format&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHwzfHxjYXIlMjBpbnRlcmlvciUyMGRldGFpbGluZyUyMGNsZWFufGVufDF8fHx8MTc4MDQxOTY3Mnww&ixlib=rb-4.1.0&q=80&w=400",
   },
   {
     icon: Eye,
     title: "Headlight Restore",
     desc: "Oxidized plastic lenses polished back to crystal clarity for safer night driving.",
     color: "cyan",
-    img: "https://images.unsplash.com/photo-1565689876697-e467b6c54da2?crop=entropy&cs=tinysrgb&fit=max&fm=jpg&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHw1fHxjYXIlMjB3YXNoJTIwZGV0YWlsaW5nJTIwbHV4dXJ5fGVufDF8fHx8MTc4MDQxOTY2OHww&ixlib=rb-4.1.0&q=80&w=400",
+    img: "https://images.unsplash.com/photo-1565689876697-e467b6c54da2?crop=entropy&cs=tinysrgb&fit=max&auto=format&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHw1fHxjYXIlMjB3YXNoJTIwZGV0YWlsaW5nJTIwbHV4dXJ5fGVufDF8fHx8MTc4MDQxOTY2OHww&ixlib=rb-4.1.0&q=80&w=400",
   },
 ];
 
@@ -69,7 +69,7 @@ export function ServicesSection() {
       <div className="absolute top-0 left-0 w-full h-px bg-gradient-to-r from-transparent via-sky-500/40 to-transparent" />
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6">
-        <motion.div
+        <m.div
           className="text-center mb-10 md:mb-16"
           initial={{ opacity: 0, y: 20 }}
           whileInView={{ opacity: 1, y: 0 }}
@@ -86,7 +86,7 @@ export function ServicesSection() {
             Every service is performed by certified detailers using only premium
             products — no shortcuts, ever.
           </p>
-        </motion.div>
+        </m.div>
 
         <div className="max-w-md mx-auto mb-10">
           <ServiceSearchInput value={query} onChange={setQuery} placeholder="Search services..." />
@@ -102,7 +102,7 @@ export function ServicesSection() {
             const Icon = svc.icon;
             const colorCls = colorMap[svc.color];
             return (
-              <motion.div
+              <m.div
                 key={svc.title}
                 initial={{ opacity: 0, y: 30 }}
                 whileInView={{ opacity: 1, y: 0 }}
@@ -112,6 +112,8 @@ export function ServicesSection() {
               >
                 <div className="relative h-48 overflow-hidden">
                   <img
+                    loading="lazy"
+                    decoding="async"
                     src={svc.img}
                     alt={svc.title}
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
@@ -127,7 +129,7 @@ export function ServicesSection() {
                   <h3 className="text-white font-bold text-lg mb-2">{svc.title}</h3>
                   <p className="text-white/50 text-sm leading-relaxed">{svc.desc}</p>
                 </div>
-              </motion.div>
+              </m.div>
             );
           })}
         </div>

@@ -1,4 +1,4 @@
-﻿import React, { useCallback, useEffect, useState } from 'react';
+﻿import React, { lazy, Suspense, useCallback, useMemo, useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useRef } from 'react';
 import {
@@ -15,15 +15,8 @@ import {
 } from 'recharts';
 import { apiRequest } from '../../api';
 import { useApp, type AdditionalService, type AdminShiftInspection, type Booking, type BookingStatus, type EmployeeSetting, type Expense, type Income, type OwnerDatabaseResetPreview, type OwnerExportParams, type PayrollEntry, type RegisteredClient, type Role, type ScheduleDay, type Service, type ShiftChecklist, type Worker } from '../../context/AppContext';
-import { ContentEditor } from '../admin/ContentEditor';
 import { ServiceSearchSelect } from '../shared/ServiceSearchSelect';
 import { SourceBadge } from '../shared/SourceBadge';
-import { DepositPanel } from './DepositPanel';
-import { OwnerCleanupSection } from './OwnerCleanupSection';
-import { OwnerStockPage } from './screens/OwnerStockPage';
-import { OwnerClientsScreen } from './screens/OwnerClientsScreen';
-import { OwnerWalletScreen } from './screens/OwnerWalletScreen';
-import { OwnerPiggyBankScreen } from './screens/OwnerPiggyBankScreen';
 import type { PiggyNotCountedItem } from './screens/PiggyNotCountedCard';
 import { Toaster } from '../atmosfera';
 import { EditAmountPencil } from '../atmosfera/EditAmountPencil';
@@ -42,8 +35,6 @@ import {
 import { useVisualViewport } from '../../utils/useVisualViewport';
 import { bookingMainOutsource, bookingOutsourceTotal, dopWorkerEarned, formulaTailError, mainWorkerEarned } from '../../utils/moneySplit';
 import { BookingOutsourceEditor, OutsourcerFields, useOutsourcers } from '../shared/OutsourcerFields';
-import { OutsourcersPage } from './OutsourcersPage';
-import { MoneyRecalcCard } from './MoneyRecalcCard';
 import { formatFixedMasterAmount, isFixedMasterService } from '../ui/utils';
 import { REFERRAL_SOURCES } from '../../constants/referralSources';
 import { BookingReferralSourceSelect } from '../shared/BookingReferralSourceSelect';
@@ -51,6 +42,16 @@ import { findBookingClient } from '../../utils/bookingClient';
 import { cancelReasonLabel, isRefusalStatus } from '../../constants/cancelReasons';
 import { useCancelGuardedUpdate } from '../shared/CancelReasonDialog';
 import { CancellationStatsCard } from '../shared/CancellationStatsCard';
+
+const ContentEditor = lazy(() => import('../admin/ContentEditor').then(m => ({ default: m.ContentEditor })));
+const DepositPanel = lazy(() => import('./DepositPanel').then(m => ({ default: m.DepositPanel })));
+const OwnerCleanupSection = lazy(() => import('./OwnerCleanupSection').then(m => ({ default: m.OwnerCleanupSection })));
+const OwnerStockPage = lazy(() => import('./screens/OwnerStockPage').then(m => ({ default: m.OwnerStockPage })));
+const OwnerClientsScreen = lazy(() => import('./screens/OwnerClientsScreen').then(m => ({ default: m.OwnerClientsScreen })));
+const OwnerWalletScreen = lazy(() => import('./screens/OwnerWalletScreen').then(m => ({ default: m.OwnerWalletScreen })));
+const OwnerPiggyBankScreen = lazy(() => import('./screens/OwnerPiggyBankScreen').then(m => ({ default: m.OwnerPiggyBankScreen })));
+const OutsourcersPage = lazy(() => import('./OutsourcersPage').then(m => ({ default: m.OutsourcersPage })));
+const MoneyRecalcCard = lazy(() => import('./MoneyRecalcCard').then(m => ({ default: m.MoneyRecalcCard })));
 
 // Helper for unlimited category nesting  -  returns categoryId + all descendant ids
 function stockCategoryIdsWithDescendants(rootId: string, categories: { id: string; parentId?: string }[]): string[] {
@@ -1498,7 +1499,10 @@ export function OwnerApp() {
   useEffect(() => setNotifSettings(settings.ownerNotificationSettings), [settings.ownerNotificationSettings]);
   useEffect(() => setIntegrations(settings.ownerIntegrations), [settings.ownerIntegrations]);
   useEffect(() => setTwoFactor(settings.ownerSecurity.twoFactor), [settings.ownerSecurity.twoFactor]);
+  const ownerPayrollOpen = page === 'payroll' && !isAccountant;
   useEffect(() => {
+    if (!ownerPayrollOpen) return;
+    let active = true;
     setOwnerSalaryLoading(true);
     const params = new URLSearchParams({ period: ownerSalaryPeriod });
     if (ownerSalaryPeriod === 'custom') {
@@ -1506,10 +1510,11 @@ export function OwnerApp() {
       params.set('date_to', ownerSalaryDateTo);
     }
     apiRequest<OwnerSalaryData>(`/api/owner/owners/salary-detail?${params.toString()}`)
-      .then(setOwnerSalaryData)
-      .catch(() => setOwnerSalaryData(null))
-      .finally(() => setOwnerSalaryLoading(false));
-  }, [ownerSalaryPeriod, ownerSalaryDateFrom, ownerSalaryDateTo]);
+      .then(data => { if (active) setOwnerSalaryData(data); })
+      .catch(() => { if (active) setOwnerSalaryData(null); })
+      .finally(() => { if (active) setOwnerSalaryLoading(false); });
+    return () => { active = false; };
+  }, [ownerPayrollOpen, ownerSalaryPeriod, ownerSalaryDateFrom, ownerSalaryDateTo]);
 
   const handlePayOwnerSalary = async (ownerId: string) => {
     const amount = parseFloat(ownerPayAmount.replace(',', '.'));
@@ -1777,8 +1782,15 @@ export function OwnerApp() {
     }
   }
 
-  useEffect(() => { void loadPiggyBank(piggyDateFrom || undefined, piggyDateTo || undefined); }, [page, piggyDateFrom, piggyDateTo]);
-  useEffect(() => { void loadWallet(walletDateFrom || undefined, walletDateTo || undefined); }, [page, walletDateFrom, walletDateTo]);
+  const piggyVisible = page === 'piggy-bank' || page === 'payroll' || page === 'salary-detail' || page === 'reports'
+    || (page === 'settings' && (settingsSection === 'finance' || settingsSection === 'archive'));
+  useEffect(() => {
+    if (piggyVisible) void loadPiggyBank(piggyDateFrom || undefined, piggyDateTo || undefined);
+  }, [page, settingsSection, piggyVisible, piggyDateFrom, piggyDateTo, loadPiggyBank]);
+  const walletOpen = page === 'wallet' || (page === 'settings' && settingsSection === 'wallet');
+  useEffect(() => {
+    if (walletOpen) void loadWallet(walletDateFrom || undefined, walletDateTo || undefined);
+  }, [walletOpen, walletDateFrom, walletDateTo, loadWallet]);
   useEffect(() => {
     setClientCardDrafts(
       Object.fromEntries(
@@ -1879,8 +1891,8 @@ export function OwnerApp() {
 
   const ownerNotifications = notifications.filter((notification) => notification.recipientRole === financeNotificationRole);
   const unreadCount = ownerNotifications.filter(n => !n.read).length;
-  const completedBookings = bookings.filter(b => b.status === 'completed');
-  const todayBookings = bookings.filter(b => b.date === todayLabel).sort((a, b) => a.time.localeCompare(b.time));
+  const completedBookings = useMemo(() => bookings.filter(b => b.status === 'completed'), [bookings]);
+  const todayBookings = useMemo(() => bookings.filter(b => b.date === todayLabel).sort((a, b) => a.time.localeCompare(b.time)), [bookings, todayLabel]);
   // Активные мастера для блока «Мастера сегодня» (Настройки -> Смена)
   const activeMasters = workers
     .filter((worker) => worker.role === 'worker' && worker.active)
@@ -1930,14 +1942,16 @@ export function OwnerApp() {
   const weekFriday = new Date(weekSaturday);
   weekFriday.setDate(weekSaturday.getDate() + 6);
   weekFriday.setHours(23, 59, 59, 999);
-  const isDateInWeek = (dateStr: string) => {
+  const weekStart = weekSaturday.getTime();
+  const weekEnd = weekFriday.getTime();
+  const isDateInWeek = useCallback((dateStr: string) => {
     const d = parseFlexibleDate(dateStr);
-    return d ? d >= weekSaturday && d <= weekFriday : false;
-  };
-  const weeklyCompletedBookings = completedBookings.filter((b) => isDateInWeek(b.date));
-  const weeklyBookings = bookings.filter((b) => isDateInWeek(b.date));
-  const weeklyExpenses = expenses.filter((e) => isDateInWeek(e.date));
-  const weeklyIncomes = incomes.filter((i) => isDateInWeek(i.date));
+    return d !== null && d.getTime() >= weekStart && d.getTime() <= weekEnd;
+  }, [weekStart, weekEnd]);
+  const weeklyBookings = useMemo(() => bookings.filter((b) => isDateInWeek(b.date)), [bookings, isDateInWeek]);
+  const weeklyCompletedBookings = useMemo(() => weeklyBookings.filter((b) => b.status === 'completed'), [weeklyBookings]);
+  const weeklyExpenses = useMemo(() => expenses.filter((e) => isDateInWeek(e.date)), [expenses, isDateInWeek]);
+  const weeklyIncomes = useMemo(() => incomes.filter((i) => isDateInWeek(i.date)), [incomes, isDateInWeek]);
   const totalRevenue = weeklyCompletedBookings.reduce((s, b) => s + b.price, 0);
   const totalExpenses = weeklyExpenses.reduce((s, e) => s + e.amount, 0);
   const totalIncomes = weeklyIncomes.reduce((s, i) => s + i.amount, 0);
@@ -4376,22 +4390,39 @@ paymentSettled: false,
     },
   ];
 
-  const byService = services
-    .map(service => ({
-      name: service.name.split(' ')[0],
-      revenue: weeklyCompletedBookings.filter(booking => booking.serviceId === service.id).reduce((sum, booking) => sum + booking.price, 0),
-      count: weeklyCompletedBookings.filter(booking => booking.serviceId === service.id).length,
-    }))
-    .filter(service => service.count > 0);
-  const revenueWeek = getLastNDates(7).map((date) => {
-    const formatted = formatDate(date);
-    return {
-      day: date.toLocaleDateString('ru-RU', { weekday: 'short' }).replace('.', ''),
-      revenue: bookings.filter((booking) => booking.date === formatted && booking.status === 'completed').reduce((sum, booking) => sum + booking.price, 0),
-      expenses: expenses.filter((expense) => expense.date === formatted).reduce((sum, expense) => sum + expense.amount, 0),
-    };
-  });
-
+  const byService = useMemo(() => {
+    const totals = new Map<string, { count: number; revenue: number }>();
+    for (const booking of weeklyCompletedBookings) {
+      const total = totals.get(booking.serviceId);
+      if (total) {
+        total.count++;
+        total.revenue += booking.price;
+      } else totals.set(booking.serviceId, { count: 1, revenue: booking.price });
+    }
+    return services.flatMap(service => {
+      const total = totals.get(service.id);
+      return total ? [{ name: service.name.split(' ')[0], ...total }] : [];
+    });
+  }, [services, weeklyCompletedBookings]);
+  const dayLabel = formatDate(new Date());
+  const revenueWeek = useMemo(() => {
+    const days = new Map(getLastNDates(7).map(date => [
+      formatDate(date), {
+        day: date.toLocaleDateString('ru-RU', { weekday: 'short' }).replace('.', ''),
+        revenue: 0,
+        expenses: 0,
+      },
+    ]));
+    for (const booking of completedBookings) {
+      const day = days.get(booking.date);
+      if (day) day.revenue += booking.price;
+    }
+    for (const expense of expenses) {
+      const day = days.get(expense.date);
+      if (day) day.expenses += expense.amount;
+    }
+    return Array.from(days.values());
+  }, [completedBookings, expenses, dayLabel]);
   const statusData = [
     { name: 'Новые', status: 'new' as BookingStatus, value: weeklyBookings.filter(b => b.status === 'new').length, color: '#6366F1' },
     { name: 'Подтверждены', status: 'confirmed' as BookingStatus, value: weeklyBookings.filter(b => b.status === 'confirmed').length, color: '#06B6D4' },
@@ -4402,34 +4433,37 @@ paymentSettled: false,
     { name: 'Отменено', status: 'cancelled' as BookingStatus, value: weeklyBookings.filter(b => b.status === 'cancelled').length, color: '#EF4444' },
   ].filter(s => s.value > 0);
   // Статистика отказов — за последние 30 дней.
-  const cancelStatsFrom = new Date();
-  cancelStatsFrom.setHours(0, 0, 0, 0);
-  cancelStatsFrom.setDate(cancelStatsFrom.getDate() - 29);
-  const cancelStatsBookings = bookings.filter((b) => {
-    const parsed = parseFlexibleDate(b.date);
-    return parsed !== null && parsed >= cancelStatsFrom;
-  });
+  const cancelStatsBookings = useMemo(() => {
+    const from = new Date();
+    from.setHours(0, 0, 0, 0);
+    from.setDate(from.getDate() - 29);
+    return bookings.filter(booking => {
+      const parsed = parseFlexibleDate(booking.date);
+      return parsed !== null && parsed >= from;
+    });
+  }, [bookings, dayLabel]);
   const topServiceName = [...byService].sort((left, right) => right.revenue - left.revenue)[0]?.name || 'Нет данных';
-  const ownerCalendarRelevantBookings = bookings.filter((booking) => booking.status !== 'cancelled');
-  const ownerCalendarUndatedBookings = ownerCalendarRelevantBookings.filter((b) => !b.date?.trim());
-  const ownerCalendarDatedBookings = ownerCalendarRelevantBookings.filter((b) => Boolean(b.date?.trim()));
-  const ownerCalendarBookingsByDate = ownerCalendarDatedBookings.reduce<Record<string, Booking[]>>((acc, booking) => {
-    const dateLabel = booking.date.trim();
-    acc[dateLabel] = [...(acc[dateLabel] || []), booking];
-    return acc;
-  }, {});
-  Object.values(ownerCalendarBookingsByDate).forEach((dayBookings) => {
-    dayBookings.sort((left, right) => left.time.localeCompare(right.time));
-  });
+  const { ownerCalendarBookingsByDate, ownerCalendarUndatedBookings } = useMemo(() => {
+    const byDate: Record<string, Booking[]> = Object.create(null);
+    const undated: Booking[] = [];
+    if (page === 'calendar') {
+      for (const booking of bookings) {
+        if (booking.status === 'cancelled') continue;
+        const date = booking.date?.trim();
+        if (date) (byDate[date] ??= []).push(booking);
+        else undated.push(booking);
+      }
+      for (const day of Object.values(byDate)) day.sort((a, b) => a.time.localeCompare(b.time));
+    }
+    return { ownerCalendarBookingsByDate: byDate, ownerCalendarUndatedBookings: undated };
+  }, [bookings, page]);
   const ownerCalendarMonthCells = ownerBuildMonthCells(ownerCalendarMonth);
   const ownerCalendarMonthLabel = ownerMonthTitle(ownerCalendarMonth);
   const ownerCalendarMonthLoads = ownerCalendarMonthCells
     .filter((cell) => cell.dateLabel)
     .map((cell) => ownerCalendarBookingsByDate[cell.dateLabel]?.length || 0);
   const ownerCalendarMonthMaxLoad = Math.max(1, ...ownerCalendarMonthLoads, 0);
-  const calendarBookings = (ownerCalendarBookingsByDate[selectedCalendarDate] || [])
-    .slice()
-    .sort((left, right) => left.time.localeCompare(right.time));
+  const calendarBookings = ownerCalendarBookingsByDate[selectedCalendarDate] ?? [];
   const ownerCalendarSelectedDayHours = ownerCalendarDayHours(schedule, selectedCalendarDate);
   const ownerCalendarHourSlots = ownerGroupBookingsByHour(
     calendarBookings,
@@ -4443,31 +4477,40 @@ paymentSettled: false,
     month: 'long',
   }) || selectedCalendarDate;
   const ownerCalendarLoadColors = OWNER_CALENDAR_LOAD_COLORS;
-  const clientInsights = clients.map((client) => {
-    const clientBookings = bookings.filter((booking) => booking.clientId === client.id);
-    const clientCompleted = clientBookings.filter((booking) => booking.status === 'completed');
-    const favoriteServiceEntry = Object.entries(
-      clientCompleted.reduce<Record<string, number>>((acc, booking) => {
-        acc[booking.service] = (acc[booking.service] || 0) + 1;
-        return acc;
-      }, {}),
-    ).sort((left, right) => right[1] - left[1])[0];
-    return {
-      ...client,
-      visits: clientCompleted.length,
-      totalSpent: clientCompleted.reduce((sum, booking) => sum + booking.price, 0),
-      activeCount: clientBookings.filter((booking) => ['new', 'confirmed', 'scheduled', 'in_progress'].includes(booking.status)).length,
-      favoriteService: favoriteServiceEntry?.[0] || 'Нет данных',
-      lastVisit: clientCompleted[0]?.date || clientBookings[0]?.date || 'Пока нет',
-    };
-  }).sort((left, right) => right.totalSpent - left.totalSpent);
-  const filteredClientInsights = clientInsights.filter((client) => {
-    const query = clientSearch.trim().toLowerCase();
-    if (!query) return true;
+  const reportsOpen = page === 'reports';
+  const clientInsights = useMemo(() => {
+    if (!reportsOpen) return [];
+    const byClient = new Map<string, Booking[]>();
+    for (const booking of bookings) {
+      const history = byClient.get(booking.clientId);
+      if (history) history.push(booking);
+      else byClient.set(booking.clientId, [booking]);
+    }
+    return clients.map((client) => {
+      const clientBookings = byClient.get(client.id) ?? [];
+      const clientCompleted = clientBookings.filter((booking) => booking.status === 'completed');
+      const favoriteServiceEntry = Object.entries(
+        clientCompleted.reduce<Record<string, number>>((acc, booking) => {
+          acc[booking.service] = (acc[booking.service] || 0) + 1;
+          return acc;
+        }, {}),
+      ).sort((left, right) => right[1] - left[1])[0];
+      return {
+        ...client,
+        visits: clientCompleted.length,
+        totalSpent: clientCompleted.reduce((sum, booking) => sum + booking.price, 0),
+        activeCount: clientBookings.filter((booking) => ['new', 'confirmed', 'scheduled', 'in_progress'].includes(booking.status)).length,
+        favoriteService: favoriteServiceEntry?.[0] || 'Нет данных',
+        lastVisit: clientCompleted[0]?.date || clientBookings[0]?.date || 'Пока нет',
+      };
+    }).sort((left, right) => right.totalSpent - left.totalSpent);
+  }, [reportsOpen, clients, bookings]);
+  const clientQuery = clientSearch.trim().toLowerCase();
+  const filteredClientInsights = clientQuery ? clientInsights.filter((client) => {
     return [client.name, client.phone, client.car, client.plate, client.favoriteService].some((value) =>
-      value.toLowerCase().includes(query),
+      value.toLowerCase().includes(clientQuery),
     );
-  });
+  }) : clientInsights;
 
   const ownerStatusLabel = (status: string) => ({
     new: 'Новая',
@@ -4561,6 +4604,7 @@ paymentSettled: false,
 
       {/* Content */}
       <div className="flex-1 overflow-y-auto pb-20">
+        <Suspense fallback={<div role="status" className="p-4 text-sm">Загрузка...</div>}>
         <AnimatePresence mode="wait">
 
           {/* в”Ђв”Ђ CALENDAR в”Ђв”Ђ */}
@@ -6178,7 +6222,7 @@ paymentSettled: false,
           )}
 
           {/* в”Ђв”Ђ WALLET в”Ђв”Ђ */}
-          {(page === 'wallet' || (page === 'settings' && settingsSection === 'wallet')) && (
+          {walletOpen && (
             <OwnerWalletScreen
               walletData={walletData}
               walletLoading={walletLoading}
@@ -6235,11 +6279,11 @@ paymentSettled: false,
           {/* в”Ђв”Ђ REPORTS в”Ђв”Ђ */}
           {page === 'reports' && (
             (() => {
+              const from = parseFlexibleDate(reportDateFrom);
+              const to = parseFlexibleDate(reportDateTo);
               const isDateInReportRange = (dateStr: string) => {
                 const d = parseFlexibleDate(dateStr);
                 if (!d) return false;
-                const from = parseFlexibleDate(reportDateFrom);
-                const to = parseFlexibleDate(reportDateTo);
                 if (from && d < from) return false;
                 if (to && d > to) return false;
                 return true;
@@ -9295,6 +9339,7 @@ paymentSettled: false,
             </motion.div>
           )}
         </AnimatePresence>
+        </Suspense>
       </div>
 
       {/* в”Ђв”Ђ MODAL: Detail Share (outside AnimatePresence) в”Ђв”Ђ */}

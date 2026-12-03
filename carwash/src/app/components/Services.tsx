@@ -15,48 +15,52 @@ const FALLBACK_SERVICES: ContentService[] = [
   {
     title: "Express Wash", subtitle: "Quick & Efficient",
     description: "A thorough exterior rinse and hand-dry that brings back your car's clean look in as little as 15 minutes.",
-    image: "https://images.unsplash.com/photo-1607860108855-64acf2078ed9?crop=entropy&cs=tinysrgb&fit=max&fm=jpg&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHwzfHxjYXIlMjB3YXNoJTIwZGV0YWlsaW5nJTIwbHV4dXJ5fGVufDF8fHx8MTc4MDQxMDI0OXww&ixlib=rb-4.1.0&q=80&w=600",
+    image: "https://images.unsplash.com/photo-1607860108855-64acf2078ed9?crop=entropy&cs=tinysrgb&fit=max&auto=format&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHwzfHxjYXIlMjB3YXNoJTIwZGV0YWlsaW5nJTIwbHV4dXJ5fGVufDF8fHx8MTc4MDQxMDI0OXww&ixlib=rb-4.1.0&q=80&w=600",
     price: "From $19", category: "", accent: "#2563eb",
     features: ["Foam pre-soak", "High-pressure rinse", "Hand dry & wipe", "Window cleaning"],
   },
   {
     title: "Full Interior Detail", subtitle: "Deep Clean",
     description: "Complete interior restoration — vacuuming, steam cleaning, leather conditioning, and odor elimination.",
-    image: "https://images.unsplash.com/photo-1605437241278-c1806d14a4d9?crop=entropy&cs=tinysrgb&fit=max&fm=jpg&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHwxfHxjYXIlMjBpbnRlcmlvciUyMGNsZWFuaW5nJTIwZGV0YWlsfGVufDF8fHx8MTc4MDQxMDI1M3ww&ixlib=rb-4.1.0&q=80&w=600",
+    image: "https://images.unsplash.com/photo-1605437241278-c1806d14a4d9?crop=entropy&cs=tinysrgb&fit=max&auto=format&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHwxfHxjYXIlMjBpbnRlcmlvciUyMGNsZWFuaW5nJTIwZGV0YWlsfGVufDF8fHx8MTc4MDQxMDI1M3ww&ixlib=rb-4.1.0&q=80&w=600",
     price: "From $89", category: "", accent: "#7c3aed",
     features: ["Full vacuum", "Steam sanitization", "Leather treatment", "Odor removal"],
   },
   {
     title: "Paint Polish & Wax", subtitle: "Restore & Protect",
     description: "Multi-stage machine polishing removes swirl marks and light scratches, finished with a premium carnauba wax.",
-    image: "https://images.unsplash.com/photo-1708805282706-f44730b7e527?crop=entropy&cs=tinysrgb&fit=max&fm=jpg&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHwxfHxjYXIlMjBwYWludCUyMHBvbGlzaCUyMHdheHxlbnwxfHx8fDE3ODA0MTAyNTR8MA&ixlib=rb-4.1.0&q=80&w=600",
+    image: "https://images.unsplash.com/photo-1708805282706-f44730b7e527?crop=entropy&cs=tinysrgb&fit=max&auto=format&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHwxfHxjYXIlMjBwYWludCUyMHBvbGlzaCUyMHdheHxlbnwxfHx8fDE3ODA0MTAyNTR8MA&ixlib=rb-4.1.0&q=80&w=600",
     price: "From $149", category: "", accent: "#059669",
     features: ["Swirl mark removal", "Machine polish", "Carnauba wax", "Paint sealant"],
   },
   {
     title: "Ceramic Coating", subtitle: "Long-Term Defense",
     description: "Professional-grade 9H ceramic coating creates a hydrophobic barrier that protects your paint for years.",
-    image: "https://images.unsplash.com/photo-1520340356584-f9917d1eea6f?crop=entropy&cs=tinysrgb&fit=max&fm=jpg&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHwxfHxjYXIlMjB3YXNoJTIwZGV0YWlsaW5nJTIwbHV4dXJ5fGVufDF8fHx8MTc4MDQxMDI0OXww&ixlib=rb-4.1.0&q=80&w=600",
+    image: "https://images.unsplash.com/photo-1520340356584-f9917d1eea6f?crop=entropy&cs=tinysrgb&fit=max&auto=format&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHwxfHxjYXIlMjB3YXNoJTIwZGV0YWlsaW5nJTIwbHV4dXJ5fGVufDF8fHx8MTc4MDQxMDI0OXww&ixlib=rb-4.1.0&q=80&w=600",
     price: "From $599", category: "", accent: "#d97706",
     features: ["9H hardness", "5-year warranty", "UV protection", "Self-cleaning effect"],
   },
   {
     title: "Wheel & Tire Detail", subtitle: "Complete Wheel Care",
     description: "Iron decontamination, acid-free wheel cleaner, tire dressing and brake dust removal for a stunning finish.",
-    image: "https://images.unsplash.com/photo-1565689876697-e467b6c54da2?crop=entropy&cs=tinysrgb&fit=max&fm=jpg&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHw1fHxjYXIlMjB3YXNoJTIwZGV0YWlsaW5nJTIwbHV4dXJ5fGVufDF8fHx8MTc4MDQxMDI0OXww&ixlib=rb-4.1.0&q=80&w=600",
+    image: "https://images.unsplash.com/photo-1565689876697-e467b6c54da2?crop=entropy&cs=tinysrgb&fit=max&auto=format&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHw1fHxjYXIlMjB3YXNoJTIwZGV0YWlsaW5nJTIwbHV4dXJ5fGVufDF8fHx8MTc4MDQxMDI0OXww&ixlib=rb-4.1.0&q=80&w=600",
     price: "From $49", category: "", accent: "#dc2626",
     features: ["Iron decontam.", "Acid-free cleaner", "Tire dressing", "Caliper clean"],
   },
   {
     title: "Complete Detail Package", subtitle: "The Full Treatment",
     description: "The ultimate detailing experience combining exterior wash, interior deep clean, paint polish, and protection.",
-    image: "https://images.unsplash.com/photo-1652898072202-5084dc85b850?crop=entropy&cs=tinysrgb&fit=max&fm=jpg&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHwzfHxjYXIlMjBwYWludCUyMHBvbGlzaCUyMHdheHxlbnwxfHx8fDE3ODA0MTAyNTR8MA&ixlib=rb-4.1.0&q=80&w=600",
+    image: "https://images.unsplash.com/photo-1652898072202-5084dc85b850?crop=entropy&cs=tinysrgb&fit=max&auto=format&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHwzfHxjYXIlMjBwYWludCUyMHBvbGlzaCUyMHdheHxlbnwxfHx8fDE3ODA0MTAyNTR8MA&ixlib=rb-4.1.0&q=80&w=600",
     price: "From $299", category: "", accent: "#0284c7",
     features: ["Full exterior", "Interior detail", "Paint correction", "12-mo protection"],
   },
 ];
 
-export function Services({ onBook, apiServices }: { onBook: (service: ServiceTitle) => void; apiServices: ContentService[] }) {
+export function Services({ onBook, apiServices, loading }: {
+  onBook: (service: ServiceTitle) => void;
+  apiServices: ContentService[];
+  loading: boolean;
+}) {
   const services = apiServices.length > 0 ? apiServices : FALLBACK_SERVICES;
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
@@ -98,7 +102,9 @@ export function Services({ onBook, apiServices }: { onBook: (service: ServiceTit
           <ServiceSearchInput value={query} onChange={setQuery} placeholder="Search services..." />
         </div>
 
-        {visibleServices.length === 0 ? (
+        {loading ? (
+          <p role="status" className="text-center text-gray-500 py-8">Загрузка...</p>
+        ) : visibleServices.length === 0 ? (
           <div className="text-center text-gray-500 py-8" style={{ fontSize: "0.95rem" }}>
             No services match "{query.trim()}"
           </div>
@@ -129,6 +135,8 @@ function ServiceCard({
       <div className="relative h-48 overflow-hidden">
         {image && (
           <img
+            loading="lazy"
+            decoding="async"
             src={image}
             alt={title}
             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"

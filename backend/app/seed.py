@@ -24,7 +24,6 @@ def seed_database(db: Session, *, include_demo_staff: bool = True, is_production
             StaffUser(
                 id="admin-1",
                 login="admin",
-                password_hash=hash_password("admin"),
                 role="admin",
                 name="Администратор",
                 phone="+7 (900) 000-00-00",
@@ -42,7 +41,6 @@ def seed_database(db: Session, *, include_demo_staff: bool = True, is_production
             StaffUser(
                 id="w1",
                 login="ivan",
-                password_hash=hash_password("master"),
                 role="worker",
                 name="Иван",
                 phone="+7 (912) 555-44-33",
@@ -60,7 +58,6 @@ def seed_database(db: Session, *, include_demo_staff: bool = True, is_production
             StaffUser(
                 id="w2",
                 login="oleg",
-                password_hash=hash_password("master"),
                 role="worker",
                 name="Олег",
                 phone="+7 (915) 222-11-00",
@@ -78,7 +75,6 @@ def seed_database(db: Session, *, include_demo_staff: bool = True, is_production
             StaffUser(
                 id="w3",
                 login="andrey",
-                password_hash=hash_password("master"),
                 role="worker",
                 name="Андрей",
                 phone="+7 (926) 700-11-22",
@@ -96,7 +92,6 @@ def seed_database(db: Session, *, include_demo_staff: bool = True, is_production
             StaffUser(
                 id="owner-1",
                 login="owner",
-                password_hash=hash_password("owner"),
                 role="owner",
                 name="Владелец",
                 phone="+7 (495) 000-00-00",
@@ -112,13 +107,14 @@ def seed_database(db: Session, *, include_demo_staff: bool = True, is_production
                 active=True,
             ),
         ]
-        existing_ids = set(db.scalars(select(StaffUser.id)).all())
-        existing_logins = set(db.scalars(select(StaffUser.login)).all())
-        db.add_all(
-            user
-            for user in staff
-            if user.id not in existing_ids and user.login not in existing_logins
-        )
+        existing = db.execute(select(StaffUser.id, StaffUser.login)).all()
+        existing_ids = {row.id for row in existing}
+        existing_logins = {row.login for row in existing}
+        demo_passwords = {"admin": "admin", "worker": "master", "owner": "owner"}
+        for user in staff:
+            if user.id not in existing_ids and user.login not in existing_logins:
+                user.password_hash = hash_password(demo_passwords[user.role])
+                db.add(user)
 
     if not db.scalar(select(Service.id).limit(1)):
         services = [

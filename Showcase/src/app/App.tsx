@@ -1,3 +1,4 @@
+import { LazyMotion, domAnimation } from "motion/react";
 import { Navbar } from "./components/Navbar";
 import { HeroSection } from "./components/HeroSection";
 import { ServicesSection } from "./components/ServicesSection";
@@ -9,15 +10,17 @@ import { Footer } from "./components/Footer";
 
 export default function App() {
   return (
-    <div className="bg-black min-h-screen scroll-smooth overflow-x-hidden">
-      <Navbar />
-      <HeroSection />
-      <ServicesSection />
-      <GallerySection />
-      <PricingSection />
-      <TestimonialsSection />
-      <BookingSection />
-      <Footer />
-    </div>
+    <LazyMotion features={domAnimation} strict>
+      <div className="bg-black min-h-screen scroll-smooth overflow-x-hidden">
+        <Navbar />
+        <HeroSection />
+        <ServicesSection />
+        <GallerySection />
+        <PricingSection />
+        <TestimonialsSection />
+        <BookingSection />
+        <Footer />
+      </div>
+    </LazyMotion>
   );
 }

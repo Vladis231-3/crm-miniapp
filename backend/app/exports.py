@@ -3249,13 +3249,7 @@ def _append_sheet(workbook: Workbook, title: str, headers: list[str], rows: list
 
         sheet.append(["Нет данных", *([""] * (len(headers) - 1))])
 
-    _style_table(sheet, 1, 2, sheet.max_row, len(headers))
-
-    for row_index in range(2, sheet.max_row + 1):
-
-        for column_index in currency_cols or set():
-
-            _apply_currency(sheet.cell(row=row_index, column=column_index))
+    _style_table(sheet, 1, 2, sheet.max_row, len(headers), currency_cols=currency_cols)
 
     _autosize(sheet)
 
@@ -3453,7 +3447,10 @@ def _style_heading(sheet, *cells: str) -> None:
 
 
 
-def _style_table(sheet, header_row: int, start_row: int, end_row: int, end_col: int) -> None:
+def _style_table(
+    sheet, header_row: int, start_row: int, end_row: int, end_col: int, *,
+    currency_cols: set[int] | None = None,
+) -> None:
 
     header_fill = PatternFill(fill_type="solid", fgColor="0A84FF")
 
@@ -3464,6 +3461,9 @@ def _style_table(sheet, header_row: int, start_row: int, end_row: int, end_col: 
     thin = Side(style="thin", color="D7DEE7")
 
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    header_alignment = Alignment(horizontal="center", vertical="center")
+    text_alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+    currency_alignment = Alignment(horizontal="right", vertical="center")
 
     for col in range(1, end_col + 1):
 
@@ -3473,7 +3473,7 @@ def _style_table(sheet, header_row: int, start_row: int, end_row: int, end_col: 
 
         cell.font = header_font
 
-        cell.alignment = Alignment(horizontal="center", vertical="center")
+        cell.alignment = header_alignment
 
         cell.border = border
 
@@ -3489,17 +3489,11 @@ def _style_table(sheet, header_row: int, start_row: int, end_row: int, end_col: 
 
             cell.border = border
 
-            cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
-
-
-
-
-
-def _apply_currency(cell) -> None:
-
-    cell.number_format = '#,##0 "руб."'
-
-    cell.alignment = Alignment(horizontal="right", vertical="center")
+            if currency_cols and col in currency_cols:
+                cell.number_format = '#,##0 "руб."'
+                cell.alignment = currency_alignment
+            else:
+                cell.alignment = text_alignment
 
 
 

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import { ArrowLeft, ChevronRight, Edit3, Phone, Plus, Trash2, Users } from 'lucide-react';
 import { useApp, type Booking, type BookingStatus, type RegisteredClient } from '../../../context/AppContext';
@@ -6,7 +6,7 @@ import { ServiceSearchSelect } from '../../shared/ServiceSearchSelect';
 import { SourceBadge } from '../../shared/SourceBadge';
 import { REFERRAL_SOURCES } from '../../../constants/referralSources';
 import { isClientCardIncomplete, normalizePlateInput, normalizeVehicleInput, type PlateType } from '../../../utils/validation';
-import { parseFlexibleDate } from '../../../utils/date';
+import { getClientHistories } from '../../../utils/clientHistory';
 import { Button, toast, EditAmountPencil } from '../../atmosfera';
 
 type OwnerClientSearchMode = 'phone' | 'name' | 'plate';
@@ -79,6 +79,7 @@ export function OwnerClientsScreen({
   isDark: boolean;
 }) {
   const { clients, bookings, services } = useApp();
+  const clientHistories = useMemo(() => getClientHistories(bookings), [bookings]);
 
   // Черновики нового авто — используются только внутри этого экрана
   const [newVehicleCar, setNewVehicleCar] = useState('');
@@ -107,16 +108,8 @@ export function OwnerClientsScreen({
   });
   const selectedSettingsClient = clients.find((client) => client.id === settingsClientId) ?? null;
   const selectedSettingsClientCardDraft = selectedSettingsClient ? clientCardDrafts[selectedSettingsClient.id] : undefined;
-  const selectedSettingsClientBookings = selectedSettingsClient
-    ? bookings
-      .filter((booking) => booking.clientId === selectedSettingsClient.id)
-      .sort((left, right) => {
-        const leftDate = parseFlexibleDate(left.date)?.getTime() ?? 0;
-        const rightDate = parseFlexibleDate(right.date)?.getTime() ?? 0;
-        if (rightDate !== leftDate) return rightDate - leftDate;
-        return right.time.localeCompare(left.time);
-      })
-    : [];
+  const selectedHistory = selectedSettingsClient ? clientHistories.get(selectedSettingsClient.id) : undefined;
+  const selectedSettingsClientBookings = selectedHistory?.bookings ?? [];
   const selectedSettingsClientFilteredBookings = selectedSettingsClientBookings.filter((booking) => {
     if (!clientHistoryServiceFilter) return true;
     const svc = services.find((s) => s.id === clientHistoryServiceFilter);
@@ -128,10 +121,8 @@ export function OwnerClientsScreen({
       ? selectedSettingsClient.vehicles
       : [{ car: selectedSettingsClient.car || '', plate: selectedSettingsClient.plate || '', plateType: selectedSettingsClient.plateType || 'russian' }]))
     : [];
-  const selectedSettingsClientSpent = selectedSettingsClientBookings
-    .filter((booking) => booking.status === 'completed')
-    .reduce((sum, booking) => sum + booking.price, 0);
-  const selectedSettingsClientCompletedCount = selectedSettingsClientBookings.filter((booking) => booking.status === 'completed').length;
+  const selectedSettingsClientSpent = selectedHistory?.totalSpent ?? 0;
+  const selectedSettingsClientCompletedCount = selectedHistory?.completedCount ?? 0;
   const selectedSettingsClientUpcoming = selectedSettingsClientBookings.find((booking) => ['new', 'confirmed', 'scheduled', 'in_progress'].includes(booking.status));
   const selectedSettingsClientLastVisit = selectedSettingsClientBookings.find((booking) => booking.status === 'completed');
 
@@ -224,14 +215,9 @@ export function OwnerClientsScreen({
         </div>
       )}
       {!selectedSettingsClient && filteredSettingsClients.map((client) => {
-        const clientBookings = bookings.filter((booking) => booking.clientId === client.id);
-        const spent = clientBookings.filter((booking) => booking.status === 'completed').reduce((sum, booking) => sum + booking.price, 0);
-        const lastBooking = [...clientBookings].sort((left, right) => {
-          const leftDate = parseFlexibleDate(left.date)?.getTime() ?? 0;
-          const rightDate = parseFlexibleDate(right.date)?.getTime() ?? 0;
-          if (rightDate !== leftDate) return rightDate - leftDate;
-          return right.time.localeCompare(right.time);
-        })[0];
+        const history = clientHistories.get(client.id);
+        const spent = history?.totalSpent ?? 0;
+        const lastBooking = history?.bookings[0];
         const clientDisplayName = client.name.trim() || 'Клиент без имени';
         const clientPhone = client.phone.trim();
         return (
@@ -291,8 +277,8 @@ export function OwnerClientsScreen({
             </div>
             <div className="grid grid-cols-3 gap-2">
               {[
-                { label: 'Записей', value: clientBookings.length },
-                { label: 'Завершено', value: clientBookings.filter((booking) => booking.status === 'completed').length },
+                { label: 'Записей', value: history?.bookings.length ?? 0 },
+                { label: 'Завершено', value: history?.completedCount ?? 0 },
                 { label: 'Потрачено', value: `${spent.toLocaleString('ru')} ₽` },
               ].map((item) => (
                 <div key={item.label} className={`${isDark ? 'bg-white/5' : 'bg-black/3'} rounded-xl p-2 text-center`}>

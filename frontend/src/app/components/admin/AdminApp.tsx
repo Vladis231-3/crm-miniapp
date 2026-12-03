@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { useVisualViewport } from '../../utils/useVisualViewport';
 import { AttendanceTable } from '../shared/AttendanceTable';
 import { motion, AnimatePresence } from 'motion/react';
@@ -21,12 +21,7 @@ import {
   ContentSectionShell,
   ShiftSection,
 } from './settings-sections/AdminSettingsSections';
-import { AdminPayrollPage } from './screens/AdminPayrollPage';
-import { AdminStatsPage } from './screens/AdminStatsPage';
-import { AdminClientsPage } from './screens/AdminClientsPage';
-import { AdminStockPage } from './screens/AdminStockPage';
 import { AdminCalendarDayScreen } from './screens/AdminCalendarDayScreen';
-import { AdminEmployeesPage } from './screens/AdminEmployeesPage';
 import { Sheet, StatusBadge } from '../atmosfera';
 import { AssignWorkersDialog } from './shared/AssignWorkersDialog';
 import { useApp, Booking, BookingStatus, type AdditionalService, type AdminShiftInspection, type EmployeeSetting, type PayrollEntryKind, type RegisteredClient, type Role, type StockWriteOff, type Worker } from '../../context/AppContext';
@@ -55,6 +50,12 @@ import { BookingReferralSourceSelect } from '../shared/BookingReferralSourceSele
 import { findBookingClient } from '../../utils/bookingClient';
 import { cancelReasonLabel, isRefusalStatus } from '../../constants/cancelReasons';
 import { CANCEL_ABORTED_MESSAGE, useCancelGuardedUpdate } from '../shared/CancelReasonDialog';
+
+const AdminPayrollPage = lazy(() => import('./screens/AdminPayrollPage').then(m => ({ default: m.AdminPayrollPage })));
+const AdminStatsPage = lazy(() => import('./screens/AdminStatsPage').then(m => ({ default: m.AdminStatsPage })));
+const AdminClientsPage = lazy(() => import('./screens/AdminClientsPage').then(m => ({ default: m.AdminClientsPage })));
+const AdminStockPage = lazy(() => import('./screens/AdminStockPage').then(m => ({ default: m.AdminStockPage })));
+const AdminEmployeesPage = lazy(() => import('./screens/AdminEmployeesPage').then(m => ({ default: m.AdminEmployeesPage })));
 
 // Helper for unlimited category nesting — returns categoryId + all descendant ids
 function stockCategoryIdsWithDescendants(rootId: string, categories: { id: string; parentId?: string }[]): string[] {
@@ -1646,6 +1647,7 @@ const [assignedWorkers, setAssignedWorkers] = useState<{ id: string; percent: nu
 
       {/* Content */}
       <div className="flex-1 overflow-y-auto pb-20">
+        <Suspense fallback={<div role="status" className="p-4 text-sm">Загрузка...</div>}>
         <AnimatePresence mode="wait">
 
           {/* CALENDAR */}
@@ -1991,6 +1993,7 @@ const [assignedWorkers, setAssignedWorkers] = useState<{ id: string; percent: nu
             </motion.div>
           )}
         </AnimatePresence>
+        </Suspense>
       </div>
 
       {/* Bottom nav */}

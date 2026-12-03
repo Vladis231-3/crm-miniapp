@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import { ArrowLeft, ChevronRight, Phone, Plus, Trash2, Users } from 'lucide-react';
 import { useApp, type Booking, type RegisteredClient } from '../../../context/AppContext';
@@ -15,7 +15,7 @@ import {
 function normalizePhoneSearchValue(value: string) {
   return value.replace(/\D/g, '');
 }
-import { parseFlexibleDate } from '../../../utils/date';
+import { getClientHistories } from '../../../utils/clientHistory';
 import { REFERRAL_SOURCES } from '../../../constants/referralSources';
 import { ServiceSearchSelect } from '../../shared/ServiceSearchSelect';
 import { Button, Card, Dialog, FormRow, Input, Money, Sheet, StatTile, StatusBadge, Textarea } from '../../atmosfera';
@@ -47,7 +47,8 @@ function paymentLabel(paymentType?: string, settled?: boolean) {
  * создание через DS Sheet, удаление через DS Dialog (вместо window.confirm).
  */
 export function AdminClientsPage({ onAddPastBooking }: { onAddPastBooking: (client: RegisteredClient) => void }) {
-  const { registeredClients, bookings, services, deleteClient, addClient, updateClientCard } = useApp();
+  const { clients: registeredClients, bookings, services, deleteClient, addClient, updateClientCard } = useApp();
+  const clientHistories = useMemo(() => getClientHistories(bookings), [bookings]);
 
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
   const [clientSearchMode, setClientSearchMode] = useState<ClientSearchMode>('phone');
@@ -86,16 +87,8 @@ export function AdminClientsPage({ onAddPastBooking }: { onAddPastBooking: (clie
     return plates.some((plate) => plate.includes(normalizedQuery));
   });
 
-  const selectedClientBookings = selectedClient
-    ? [...bookings]
-        .filter((booking) => booking.clientId === selectedClient.id)
-        .sort((left, right) => {
-          const leftDate = parseFlexibleDate(left.date)?.getTime() ?? 0;
-          const rightDate = parseFlexibleDate(right.date)?.getTime() ?? 0;
-          if (rightDate !== leftDate) return rightDate - leftDate;
-          return right.time.localeCompare(left.time);
-        })
-    : [];
+  const selectedHistory = selectedClient ? clientHistories.get(selectedClient.id) : undefined;
+  const selectedClientBookings = selectedHistory?.bookings ?? [];
   const selectedClientFilteredBookings = selectedClientBookings.filter((booking) => {
     if (!historyServiceFilter) return true;
     const svc = services.find((s) => s.id === historyServiceFilter);
@@ -106,8 +99,8 @@ export function AdminClientsPage({ onAddPastBooking }: { onAddPastBooking: (clie
     ? (selectedClient.vehicles?.length ? selectedClient.vehicles : [{ car: selectedClient.car, plate: selectedClient.plate }])
         .filter((vehicle) => vehicle.car || vehicle.plate)
     : [];
-  const spentTotal = selectedClientBookings.filter((b) => b.status === 'completed').reduce((s, b) => s + b.price, 0);
-  const completedCount = selectedClientBookings.filter((b) => b.status === 'completed').length;
+  const spentTotal = selectedHistory?.totalSpent ?? 0;
+  const completedCount = selectedHistory?.completedCount ?? 0;
   const upcoming = selectedClientBookings.find((b) => ['new', 'confirmed', 'scheduled', 'in_progress'].includes(b.status));
   const lastVisit = selectedClientBookings.find((b) => b.status === 'completed');
 
@@ -234,14 +227,9 @@ export function AdminClientsPage({ onAddPastBooking }: { onAddPastBooking: (clie
       {/* Список */}
       {!selectedClient &&
         filteredClients.map((client) => {
-          const clientBookings = bookings.filter((b) => b.clientId === client.id);
-          const spent = clientBookings.filter((b) => b.status === 'completed').reduce((s, b) => s + b.price, 0);
-          const last = [...clientBookings].sort((l, r) => {
-            const ld = parseFlexibleDate(l.date)?.getTime() ?? 0;
-            const rd = parseFlexibleDate(r.date)?.getTime() ?? 0;
-            if (rd !== ld) return rd - ld;
-            return r.time.localeCompare(l.time);
-          })[0];
+          const history = clientHistories.get(client.id);
+          const spent = history?.totalSpent ?? 0;
+          const last = history?.bookings[0];
           const displayName = client.name.trim() || 'Клиент без имени';
           const phone = client.phone.trim();
           const isIncomplete =
@@ -302,8 +290,8 @@ export function AdminClientsPage({ onAddPastBooking }: { onAddPastBooking: (clie
                 </div>
               </div>
               <div className="grid grid-cols-3 gap-2">
-                <StatTile label="Записей" value={String(clientBookings.length)} className="p-2" />
-                <StatTile label="Завершено" value={String(clientBookings.filter((b) => b.status === 'completed').length)} className="p-2" />
+                <StatTile label="Записей" value={String(history?.bookings.length ?? 0)} className="p-2" />
+                <StatTile label="Завершено" value={String(history?.completedCount ?? 0)} className="p-2" />
                 <StatTile label="Потрачено" value={<Money amount={spent} />} className="p-2" />
               </div>
               <div className={`mt-3 flex items-center justify-between gap-3 text-xs ${sub}`}>

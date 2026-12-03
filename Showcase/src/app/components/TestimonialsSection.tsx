@@ -1,4 +1,4 @@
-import { motion } from "motion/react";
+import * as m from "motion/react-m";
 import { Star, Quote } from "lucide-react";
 
 const testimonials = [
@@ -53,7 +53,7 @@ export function TestimonialsSection() {
       <div className="absolute top-1/2 left-1/4 w-[400px] h-[400px] bg-sky-500/5 rounded-full blur-[120px] pointer-events-none" />
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6">
-        <motion.div
+        <m.div
           className="text-center mb-10 md:mb-16"
           initial={{ opacity: 0, y: 20 }}
           whileInView={{ opacity: 1, y: 0 }}
@@ -74,11 +74,11 @@ export function TestimonialsSection() {
           <p className="text-white/50 max-w-lg mx-auto text-base">
             4.9 out of 5 stars across 200+ verified reviews.
           </p>
-        </motion.div>
+        </m.div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {testimonials.map((t, i) => (
-            <motion.div
+            <m.div
               key={t.name}
               initial={{ opacity: 0, y: 24 }}
               whileInView={{ opacity: 1, y: 0 }}
@@ -102,7 +102,7 @@ export function TestimonialsSection() {
                   <div className="text-white/40 text-xs">{t.vehicle}</div>
                 </div>
               </div>
-            </motion.div>
+            </m.div>
           ))}
         </div>
       </div>

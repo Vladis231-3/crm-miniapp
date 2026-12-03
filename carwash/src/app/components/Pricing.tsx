@@ -55,7 +55,7 @@ const FALLBACK_PLANS = [
   },
 ];
 
-export function Pricing({ services }: { services: ContentService[] }) {
+export function Pricing({ services, loading }: { services: ContentService[]; loading: boolean }) {
   const plans = services.length > 0
     ? services.map((s, i) => ({
         name: s.title,
@@ -108,7 +108,9 @@ export function Pricing({ services }: { services: ContentService[] }) {
           <ServiceSearchInput value={query} onChange={setQuery} placeholder="Search plans..." />
         </div>
 
-        {visiblePlans.length === 0 ? (
+        {loading ? (
+          <p role="status" className="text-center text-gray-500 py-8">Загрузка...</p>
+        ) : visiblePlans.length === 0 ? (
           <div className="text-center text-gray-500 py-8" style={{ fontSize: "0.95rem" }}>
             No plans match "{query.trim()}"
           </div>

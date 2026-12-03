@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 
+from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
+from starlette.routing import Mount
+from starlette.testclient import TestClient
 
 import bot
 from app import main
+from app.frontend_assets import FrontendAssets
 
 
 def test_bot_db_content_is_html_escaped(monkeypatch) -> None:
@@ -56,6 +61,49 @@ def test_global_security_headers_and_sensitive_no_store() -> None:
 
 async def _response():
     return JSONResponse({"ok": True})
+
+
+def asset_client(directory) -> TestClient:
+    return TestClient(Starlette(routes=[Mount("/", app=FrontendAssets(directory=directory))]))
+
+
+def test_frontend_asset_gzip_and_cache_validators(tmp_path) -> None:
+    asset = tmp_path / "client-A1b2C3d4.js"
+    source = b"export const items = [];" * 100
+    compressed = gzip.compress(source)
+    asset.write_bytes(source)
+    (tmp_path / (asset.name + ".gz")).write_bytes(compressed)
+    with asset_client(tmp_path) as client:
+        url = "/" + asset.name
+        response = client.get(url, headers={"Accept-Encoding": "br, gzip"})
+        assert response.content == source
+        assert response.headers["Content-Length"] == str(len(compressed))
+        assert response.headers["Content-Type"] == "application/javascript; charset=utf-8"
+        assert response.headers["Content-Encoding"] == "gzip"
+        assert response.headers["Vary"] == "Accept-Encoding"
+        assert "immutable" in response.headers["Cache-Control"]
+
+        head = client.head(url, headers={"Accept-Encoding": "gzip"})
+        assert head.headers["Content-Length"] == str(len(compressed))
+        etag = response.headers["ETag"]
+        assert client.get(url, headers={"Accept-Encoding": "gzip", "If-None-Match": etag}).status_code == 304
+        for encoding in ["identity", "gzip;q=0, *;q=1", "identity;q=1, gzip;q=0.5"]:
+            plain = client.get(url, headers={"Accept-Encoding": encoding, "If-None-Match": etag})
+            assert plain.status_code == 200
+            assert plain.content == source
+            assert "Content-Encoding" not in plain.headers
+        part = client.get(url, headers={"Range": "bytes=1-5", "Accept-Encoding": "gzip"})
+        assert part.status_code == 206
+        assert part.content == source[1:6]
+
+
+def test_frontend_assets_support_builds_without_gzip(tmp_path) -> None:
+    (tmp_path / "preview.css").write_text("body {}", encoding="ascii")
+    with asset_client(tmp_path) as client:
+        plain = client.get("/preview.css", headers={"Accept-Encoding": "gzip"})
+        assert plain.text == "body {}"
+        assert "Content-Encoding" not in plain.headers
+        assert "immutable" not in plain.headers.get("Cache-Control", "")
 
 
 def test_upload_cache_policy_is_not_overwritten() -> None:

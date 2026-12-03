@@ -1,6 +1,9 @@
 import { ChevronDown, Star, Clock, Shield } from 'lucide-react';
 import type { ContentHero } from '../../context/AppContext';
 
+import heroSmall from '../../../assets/hero-640.webp';
+import heroLarge from '../../../assets/hero-1088.webp';
+
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
 
 function resolveImageUrl(url: string): string {
@@ -43,7 +46,12 @@ export function Hero({ content }: { content?: { hero?: ContentHero } | null }) {
   return (
     <section className="relative min-h-screen flex items-center overflow-hidden">
       <div className="absolute inset-0">
-        <img src={resolveImageUrl(bg)} alt="Профессиональный детейлинг" className="w-full h-full object-cover" />
+        <picture>
+          {bg === FALLBACK_HERO.backgroundImage && (!API_BASE || !content?.hero?.backgroundImage) && (
+            <source type="image/webp" srcSet={`${heroSmall} 640w, ${heroLarge} 1088w`} sizes="(orientation: portrait) max(100vw, 76vh), 100vw" />
+          )}
+          <img src={resolveImageUrl(bg)} alt="Профессиональный детейлинг" className="w-full h-full object-cover" />
+        </picture>
         <div className="absolute inset-0 bg-gradient-to-r from-black/75 via-black/50 to-transparent" />
       </div>
 
