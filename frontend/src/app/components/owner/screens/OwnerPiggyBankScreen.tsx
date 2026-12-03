@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ChevronRight, Download, Edit3, Minus, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { useApp, type Booking } from '../../../context/AppContext';
+import { apiRequest } from '../../../api';
 import { toast, EditAmountPencil } from '../../atmosfera';
 import { PiggyNotCountedCard, type PiggyNotCountedItem } from './PiggyNotCountedCard';
 import { PiggyDailyReconciliation } from './PiggyDailyReconciliation';
@@ -25,7 +26,7 @@ function piggyDepositLabel(purpose: string | null | undefined): string {
   if (!p) return 'Вклад в копилку';
   if (p.startsWith('Доп. услуга:')) return 'Доп. услуга';
   const pct = p.match(/(\d+(?:[.,]\d+)?)\s*%/);
-  if (pct) return `${pct[1].replace('.', ',')}% от заказа`;
+  if (pct) return `${pct[1].replace('.', ',')}% по настройкам услуги`;
   if (p.startsWith('Фикс')) return 'Фикс в копилку';
   if (p.startsWith('Остаток')) return 'Остаток в копилку';
   return 'Вклад в копилку';
@@ -44,8 +45,10 @@ interface PiggyDetailingBreakdown {
 }
 interface PiggySpenderDebt {
   spentById: string | null; spentByName: string; totalSpent: number; count: number;
+  purchases?: Array<{ id: string; title: string; amount: number; date: string; resourceGroup: string }>;
 }
 interface PiggyBankScreenData {
+  serviceAccruals?: Record<string, number>;
   balance: number;
   transactions: PiggyBankTx[];
   wash?: PiggyWashBreakdown;
@@ -80,6 +83,115 @@ interface ArchiveHighlightShape {
   workerId?: string; ownerId?: string; txId?: string; incomeId?: string; expenseId?: string;
 }
 
+interface PiggyDeletionHistory {
+  items: Array<{
+    id: string; createdAt: string; actorName: string | null; detail: string;
+    canRestore: boolean; restoredAt: string | null;
+  }>;
+  total: number;
+}
+
+const DELETION_PAGE_SIZE = 20;
+const deletionTime = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'short' });
+
+function PiggyDeletionHistorySection({ glass, sub, piggyBank, onRestore }: {
+  glass: string;
+  sub: string;
+  piggyBank: PiggyBankScreenData | null;
+  onRestore: (id: string) => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [page, setPage] = useState(0);
+  const [attempt, setAttempt] = useState(0);
+  const [data, setData] = useState<PiggyDeletionHistory | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [restoringId, setRestoringId] = useState<string | null>(null);
+  const [restoreError, setRestoreError] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    setData(null);
+    setFailed(false);
+    const params = new URLSearchParams({
+      action: 'piggy.transaction.delete',
+      limit: String(DELETION_PAGE_SIZE),
+      offset: String(page * DELETION_PAGE_SIZE),
+    });
+    void apiRequest<PiggyDeletionHistory>(`/api/owner/audit-log?${params}`)
+      .then(result => { if (active) setData(result); })
+      .catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [open, page, attempt, piggyBank]);
+
+  async function restore(id: string) {
+    setRestoringId(id);
+    setRestoreError('');
+    try {
+      await onRestore(id);
+      setAttempt(value => value + 1);
+    } catch (error) {
+      setRestoreError(error instanceof Error ? error.message : 'Не удалось восстановить операцию.');
+    } finally {
+      setRestoringId(null);
+    }
+  }
+
+  return (
+    <details className={`${glass} group mt-4 rounded-2xl`} onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 rounded-2xl px-4 py-3 text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--ring)] [&::-webkit-details-marker]:hidden">
+        История удалений
+        <ChevronRight className={`${sub} shrink-0 group-open:rotate-90`} size={14} strokeWidth={1.75} aria-hidden />
+      </summary>
+      <div className="px-4 pb-4 text-sm">
+        {restoreError && <p role="alert" className="pb-2 text-[var(--status-danger)]">{restoreError}</p>}
+        {failed ? (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <p role="status" className={sub}>Не удалось загрузить историю.</p>
+            <button type="button" className="min-h-11 underline underline-offset-2" onClick={() => setAttempt(value => value + 1)}>Повторить</button>
+          </div>
+        ) : !data ? (
+          <p role="status" className={sub}>Загрузка…</p>
+        ) : data.items.length === 0 ? (
+          <p className={sub}>Здесь появятся операции, удалённые из копилки.</p>
+        ) : (
+          <ul className="divide-y divide-border">
+            {data.items.map(item => (
+              <li key={item.id} className="break-words py-2.5">
+                <p>{item.detail}</p>
+                <p className={`mt-1 text-xs ${sub}`}>
+                  <time dateTime={item.createdAt}>{deletionTime.format(new Date(item.createdAt))}</time>
+                  {item.actorName && ` · ${item.actorName}`}
+                </p>
+                {item.canRestore ? (
+                  <button
+                    type="button"
+                    className="min-h-11 rounded-md text-sm font-medium underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--ring)] disabled:opacity-50"
+                    disabled={restoringId !== null}
+                    onClick={() => { void restore(item.id); }}
+                  >
+                    {restoringId === item.id ? 'Восстанавливаем…' : 'Восстановить'}
+                  </button>
+                ) : (
+                  <p className={`mt-1 text-xs ${sub}`} role={item.restoredAt ? 'status' : undefined}>
+                    {item.restoredAt ? 'Восстановлена' : 'Восстановление недоступно'}
+                  </p>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        {data && data.total > DELETION_PAGE_SIZE && (
+          <div className="flex items-center justify-between gap-3 border-t border-border pt-1">
+            <button type="button" className="min-h-11 underline-offset-2 hover:underline disabled:opacity-40" disabled={page === 0} onClick={() => setPage(value => value - 1)}>Новее</button>
+            <button type="button" className="min-h-11 underline-offset-2 hover:underline disabled:opacity-40" disabled={(page + 1) * DELETION_PAGE_SIZE >= data.total} onClick={() => setPage(value => value + 1)}>Старее</button>
+          </div>
+        )}
+      </div>
+    </details>
+  );
+}
+
 /**
  * OwnerPiggyBankScreen — вырезка из OwnerApp (§6.4, Фаза 5 / вырезка №4).
  * Копилка: баланс по табам Всё/Мойка/Детейлинг, мини-сводки (суммы с бэка),
@@ -106,11 +218,13 @@ export function OwnerPiggyBankScreen({
   onOpenAdjust,
   onOpenDeposit,
   onOpenWithdraw,
+  onRepayDebt,
   onOpenArchives,
   archiveHighlight,
   highlightId,
   onSelectBooking,
   onDeleteTx,
+  onRestoreTx,
   deletingTxId,
   primary,
   glass,
@@ -130,15 +244,17 @@ export function OwnerPiggyBankScreen({
   onReload: () => void;
   onExport: () => void;
   exportingKind: string | null;
-  onOpenAdjust: (resourceGroup: 'wash' | 'detailing') => void;
+  onOpenAdjust: (resourceGroup: Exclude<PiggyTab, 'all'>) => void;
   /** Внести деньги в копилку: мойка или детейлинг (по умолчанию — текущий таб). */
   onOpenDeposit: (resourceGroup: 'wash' | 'detailing') => void;
   onOpenWithdraw: () => void;
+  onRepayDebt: (workerId: string, amount: number) => Promise<void>;
   onOpenArchives: () => void;
   archiveHighlight: ArchiveHighlightShape | null;
   highlightId: (h: ArchiveHighlightShape) => string | undefined;
   onSelectBooking: (booking: Booking) => void;
   onDeleteTx: (txId: string, label: string) => void;
+  onRestoreTx: (deletionId: string) => Promise<void>;
   deletingTxId: string | null;
   primary: string;
   glass: string;
@@ -146,7 +262,15 @@ export function OwnerPiggyBankScreen({
   isDark: boolean;
 }) {
   const { bookings } = useApp();
-  const [selectedDebt, setSelectedDebt] = useState<PiggySpenderDebt | null>(null);
+  const [selectedDebtorId, setSelectedDebtorId] = useState<string | null>(null);
+  const [repayAmount, setRepayAmount] = useState('');
+  const [repaying, setRepaying] = useState(false);
+  const selectedDebt = selectedDebtorId
+    ? piggyBank?.spenderDebts?.find(debt => debt.spentById === selectedDebtorId)
+    : undefined;
+  const repayValue = Number(repayAmount.replace(',', '.'));
+  const validRepayment = selectedDebt && repayValue >= 0.01 && repayValue <= selectedDebt.totalSpent
+    && Number(repayValue.toFixed(2)) === repayValue;
 
   const ownerStatusBadge = (status: string) => ({
     new: 'bg-indigo-500/15 text-indigo-600',
@@ -271,102 +395,29 @@ export function OwnerPiggyBankScreen({
       {piggyTab === 'all' && (
         <>
 
-      {/* Wash mini */}
-      {piggyBank?.wash && (() => {
-        const rem = piggyBank.remainingInPiggyBank ?? 0;
-        return (
-        <div className={`${glass} rounded-2xl p-4 mb-4`}>
-          <div className={`text-xs font-medium ${sub} uppercase tracking-wider mb-2`}>🚗 Мойка</div>
-          <div className="flex justify-between py-1.5 text-sm border-b" style={{ borderColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }}>
-            <span className={sub}>Выручка</span><span className="font-semibold tabular-nums">{piggyBank.wash.totalRevenue.toLocaleString('ru')} ₽</span>
-          </div>
-          <div className="flex justify-between py-1.5 text-sm border-b" style={{ borderColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }}>
-            <span className={sub}>ЗП мастеров</span><span className="tabular-nums" style={{ color: 'var(--status-danger)' }}>−{piggyBank.wash.totalMaster.toLocaleString('ru')} ₽</span>
-          </div>
-          <div className="flex justify-between py-1.5 text-sm border-b" style={{ borderColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }}>
-            <span className={sub}>В копилку</span><span className="tabular-nums" style={{ color: 'var(--status-success)' }}>+{piggyBank.wash.totalPiggy.toLocaleString('ru')} ₽</span>
-          </div>
-          {(piggyBank.wash.additionalRevenue ?? 0) > 0 && (
-            <>
-              <div className="flex justify-between py-1.5 text-sm border-b" style={{ borderColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }}>
-                <span className={sub}>· из них доп. услуги (выручка)</span><span className="tabular-nums">+{(piggyBank.wash.additionalRevenue ?? 0).toLocaleString('ru')} ₽</span>
-              </div>
-              <div className="flex justify-between py-1.5 text-sm border-b" style={{ borderColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }}>
-                <span className={sub}>· доп. услуги мастерам</span><span className="tabular-nums" style={{ color: 'var(--status-danger)' }}>−{(piggyBank.wash.additionalMaster ?? 0).toLocaleString('ru')} ₽</span>
-              </div>
-              <div className="flex justify-between py-1.5 text-sm border-b" style={{ borderColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }}>
-                <span className={sub}>· доп. услуги в копилку</span><span className="tabular-nums" style={{ color: 'var(--status-success)' }}>+{(piggyBank.wash.additionalPiggy ?? 0).toLocaleString('ru')} ₽</span>
-              </div>
-            </>
-          )}
-          <div className="flex justify-between py-1.5 text-sm font-semibold items-center">
-            <span className="flex items-center gap-1.5">Остаток
-              <button onClick={() => onOpenAdjust('wash')} className="p-1 rounded-lg hover:brightness-125 transition active:scale-95"
-                style={{ background: `${primary}20`, color: primary }} title="Изменить сумму">
-                <Edit3 size={12} strokeWidth={1.75} aria-hidden />
-              </button>
-            </span>
-            <span className="tabular-nums" style={{ color: rem >= 0 ? 'var(--status-success)' : 'var(--status-danger)' }}>{rem.toLocaleString('ru')} ₽</span>
-          </div>
-        </div>
-        );
-      })()}
-
-          {/* Detailing mini */}
-          {piggyBank?.detailing && (
-            <div className={`${glass} rounded-2xl p-4 mb-4`}>
-              <div className={`text-xs font-medium ${sub} uppercase tracking-wider mb-2`}>✨ Детейлинг</div>
-              <div className="flex justify-between py-1.5 text-sm border-b" style={{ borderColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }}>
-                <span className={sub}>Выручка</span><span className="font-semibold tabular-nums">{piggyBank.detailing.detailingRevenue.toLocaleString('ru')} ₽</span>
-              </div>
-              <div className="flex justify-between py-1.5 text-sm border-b" style={{ borderColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }}>
-                <span className={sub}>ЗП мастеров</span><span className="tabular-nums" style={{ color: 'var(--status-danger)' }}>−{piggyBank.detailing.detailingMaster.toLocaleString('ru')} ₽</span>
-              </div>
-              <div className="flex justify-between py-1.5 text-sm border-b" style={{ borderColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }}>
-                <span className={sub}>Начислено в копилку</span><span className="tabular-nums" style={{ color: 'var(--status-success)' }}>+{piggyBank.detailing.deposits24Percent.toLocaleString('ru')} ₽</span>
-              </div>
-              {(piggyBank.detailing.additionalRevenue ?? 0) > 0 && (
-                <>
-                  <div className="flex justify-between py-1.5 text-sm border-b" style={{ borderColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }}>
-                    <span className={sub}>· из них доп. услуги (выручка)</span><span className="tabular-nums">+{(piggyBank.detailing.additionalRevenue ?? 0).toLocaleString('ru')} ₽</span>
-                  </div>
-                  <div className="flex justify-between py-1.5 text-sm border-b" style={{ borderColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }}>
-                    <span className={sub}>· доп. услуги мастерам</span><span className="tabular-nums" style={{ color: 'var(--status-danger)' }}>−{(piggyBank.detailing.additionalMaster ?? 0).toLocaleString('ru')} ₽</span>
-                  </div>
-                  <div className="flex justify-between py-1.5 text-sm border-b" style={{ borderColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }}>
-                    <span className={sub}>· доп. услуги в копилку</span><span className="tabular-nums" style={{ color: 'var(--status-success)' }}>+{(piggyBank.detailing.additionalPiggy ?? 0).toLocaleString('ru')} ₽</span>
-                  </div>
-                </>
-              )}
-              <div className="flex justify-between py-1.5 text-sm border-b" style={{ borderColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }}>
-                <span className={sub}>Снято на материалы</span><span className="tabular-nums" style={{ color: 'var(--status-danger)' }}>−{piggyBank.detailing.materialWithdrawals.toLocaleString('ru')} ₽</span>
-              </div>
-              <div className="flex justify-between py-1.5 text-sm border-b" style={{ borderColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }}>
-                <span className={sub}>Возврат материалов</span><span className="tabular-nums" style={{ color: 'var(--status-success)' }}>+{piggyBank.detailing.materialRepayments.toLocaleString('ru')} ₽</span>
-              </div>
-              <div className="flex justify-between py-1.5 text-sm font-semibold items-center">
-                <span className="flex items-center gap-1.5">Нетто в копилке
-                  <button onClick={() => onOpenAdjust('detailing')} className="p-1 rounded-lg hover:brightness-125 transition active:scale-95"
-                    style={{ background: `${primary}20`, color: primary }} title="Изменить сумму">
-                    <Edit3 size={12} strokeWidth={1.75} aria-hidden />
-                  </button>
-                </span>
-                <span className="tabular-nums" style={{ color: (piggyBank.detailing.netPiggy ?? 0) >= 0 ? 'var(--status-success)' : 'var(--status-danger)' }}>{(piggyBank.detailing.netPiggy ?? 0).toLocaleString('ru')} ₽</span>
-              </div>
-            </div>
-          )}
-
-          {/* Total balance */}
-          <div className={`${glass} rounded-2xl p-4 mb-4`}>
-            <div className="flex justify-between items-center">
-              <span className="text-sm font-medium flex items-center gap-1.5">Общий баланс копилки
-                <EditAmountPencil primary={primary} title="Изменить сумму · 🚗 Мойка" onClick={() => onOpenAdjust('wash')} />
-                <EditAmountPencil primary={primary} title="Изменить сумму · ✨ Детейлинг" onClick={() => onOpenAdjust('detailing')} />
-              </span>
-              <span className="font-bold text-lg tabular-nums" style={{ color: (piggyBank?.combinedBalance ?? piggyBankBalance) >= 0 ? 'var(--status-success)' : 'var(--status-danger)' }}>
-                {(piggyBank?.combinedBalance ?? piggyBankBalance).toLocaleString('ru')} ₽
-              </span>
-            </div>
+          <div className={`${glass} rounded-2xl p-4 mb-4 overflow-x-auto`}>
+            <table className="w-full text-sm tabular-nums">
+              <thead className={`text-xs ${sub}`}>
+                <tr><th scope="col" className="pb-2 text-left">Копилка</th>
+                  <th scope="col" className="pb-2 text-right">За услуги, ₽</th>
+                  <th scope="col" className="pb-2 text-right">Остаток</th></tr>
+              </thead>
+              <tbody>
+                {([
+                  ['wash', 'Мойка', piggyBank.remainingInPiggyBank],
+                  ['detailing', 'Детейлинг', piggyBank.detailing?.netPiggy],
+                  ['general', 'Общая', piggyBank.generalNetPiggy],
+                ] as const).map(([group, name, balance]) => (
+                  <tr key={group} className="border-t border-current/10">
+                    <th scope="row" className="text-left font-medium">
+                      <button className="py-3" onClick={() => setPiggyTab(group)}>{name}</button>
+                    </th>
+                    <td className="text-right">{piggyBank.serviceAccruals?.[group]?.toLocaleString('ru') ?? '—'}</td>
+                    <td className="text-right font-semibold">{(balance ?? 0).toLocaleString('ru')} ₽</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
 
           {/* Deposit / Withdraw buttons */}
@@ -527,7 +578,7 @@ export function OwnerPiggyBankScreen({
         <div className={`${glass} rounded-2xl p-4 mb-4`}>
           <div className={`text-xs font-medium ${sub} uppercase tracking-wider mb-3`}>📦 КОПИЛКА · ОБЩАЯ</div>
           <div className="flex justify-between py-2 text-sm">
-            <span className={sub}>Начислено (депозиты/возвраты/правки)</span><span className="tabular-nums" style={{ color: 'var(--status-success)' }}>+{((piggyBank?.generalNetPiggy ?? 0) >= 0 ? (piggyBank?.generalNetPiggy ?? 0) : 0).toLocaleString('ru')} ₽</span>
+            <span className={sub}>За услуги</span><span className="tabular-nums">{piggyBank.serviceAccruals?.general?.toLocaleString('ru') ?? '—'} ₽</span>
           </div>
           <div className="flex justify-between py-3 text-base font-bold border-t mt-2" style={{ borderColor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)' }}>
             <span className="flex items-center gap-1.5">🏦 Нетто в копилке
@@ -565,23 +616,23 @@ export function OwnerPiggyBankScreen({
         isDark={isDark}
       />
 
-      {/* Who took from piggy - per person, clickable */}
+
       {piggyBank?.spenderDebts && piggyBank.spenderDebts.length > 0 && (
         <div className={`${glass} rounded-2xl p-4 mb-4`}>
           <div className={`text-xs font-medium ${sub} uppercase tracking-wider mb-3 flex items-center justify-between`}>
-            <span>👥 Кто брал из копилки</span>
+            <span>Кому копилка должна</span>
             <span className={`text-[10px] ${sub}`}>нажми для деталей</span>
           </div>
           <div className="space-y-2">
             {piggyBank.spenderDebts.map(d => (
-              <button key={d.spentById || d.spentByName} onClick={() => setSelectedDebt(d)}
+              <button key={d.spentById || d.spentByName} onClick={() => { setSelectedDebtorId(d.spentById); setRepayAmount(String(d.totalSpent)); }}
                 className="w-full flex justify-between items-center py-2.5 px-3 rounded-xl text-left transition active:scale-[0.98] hover:brightness-110 border last:border-0"
                 style={{ borderColor: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)', background: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.03)' }}>
                 <div className="flex flex-col text-left">
                   <span className="text-sm font-medium flex items-center gap-1.5">{d.spentByName}
                     <span className="text-[10px] px-1.5 py-0.5 rounded-full" style={{ background: 'var(--status-danger)', color: 'white', opacity: 0.9 }}>{d.count}</span>
                   </span>
-                  <span className={`text-[11px] ${sub}`}>{d.count} снятий на расходы из копилки</span>
+                  <span className={`text-[11px] ${sub}`}>{d.count} покупок за свои деньги</span>
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="font-bold text-sm tabular-nums" style={{ color: 'var(--status-danger)' }}>−{d.totalSpent.toLocaleString('ru')} ₽</span>
@@ -590,74 +641,57 @@ export function OwnerPiggyBankScreen({
               </button>
             ))}
           </div>
-          <div className={`text-[11px] ${sub} mt-3 p-2 rounded-lg`} style={{ background: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.03)' }}>
-            <span className="font-medium">Как это работает:</span> снятия из копилки фиксируют, кто брал деньги и на что — с зарплатой они не связаны. Если покупка сделана за свой счёт, оформи её через «Свои деньги» — сумма компенсируется в ЗП. Нажми на строку — увидишь все снятия этого человека.
-          </div>
         </div>
       )}
 
       {/* Debt detail sheet */}
       <AnimatePresence>
-        {selectedDebt && (() => {
-          const debtTxs = piggyBankTxs.filter(tx => {
-            if (selectedDebt.spentById) return tx.spentById === selectedDebt.spentById;
-            return (tx.spentByName || '').trim() === selectedDebt.spentByName.trim();
-          }).sort((a,b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-          const total = debtTxs.reduce((s, t) => s + Math.abs(t.amount), 0);
-          return (
+        {selectedDebt && (
             <>
-              <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-50 bg-black/40" onClick={() => setSelectedDebt(null)} />
+              <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-50 bg-black/40" onClick={() => setSelectedDebtorId(null)} />
               <motion.div initial={{ y: '100%' }} animate={{ y: 0 }} exit={{ y: '100%' }} transition={{ type: 'spring', stiffness: 300, damping: 30 }}
                 className={`fixed bottom-0 left-0 right-0 z-50 ${isDark ? 'bg-[#1C1C1F]' : 'bg-white'} rounded-t-3xl max-h-[82vh] overflow-y-auto`}>
                 <div className="p-4 border-b sticky top-0 flex justify-between items-center" style={{ background: isDark ? '#1C1C1F' : '#fff', borderColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)' }}>
                   <div className="w-10 h-1 rounded-full bg-gray-300 mx-auto absolute left-1/2 -translate-x-1/2 top-2" />
                   <div className="mt-2">
                     <h3 className="font-semibold text-base flex items-center gap-2">👤 {selectedDebt.spentByName}
-                      <span className="text-xs px-2 py-0.5 rounded-full text-white" style={{ background: 'var(--status-danger)' }}>{selectedDebt.count} снятий</span>
                     </h3>
-                    <div className={`text-xs ${sub} mt-1`}>Всего снято из копилки: <span className="font-bold" style={{ color: 'var(--status-danger)' }}>{total.toLocaleString('ru')} ₽</span></div>
+                    <div className={`text-xs ${sub} mt-1`}>Осталось вернуть {selectedDebt.totalSpent.toLocaleString('ru')} ₽</div>
                   </div>
-                  <button onClick={() => setSelectedDebt(null)} className={`p-2 rounded-xl ${glass}`}><X size={16} strokeWidth={1.75} /></button>
+                  <button onClick={() => setSelectedDebtorId(null)} className={`p-2 rounded-xl ${glass}`}><X size={16} strokeWidth={1.75} /></button>
                 </div>
                 <div className="p-4 space-y-3">
-                  <div className={`${glass} rounded-xl p-3`}>
-                    <div className={`text-[11px] ${sub} uppercase tracking-wider mb-2`}>Откуда эти данные</div>
-                    <div className="text-sm leading-relaxed">
-                      Каждое снятие из копилки — это <span className="font-medium" style={{ color: 'var(--status-danger)' }}>списание</span> из баланса (транзакция `material_withdrawal` / `other_withdrawal`) + зеркальный <span className="font-medium">расход</span> в бюджете. С зарплатой такие снятия <span className="font-medium">не связаны</span>. Покупка за личные деньги — это отдельный расход бюджета, который компенсируется начислением в ЗП (видно в ведомости у того, кто взял).
-                    </div>
-                  </div>
-                  {debtTxs.length === 0 ? (
-                    <div className={`text-center py-8 text-sm ${sub}`}>Нет операций</div>
-                  ) : debtTxs.map(tx => {
-                    const isOther = tx.transactionType === 'other_withdrawal';
-                    return (
-                      <div key={tx.id} className={`${glass} rounded-xl p-3`}>
-                        <div className="flex justify-between items-start gap-2">
-                          <div className="flex-1 min-w-0">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className={`text-[10px] px-1.5 py-0.5 rounded ${sub}`} style={{ background: isOther ? 'rgba(245,158,11,0.15)' : 'rgba(16,185,129,0.15)', color: isOther ? '#B45309' : 'var(--status-success)' }}>{isOther ? 'прочие' : 'материалы'}</span>
-                              <span className={`text-[10px] px-1.5 py-0.5 rounded ${sub}`} style={{ background: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.05)' }}>{tx.resourceGroup === 'detailing' ? '✨ детейлинг' : tx.resourceGroup === 'wash' ? '🚗 мойка' : 'общая'}</span>
-                              <span className={`text-[11px] ${sub}`}>{tx.date}</span>
-                            </div>
-                            <div className="font-medium text-sm mt-1">{tx.materialName || tx.purpose || 'Без названия'}</div>
-                            {tx.purpose && tx.materialName && <div className={`text-xs ${sub} mt-0.5`}>{tx.purpose}</div>}
-                            {tx.bookingInfo && <div className={`text-[11px] ${sub} mt-1`}>Заказ: {tx.bookingInfo}</div>}
-                          </div>
-                          <div className="font-bold text-sm tabular-nums shrink-0" style={{ color: 'var(--status-danger)' }}>-{Math.abs(tx.amount).toLocaleString('ru')} ₽</div>
-                        </div>
-                        <div className={`text-[10px] ${sub} mt-2`}>ID: {tx.id.slice(0,8)} · {new Date(tx.createdAt).toLocaleString('ru-RU')}</div>
+                  {selectedDebt.purchases?.map(purchase => (
+                    <div key={purchase.id} className={`${glass} rounded-xl p-3 flex justify-between gap-3`}>
+                      <div>
+                        <div className="font-medium text-sm">{purchase.title}</div>
+                        <div className={`text-xs ${sub} mt-1`}>{purchase.date} · {purchase.resourceGroup === 'wash' ? 'Мойка' : purchase.resourceGroup === 'detailing' ? 'Детейлинг' : 'Общая'}</div>
                       </div>
-                    );
-                  })}
-                  <div className="flex gap-2 pt-2">
-                    <button onClick={() => setSelectedDebt(null)} className={`flex-1 py-3 rounded-xl font-medium ${glass}`}>Закрыть</button>
-                    <button onClick={() => { setSelectedDebt(null); setPiggyTxExpanded(true); }} className="flex-1 py-3 rounded-xl font-medium text-white" style={{ background: primary }}>Показать в истории</button>
-                  </div>
+                      <span className="text-sm font-bold tabular-nums shrink-0">{purchase.amount.toLocaleString('ru')} ₽</span>
+                    </div>
+                  ))}
+                  {selectedDebt.spentById && (
+                    <div className="flex items-end gap-2">
+                      <label className={`flex-1 text-xs ${sub}`}>
+                        Сумма возврата, ₽
+                        <input className={`${glass} block w-full mt-1 rounded-xl p-2.5 text-sm`} inputMode="decimal" value={repayAmount} onChange={event => setRepayAmount(event.target.value)} />
+                      </label>
+                      <button type="button" className="rounded-xl px-4 py-2.5 text-sm font-medium text-white disabled:opacity-40"
+                        style={{ background: primary }} disabled={!validRepayment || repaying} onClick={async () => {
+                          if (!selectedDebt.spentById || !validRepayment) return;
+                          setRepaying(true);
+                          try {
+                            await onRepayDebt(selectedDebt.spentById, repayValue);
+                          } finally {
+                            setRepaying(false);
+                          }
+                        }}>Погасить</button>
+                    </div>
+                  )}
                 </div>
               </motion.div>
             </>
-          );
-        })()}
+        )}
       </AnimatePresence>
 
       {/* Transaction history */}
@@ -810,6 +844,8 @@ export function OwnerPiggyBankScreen({
           </div>
         );
       })()}
+
+      <PiggyDeletionHistorySection glass={glass} sub={sub} piggyBank={piggyBank} onRestore={onRestoreTx} />
 
       {/* Archives — collapsed by default */}
       {piggyBank?.archives && piggyBank.archives.length > 0 && (

@@ -8,6 +8,16 @@ type BookingClientFields = {
   plateType: PlateType;
 };
 
+export type BookingNoteEdit = {
+  clientId: string | undefined;
+  text: string;
+};
+
+export function resolveBookingNote(client: RegisteredClient | undefined, edit?: BookingNoteEdit): string {
+  if (edit && edit.clientId === client?.id) return edit.text;
+  return client?.adminNote?.trim() || client?.notes?.trim() || '';
+}
+
 export function findBookingClient(clients: RegisteredClient[], fields: BookingClientFields): RegisteredClient | undefined {
   if (fields.clientId) return clients.find((client) => client.id === fields.clientId);
 

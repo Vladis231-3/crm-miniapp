@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import { BookingSearchField } from '../../shared/BookingSearchField';
+import { searchBookings } from '../../../utils/bookingSearch';
 import { motion } from 'motion/react';
 import {
   ArrowLeft, Award, Bell, Camera, Check, ChevronRight, Edit3, Eye, EyeOff,
@@ -6,23 +8,11 @@ import {
 } from 'lucide-react';
 import { useApp, getWorkerNotificationSettings } from '../../../context/AppContext';
 import {
-  COMPLAINT_THRESHOLD,
   isComplaintActive,
   getComplaintPenaltyState,
 } from '../../../utils/complaints';
-import { isFixedMasterService, FIXED_MASTER_EARNED } from '../../ui/utils';
+import { apiRequest } from '../../../api';
 import { AttendanceTable } from '../../shared/AttendanceTable';
-
-/** База основной услуги: цена − допы(add) − работы в составе (как в AdminCalendarDayScreen).
- * Точная сумма — salary-detail с бэка (материалы/subtract/жалобы/master_pay_type). */
-function bookingBasePrice(b: any): number {
-  const addTotal = (b.additionalServices || []).reduce(
-    (s: number, as: any) => s + (as.priceMode === 'subtract' ? 0 : Number(as.price) || 0),
-    0,
-  );
-  const legacyTotal = (b.services || []).reduce((s: number, svc: any) => s + (Number(svc.price) || 0), 0);
-  return Math.max(0, (Number(b.price) || 0) - addTotal - legacyTotal);
-}
 
 export type WorkerProfileSection =
   | null
@@ -56,10 +46,8 @@ export function WorkerProfileScreen({
     settings,
     penalties,
     stockItems,
-    services,
     bookings,
     session,
-    isDark,
     saveWorkerProfile,
     saveWorkerNotificationSettings,
     createTelegramLinkCode,
@@ -79,6 +67,7 @@ export function WorkerProfileScreen({
     about: staffProfile?.about || '',
     percent: staffProfile?.defaultPercent || 0,
   });
+  const [historyQuery, setHistoryQuery] = useState('');
   const [profileSaved, setProfileSaved] = useState(false);
   const [telegramLinkCode, setTelegramLinkCode] = useState<{ code: string; expiresAt: Date } | null>(null);
   const [shiftChecklists, setShiftChecklists] = useState<any[]>([]);
@@ -118,21 +107,22 @@ export function WorkerProfileScreen({
     (b.additionalServices || []).some((as: any) => as.workers.some((w: any) => w.workerId === workerId));
 
   const allMyTasks = (bookings || []).filter(isMyTask);
-  const myEarnings = (bookings || [])
-    .filter((b) => b.status === 'completed' && isMyTask(b))
-    .map((b) => {
-      const w = b.workers.find((wk: any) => wk.workerId === workerId);
-      const earned =
-        w?.payType === 'fixed'
-          ? w.fixedAmount || 0
-          : isFixedMasterService(services, b.serviceId, b.service)
-            ? FIXED_MASTER_EARNED
-            : Math.round(bookingBasePrice(b) * (w?.percent || 0) / 100);
-      return { ...b, earned };
-    });
-  const totalEarned = myEarnings.reduce((s, b) => s + b.earned, 0);
+  const [earnings, setEarnings] = useState<Map<string, number> | null>(null);
+  const [earningsError, setEarningsError] = useState(false);
+  useEffect(() => {
+    if (section !== 'history') return;
+    let active = true;
+    setEarnings(null);
+    setEarningsError(false);
+    apiRequest<{ bookings: { id: string; earned: number }[] }>('/api/worker/salary-detail?period=all')
+      .then(detail => {
+        if (active) setEarnings(new Map(detail.bookings.map(row => [row.id, row.earned])));
+      })
+      .catch(() => { if (active) setEarningsError(true); });
+    return () => { active = false; };
+  }, [workerId, section, bookings]);
   const payrollSummary = staffProfile?.payrollSummary;
-  const earnedForDisplay = payrollSummary?.accruedFromBookings ?? totalEarned;
+  const earnedForDisplay = payrollSummary?.accruedFromBookings;
   const completedCount = payrollSummary?.completedBookings ?? allMyTasks.filter((b) => b.status === 'completed').length;
   const myPenalties = (penalties || []).filter((penalty) => penalty.workerId === workerId && isComplaintActive(penalty));
   const complaintState = getComplaintPenaltyState(staffProfile?.defaultPercent || 0, myPenalties);
@@ -208,8 +198,6 @@ export function WorkerProfileScreen({
   const primaryColor = 'var(--primary-600)';
   const accentColor = 'var(--status-success)';
 
-  const fmtDateTime = (value: Date) =>
-    value.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 
   /* ── PROFILE MAIN ── */
   if (!section) {
@@ -245,7 +233,7 @@ export function WorkerProfileScreen({
             {[
               { label: 'Задач', value: String(allMyTasks.length) },
               { label: 'Выполнено', value: String(completedCount) },
-              { label: 'Заработано', value: `${(earnedForDisplay / 1000).toFixed(1)}к` },
+              { label: 'Заработано', value: earnedForDisplay == null ? '—' : `${(earnedForDisplay / 1000).toFixed(1)}к` },
             ].map((s) => (
               <div key={s.label} className="rounded-xl bg-[var(--sunken,#EEEFF3)] p-2.5 text-center dark:bg-white/5">
                 <div className="text-sm font-bold" style={{ color: primaryColor }}>{s.value}</div>
@@ -493,27 +481,25 @@ export function WorkerProfileScreen({
 
   /* ── HISTORY ── */
   if (section === 'history') {
+    const visibleTasks = searchBookings(allMyTasks, historyQuery);
     return (
       <motion.div key="profile-history" initial={{ opacity: 0, x: 30 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 30 }} className="px-4 py-4">
-        <button onClick={() => onSectionChange(null)} className={`mb-4 flex items-center gap-2 text-sm ${sub}`}>
+        <button onClick={() => { setHistoryQuery(''); onSectionChange(null); }} className={`mb-4 flex items-center gap-2 text-sm ${sub}`}>
           <ArrowLeft size={16} strokeWidth={1.75} />Назад
         </button>
-        {allMyTasks.length === 0 ? (
+        <div className="mb-3">
+          <BookingSearchField value={historyQuery} onChange={setHistoryQuery} />
+        </div>
+        {earningsError && <p className={sub}>Не удалось загрузить начисления.</p>}
+        {visibleTasks.length === 0 ? (
           <div className={`${glass} rounded-2xl p-8 text-center`}>
             <History size={36} strokeWidth={1.75} className={`mx-auto mb-3 ${sub}`} aria-hidden />
-            <p className={sub}>Задач пока нет</p>
+            <p className={sub}>{historyQuery.trim() ? 'По этому запросу задач нет' : 'Задач пока нет'}</p>
           </div>
         ) : (
-          allMyTasks.map((task) => {
+          visibleTasks.map((task) => {
             const w = task.workers.find((wk: any) => wk.workerId === workerId);
-            const earned =
-              task.status === 'completed'
-                ? w?.payType === 'fixed'
-                  ? w.fixedAmount || 0
-                  : isFixedMasterService(services, task.serviceId, task.service)
-                    ? FIXED_MASTER_EARNED
-                    : Math.round(bookingBasePrice(task) * (w?.percent || 0) / 100)
-                : 0;
+            const earned = earnings?.get(task.id);
             const paymentLabel =
               task.paymentType === 'cash' ? 'Наличные' : task.paymentType === 'transfer' ? 'Перевод' : task.paymentType === 'invoice' ? 'По счёту' : '';
             return (
@@ -548,7 +534,7 @@ export function WorkerProfileScreen({
                         {task.status === 'in_progress' ? 'В работе' : 'Активна'}
                       </span>
                     )}
-                    {earned > 0 && (
+                    {earned != null && earned > 0 && (
                       <div className="mt-1 text-xs font-semibold" style={{ color: accentColor }}>
                         +{earned.toLocaleString('ru')} ₽
                       </div>

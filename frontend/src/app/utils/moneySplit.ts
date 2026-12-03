@@ -18,6 +18,7 @@ export interface SplitWorkerLink {
 export interface SplitServiceSettings {
   masterPayType?: string | null;
   masterPayValue?: number | null;
+  legacyFixedAmount?: number;
 }
 
 function num(value: unknown): number {
@@ -26,24 +27,24 @@ function num(value: unknown): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-/** Mirror of backend _asvc_link_earned: fixed is clamped to the dop price. */
-export function dopWorkerEarned(asvcPrice: number, w: Pick<SplitWorkerLink, 'payType' | 'fixedAmount' | 'percent'>): number {
+type DopWorker = Pick<SplitWorkerLink, 'payType' | 'fixedAmount' | 'percent'>;
+
+/** The rounded shares of a dop are limited by its remaining price. */
+export function dopWorkerEarned(asvcPrice: number, worker: DopWorker, workers: DopWorker[] = [worker]): number {
   const price = Math.max(0, Math.round(num(asvcPrice)));
-  if (w.payType === 'fixed') {
-    return Math.max(0, Math.min(Math.round(num(w.fixedAmount)), price));
+  let remaining = price;
+  for (const link of workers) {
+    const proposed = link.payType === 'fixed'
+      ? Math.round(num(link.fixedAmount))
+      : Math.round(price * num(link.percent) / 100);
+    const earned = Math.max(0, Math.min(proposed, remaining));
+    if (link === worker) return earned;
+    remaining -= earned;
   }
-  return Math.round((price * num(w.percent)) / 100);
+  return 0;
 }
 
-/**
- * Mirror of backend _compute_master for the classic order (no
- * complaints/materials — those are applied server-side).
- * - overrideEarned / fixed links are paid as-is (fixed unclamped: the main
- *   link fixed amount is an explicit agreement, same as backend);
- * - with a master pool (masterPayType fixed/percent, capped by base) the pool
- *   is shared by profile-percent weights, last worker gets the remainder;
- * - without a pool each percent link earns base * percent.
- */
+/** Preview the same budget priority as the classic server split. */
 export function mainWorkerEarned(
   base: number,
   service: SplitServiceSettings | undefined,
@@ -51,42 +52,52 @@ export function mainWorkerEarned(
   workerId: string,
 ): number {
   const safeBase = Math.max(0, Math.round(num(base)));
-  const link = workers.find((w) => w.workerId === workerId);
-  if (!link) return 0;
-  if (link.overrideEarned != null) return Math.round(num(link.overrideEarned));
-  if (link.payType === 'fixed') return Math.round(num(link.fixedAmount));
-  const poolType = service?.masterPayType || '';
-  if (!poolType) {
-    return Math.round((safeBase * num(link.percent)) / 100);
+  const earned = new Map<string, number>();
+  let remaining = safeBase;
+  for (const link of workers) {
+    if (link.overrideEarned == null) continue;
+    const amount = Math.round(num(link.overrideEarned));
+    earned.set(link.workerId, (earned.get(link.workerId) ?? 0) + amount);
+    remaining = Math.max(0, remaining - amount);
   }
-  let pool = 0;
-  if (poolType === 'fixed') {
-    pool = Math.max(0, Math.min(Math.round(num(service?.masterPayValue)), safeBase));
-  } else if (poolType === 'percent') {
-    pool = Math.max(0, Math.min(Math.round((safeBase * num(service?.masterPayValue)) / 100), safeBase));
-  } else {
-    return 0;
+  for (const link of workers) {
+    if (link.overrideEarned != null || link.payType !== 'fixed') continue;
+    const amount = Math.max(0, Math.min(Math.round(num(link.fixedAmount)), remaining));
+    earned.set(link.workerId, (earned.get(link.workerId) ?? 0) + amount);
+    remaining -= amount;
   }
-  if (pool <= 0) return 0;
-  const weighted = workers.filter((w) => w.payType !== 'fixed' && w.overrideEarned == null);
-  const idx = weighted.findIndex((w) => w.workerId === workerId);
-  if (idx < 0) return 0;
-  const weights = weighted.map((w) => Math.max(0, num(w.percent)));
-  const sum = weights.reduce((a, b) => a + b, 0);
-  if (sum <= 0) {
-    // Backend: even split, remainder roubles to the first workers in order.
-    const share = Math.floor(pool / weighted.length);
-    const remainder = pool - share * weighted.length;
-    return share + (idx < remainder ? 1 : 0);
-  }
-  if (idx === weighted.length - 1) {
-    let allocated = 0;
-    for (let i = 0; i < weighted.length - 1; i += 1) {
-      allocated += Math.round((pool * weights[i]) / sum);
+  const percentWorkers = workers.filter(link => link.overrideEarned == null && link.payType !== 'fixed');
+  if (!service?.masterPayType) {
+    for (const link of percentWorkers) {
+      const proposed = service?.legacyFixedAmount ?? Math.round(safeBase * num(link.percent) / 100);
+      const amount = Math.max(0, Math.min(proposed, remaining));
+      earned.set(link.workerId, (earned.get(link.workerId) ?? 0) + amount);
+      remaining -= amount;
     }
-    return Math.max(0, pool - allocated);
+    return earned.get(workerId) ?? 0;
   }
-  return Math.round((pool * weights[idx]) / sum);
+  if (!percentWorkers.length || remaining <= 0) return earned.get(workerId) ?? 0;
+
+  const value = num(service.masterPayValue);
+  const proposedPool = service.masterPayType === 'fixed' ? Math.round(value)
+    : service.masterPayType === 'percent' ? Math.round(safeBase * value / 100) : 0;
+  const pool = Math.max(0, Math.min(proposedPool, remaining));
+  const weights = percentWorkers.map(link => Math.max(0, Math.trunc(num(link.percent))));
+  const weightSum = weights.reduce((a, b) => a + b, 0);
+  let unallocated = pool;
+  percentWorkers.forEach((link, index) => {
+    let amount: number;
+    if (weightSum <= 0) {
+      amount = Math.floor(pool / weights.length) + (index < pool % weights.length ? 1 : 0);
+    } else if (index === weights.length - 1) {
+      amount = unallocated;
+    } else {
+      amount = Math.min(unallocated, Math.round(pool * weights[index] / weightSum));
+    }
+    earned.set(link.workerId, (earned.get(link.workerId) ?? 0) + amount);
+    unallocated -= amount;
+  });
+  return earned.get(workerId) ?? 0;
 }
 
 export interface SplitFormulaSettings {

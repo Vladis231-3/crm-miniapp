@@ -17,10 +17,12 @@ function normalizePhoneSearchValue(value: string) {
 }
 import { getClientHistories } from '../../../utils/clientHistory';
 import { REFERRAL_SOURCES } from '../../../constants/referralSources';
-import { ServiceSearchSelect } from '../../shared/ServiceSearchSelect';
+import { BookingSearchField } from '../../shared/BookingSearchField';
+import { ClientVisitReport } from '../../shared/ClientVisitReport';
+import { searchBookings } from '../../../utils/bookingSearch';
 import { Button, Card, Dialog, FormRow, Input, Money, Sheet, StatTile, StatusBadge, Textarea } from '../../atmosfera';
 
-type ClientSearchMode = 'phone' | 'plate';
+type ClientSearchMode = 'phone' | 'plate' | 'name';
 
 interface CreateClientForm {
   name: string;
@@ -46,14 +48,17 @@ function paymentLabel(paymentType?: string, settled?: boolean) {
  * Поиск телефон/госномер, карточка с долгом/рейтингом/историей,
  * создание через DS Sheet, удаление через DS Dialog (вместо window.confirm).
  */
-export function AdminClientsPage({ onAddPastBooking }: { onAddPastBooking: (client: RegisteredClient) => void }) {
-  const { clients: registeredClients, bookings, services, deleteClient, addClient, updateClientCard } = useApp();
+export function AdminClientsPage({ onAddPastBooking, onOpenBooking }: {
+  onAddPastBooking: (client: RegisteredClient) => void;
+  onOpenBooking: (booking: Booking) => void;
+}) {
+  const { clients: registeredClients, bookings, todayLabel, deleteClient, addClient, updateClientCard } = useApp();
   const clientHistories = useMemo(() => getClientHistories(bookings), [bookings]);
 
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
   const [clientSearchMode, setClientSearchMode] = useState<ClientSearchMode>('phone');
   const [clientSearchQuery, setClientSearchQuery] = useState('');
-  const [historyServiceFilter, setHistoryServiceFilter] = useState('');
+  const [historyQuery, setHistoryQuery] = useState('');
   const [cardDrafts, setCardDrafts] = useState<Record<string, { adminRating: number; adminNote: string; referralSource: string }>>({});
   const [savingCardId, setSavingCardId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<{ id: string; name: string } | null>(null);
@@ -70,14 +75,17 @@ export function AdminClientsPage({ onAddPastBooking }: { onAddPastBooking: (clie
 
   const selectedClient = registeredClients.find((client) => client.id === selectedClientId) ?? null;
 
-  const normalizedQuery = clientSearchMode === 'phone'
-    ? normalizePhoneSearchValue(clientSearchQuery)
-    : normalizePlateInput(clientSearchQuery);
+  const normalizedQuery = {
+    name: clientSearchQuery.trim().toLowerCase(),
+    phone: normalizePhoneSearchValue(clientSearchQuery),
+    plate: normalizePlateInput(clientSearchQuery),
+  }[clientSearchMode];
   const filteredClients = registeredClients.filter((client) => {
     if (!normalizedQuery) return true;
     if (clientSearchMode === 'phone') {
       return normalizePhoneSearchValue(client.phone).includes(normalizedQuery);
     }
+    if (clientSearchMode === 'name') return client.name.toLowerCase().includes(normalizedQuery);
     const plates = [
       client.plate,
       ...(client.vehicles || []).map((vehicle) => vehicle.plate),
@@ -89,20 +97,11 @@ export function AdminClientsPage({ onAddPastBooking }: { onAddPastBooking: (clie
 
   const selectedHistory = selectedClient ? clientHistories.get(selectedClient.id) : undefined;
   const selectedClientBookings = selectedHistory?.bookings ?? [];
-  const selectedClientFilteredBookings = selectedClientBookings.filter((booking) => {
-    if (!historyServiceFilter) return true;
-    const svc = services.find((s) => s.id === historyServiceFilter);
-    if (!svc) return true;
-    return booking.serviceId === svc.id || booking.service === svc.name;
-  });
+  const selectedClientFilteredBookings = searchBookings(selectedClientBookings, historyQuery);
   const selectedClientVehicles = selectedClient
     ? (selectedClient.vehicles?.length ? selectedClient.vehicles : [{ car: selectedClient.car, plate: selectedClient.plate }])
         .filter((vehicle) => vehicle.car || vehicle.plate)
     : [];
-  const spentTotal = selectedHistory?.totalSpent ?? 0;
-  const completedCount = selectedHistory?.completedCount ?? 0;
-  const upcoming = selectedClientBookings.find((b) => ['new', 'confirmed', 'scheduled', 'in_progress'].includes(b.status));
-  const lastVisit = selectedClientBookings.find((b) => b.status === 'completed');
 
   // ── Создание клиента (валидация 1-в-1 из родителя) ──
   const handleCreateSubmit = async () => {
@@ -143,9 +142,6 @@ export function AdminClientsPage({ onAddPastBooking }: { onAddPastBooking: (clie
     }
   };
 
-  const draftFor = (clientId: string) =>
-    cardDrafts[clientId] ?? { adminRating: 0, adminNote: selectedClient?.adminNote ?? '', referralSource: '' };
-
   const glass = 'border border-border bg-[var(--card)]';
   const sub = 'text-[var(--fg-secondary,#5A6072)]';
   const inputCls =
@@ -176,7 +172,7 @@ export function AdminClientsPage({ onAddPastBooking }: { onAddPastBooking: (clie
           )}
           {selectedClient && (
             <button
-              onClick={() => { setSelectedClientId(null); setHistoryServiceFilter(''); }}
+              onClick={() => { setSelectedClientId(null); setHistoryQuery(''); }}
               className="flex items-center gap-2 rounded-xl bg-[var(--sunken,#EEEFF3)] px-3 py-2 text-sm dark:bg-white/5"
             >
               <ArrowLeft size={14} strokeWidth={1.75} aria-hidden />
@@ -193,6 +189,7 @@ export function AdminClientsPage({ onAddPastBooking }: { onAddPastBooking: (clie
             {([
               { id: 'phone', label: 'По телефону' },
               { id: 'plate', label: 'По госномеру' },
+              { id: 'name', label: 'По имени' },
             ] as const).map((option) => (
               <button
                 key={option.id}
@@ -209,7 +206,7 @@ export function AdminClientsPage({ onAddPastBooking }: { onAddPastBooking: (clie
           </div>
           <Input
             type={clientSearchMode === 'phone' ? 'tel' : 'text'}
-            placeholder={clientSearchMode === 'phone' ? '+7 (___) ___-__-__' : 'а123вс777'}
+            placeholder={clientSearchMode === 'phone' ? '+7 (___) ___-__-__' : clientSearchMode === 'plate' ? 'а123вс777' : 'Имя клиента'}
             value={clientSearchQuery}
             onChange={(event) => setClientSearchQuery(event.target.value)}
           />
@@ -229,7 +226,7 @@ export function AdminClientsPage({ onAddPastBooking }: { onAddPastBooking: (clie
         filteredClients.map((client) => {
           const history = clientHistories.get(client.id);
           const spent = history?.totalSpent ?? 0;
-          const last = history?.bookings[0];
+          const last = history?.lastVisit;
           const displayName = client.name.trim() || 'Клиент без имени';
           const phone = client.phone.trim();
           const isIncomplete =
@@ -238,14 +235,14 @@ export function AdminClientsPage({ onAddPastBooking }: { onAddPastBooking: (clie
             <div
               key={client.id}
               className={`${glass} mb-3 cursor-pointer rounded-2xl p-4 transition-transform hover:-translate-y-0.5`}
-              onClick={() => { setSelectedClientId(client.id); setHistoryServiceFilter(''); }}
+              onClick={() => { setSelectedClientId(client.id); setHistoryQuery(''); }}
               role="button"
               tabIndex={0}
               onKeyDown={(event) => {
                 if (event.key === 'Enter' || event.key === ' ') {
                   event.preventDefault();
                   setSelectedClientId(client.id);
-                  setHistoryServiceFilter('');
+                  setHistoryQuery('');
                 }
               }}
             >
@@ -291,7 +288,7 @@ export function AdminClientsPage({ onAddPastBooking }: { onAddPastBooking: (clie
               </div>
               <div className="grid grid-cols-3 gap-2">
                 <StatTile label="Записей" value={String(history?.bookings.length ?? 0)} className="p-2" />
-                <StatTile label="Завершено" value={String(history?.completedCount ?? 0)} className="p-2" />
+                <StatTile label="Визитов" value={String(history?.completedCount ?? 0)} className="p-2" />
                 <StatTile label="Потрачено" value={<Money amount={spent} />} className="p-2" />
               </div>
               <div className={`mt-3 flex items-center justify-between gap-3 text-xs ${sub}`}>
@@ -304,7 +301,7 @@ export function AdminClientsPage({ onAddPastBooking }: { onAddPastBooking: (clie
       {!selectedClient && registeredClients.length > 0 && filteredClients.length === 0 && (
         <div className={`${glass} rounded-2xl p-6 text-center`}>
           <div className="mb-1 font-medium">Ничего не найдено</div>
-          <div className={`text-sm ${sub}`}>Попробуйте другой телефон или госномер</div>
+          <div className={`text-sm ${sub}`}>Попробуйте другое имя, телефон или госномер</div>
         </div>
       )}
 
@@ -367,27 +364,8 @@ export function AdminClientsPage({ onAddPastBooking }: { onAddPastBooking: (clie
                 Добавить прошлую запись
               </Button>
 
-              <div className="mb-4 grid grid-cols-2 gap-2">
-                <StatTile label="Всего записей" value={String(selectedClientBookings.length)} />
-                <StatTile label="Завершённых" value={String(completedCount)} />
-                <StatTile label="Потрачено" value={<Money amount={spentTotal} />} />
-                <StatTile label="Долг" value={<Money amount={selectedClient.debtBalance} />} />
-              </div>
-
-              <div className="space-y-2">
-                <div className="rounded-xl bg-[var(--sunken,#EEEFF3)] p-3 dark:bg-white/5">
-                  <div className={`mb-1 text-xs ${sub}`}>Ближайшая запись</div>
-                  <div className="text-sm tabular-nums">
-                    {upcoming ? `${upcoming.date} ${upcoming.time} • ${upcoming.service}` : 'Нет активных записей'}
-                  </div>
-                </div>
-                <div className="rounded-xl bg-[var(--sunken,#EEEFF3)] p-3 dark:bg-white/5">
-                  <div className={`mb-1 text-xs ${sub}`}>Последний завершённый визит</div>
-                  <div className="text-sm tabular-nums">
-                    {lastVisit ? `${lastVisit.date} ${lastVisit.time} • ${lastVisit.service}` : 'Пока нет завершённых услуг'}
-                  </div>
-                </div>
-              </div>
+              <ClientVisitReport history={selectedHistory} today={todayLabel} />
+              <StatTile label="Долг" value={<Money amount={selectedClient.debtBalance} />} />
 
               <div className="mt-3 space-y-2">
                 <FormRow label="Рейтинг клиента для админа">
@@ -467,29 +445,17 @@ export function AdminClientsPage({ onAddPastBooking }: { onAddPastBooking: (clie
               <div className="mb-3 font-semibold">История услуг</div>
               {selectedClientBookings.length > 0 && (
                 <div className="mb-3">
-                  <ServiceSearchSelect
-                    value={historyServiceFilter}
-                    services={services}
-                    selectCls={selectCls}
-                    inputCls={inputCls}
-                    glass={glass}
-                    text=""
-                    sub={sub}
-                    primary="var(--primary-600)"
-                    isDark={false}
-                    placeholder="Поиск по услугам"
-                    onChange={setHistoryServiceFilter}
-                  />
+                  <BookingSearchField value={historyQuery} onChange={setHistoryQuery} placeholder="Услуга, авто, госномер или дата…" />
                 </div>
               )}
               {selectedClientFilteredBookings.length === 0 ? (
                 <div className={`text-sm ${sub}`}>
-                  {selectedClientBookings.length === 0 ? 'У клиента пока нет записей' : 'По выбранной услуге записей нет'}
+                  {selectedClientBookings.length === 0 ? 'У клиента пока нет записей' : 'По этому запросу записей нет'}
                 </div>
               ) : (
                 <div className="space-y-3">
                   {selectedClientFilteredBookings.map((booking) => (
-                    <BookingHistoryCard key={booking.id} booking={booking} />
+                    <BookingHistoryCard key={booking.id} booking={booking} onOpen={() => onOpenBooking(booking)} />
                   ))}
                 </div>
               )}
@@ -585,7 +551,7 @@ export function AdminClientsPage({ onAddPastBooking }: { onAddPastBooking: (clie
   );
 }
 
-function BookingHistoryCard({ booking }: { booking: Booking }) {
+function BookingHistoryCard({ booking, onOpen }: { booking: Booking; onOpen: () => void }) {
   const sub = 'text-[var(--fg-secondary,#5A6072)]';
   return (
     <div className="rounded-2xl border border-border bg-[var(--sunken,#EEEFF3)] p-3 dark:bg-white/5">
@@ -601,7 +567,10 @@ function BookingHistoryCard({ booking }: { booking: Booking }) {
             {booking.date} • {booking.time} • {booking.box || 'Без бокса'}
           </div>
         </div>
-        <StatusBadge status={booking.status} className="shrink-0" />
+        <div className="flex shrink-0 flex-col items-end gap-1">
+          <StatusBadge status={booking.status} />
+          <button type="button" className="text-sm text-[var(--primary-600)]" onClick={onOpen}>Открыть запись</button>
+        </div>
       </div>
 
       <div className="grid grid-cols-2 gap-2 text-sm">

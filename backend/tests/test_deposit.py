@@ -439,6 +439,53 @@ class DepositTests(unittest.TestCase):
     # Plan-aware behavior (fee | washes | per_wash | unlimited)
     # ------------------------------------------------------------------
 
+
+    def test_settle_refunds_only_actual_debits(self) -> None:
+        from app.database import SessionLocal
+        from app.models import Booking
+
+        client_id = self._create_client()
+        self._activate_deposit(client_id)
+        self._topup(client_id)
+        self._record_wash(client_id, 700)
+        overview = self._overview(client_id)
+        charge = next(tx for tx in overview["transactions"] if tx["transaction_type"] == "wash_deduction")
+        # The current booking price can differ from the ledger after an edit.
+        with SessionLocal() as db:
+            db.get(Booking, charge["bookingId"]).price = 900
+            db.commit()
+
+        headers = self._auth_headers(self.owner_token)
+        ordinary = self.client.post("/api/bookings", headers=headers, json={
+            "clientId": client_id, "clientName": "Абонент Тест", "clientPhone": "",
+            "service": "Мойка", "serviceId": "s1", "date": charge["date"], "time": "10:00",
+            "duration": 30, "price": 1000, "status": "completed", "workers": [],
+            "box": "Бокс 1", "paymentType": "credit", "paymentSettled": True,
+        })
+        self.assertEqual(ordinary.status_code, 200, ordinary.text)
+        before = self._overview(client_id)
+        self.assertEqual((before["balance"], before["monthWashTotal"], before["monthWashCount"]), (3300, 700, 1))
+        response = self.client.post(f"/api/owner/deposits/{client_id}/settle-month", headers=headers,
+                                    json={"clientId": client_id, "month": before["monthLabel"]})
+        self.assertEqual(response.status_code, 200, response.text)
+        after = response.json()
+        self.assertEqual(after["balance"], 4000)
+        self.assertEqual([t["amount"] for t in after["transactions"] if t["transaction_type"] == "month_return"], [700])
+
+    def test_closed_month_retains_subscription_and_limit_after_plan_edit(self) -> None:
+        client_id = self._create_client()
+        self._activate_deposit(client_id, monthly=4000, depositPlan="washes", depositWashesIncluded=2)
+        self._record_wash(client_id)
+        month = self._overview(client_id)["monthLabel"]
+        response = self.client.post(f"/api/owner/deposits/{client_id}/settle-month",
+                                    headers=self._auth_headers(self.owner_token),
+                                    json={"clientId": client_id, "month": month})
+        self.assertEqual(response.status_code, 200, response.text)
+        self._activate_deposit(client_id, monthly=5000, depositPlan="washes", depositWashesIncluded=5)
+        row = next(row for row in self._overview(client_id)["monthRows"] if row["month"] == month)
+        self.assertTrue(row["closed"])
+        self.assertEqual((row["subscription"], row["washLimit"], row["washCount"]), (4000, 2, 1))
+
     def test_per_wash_plan_charges_tariff_and_no_refund_at_settle(self) -> None:
         client_id = self._create_client()
         self._activate_deposit(

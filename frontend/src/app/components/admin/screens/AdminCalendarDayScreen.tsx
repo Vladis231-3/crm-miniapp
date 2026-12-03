@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { AnimatePresence, animate, motion, useMotionValue, type Variants } from 'motion/react';
 import { Calendar, ChevronDown, ChevronRight, Package, Plus, Search } from 'lucide-react';
 import type { Booking, Service } from '../../../context/AppContext';
+import { searchBookings } from '../../../utils/bookingSearch';
+import { BookingSearchField } from '../../shared/BookingSearchField';
 import { SourceBadge } from '../../shared/SourceBadge';
 import { Money, StatusBadge } from '../../atmosfera';
 import { statusTone } from '../../atmosfera/statusMap';
@@ -84,6 +86,10 @@ export function AdminCalendarDayScreen({
 }: AdminCalendarDayScreenProps) {
   const sub = 'text-[var(--fg-secondary,#5A6072)]';
   const [listOpen, setListOpen] = useState(false);
+  const [bookingQuery, setBookingQuery] = useState('');
+  const searching = Boolean(bookingQuery.trim());
+  const visibleToday = searchBookings(todayBookings, bookingQuery);
+  const visibleOther = searchBookings(otherBookings, bookingQuery);
   const inProgress = todayBookings.filter((i) => i.status === 'in_progress').length;
   const pending = todayBookings.filter((i) => i.status !== 'completed' && i.status !== 'in_progress').length;
   const completed = todayBookings.filter((i) => i.status === 'completed').length;
@@ -99,8 +105,14 @@ export function AdminCalendarDayScreen({
       animate="show"
       exit={{ opacity: 0, transition: { duration: 0.15 } }}
     >
+      <div className="mb-3">
+        <BookingSearchField value={bookingQuery} onChange={(value) => {
+          setBookingQuery(value);
+          if (value.trim()) setListOpen(true);
+        }} />
+      </div>
       {/* ── HERO: Управление днём ── */}
-      <motion.section variants={heroVariants} className="role-hero role-hero--admin mb-4">
+      <motion.section variants={heroVariants} className={searching ? 'hidden' : 'role-hero role-hero--admin mb-4'}>
         {/* декоративная анимированная подсветка */}
         <motion.div
           aria-hidden
@@ -148,7 +160,7 @@ export function AdminCalendarDayScreen({
       </motion.section>
 
       {/* ── Внимание + слоты ── */}
-      <motion.section variants={cardItem} initial="hidden" animate="show" className="mb-4 grid gap-3 md:grid-cols-2">
+      <motion.section variants={cardItem} initial="hidden" animate="show" className={searching ? 'hidden' : 'mb-4 grid gap-3 md:grid-cols-2'}>
         <motion.div variants={cardItem} className="rounded-2xl border border-border bg-[var(--card)] p-4">
           <div className="section-kicker">Exception rail</div>
           <h3 className="mt-1 font-semibold">Требует внимания</h3>
@@ -189,7 +201,7 @@ export function AdminCalendarDayScreen({
       </motion.section>
 
       {/* ── Быстрые действия ── */}
-      <motion.section variants={cardItem} initial="hidden" animate="show" className="mb-4 rounded-2xl border border-border bg-[var(--card)] p-4">
+      <motion.section variants={cardItem} initial="hidden" animate="show" className={searching ? 'hidden' : 'mb-4 rounded-2xl border border-border bg-[var(--card)] p-4'}>
         <div className="section-kicker">Operational actions</div>
         <div className="mt-3 grid gap-2 sm:grid-cols-3">
           <button onClick={onQuickCreate} className="rounded-xl bg-[var(--primary-50)] p-3 text-left dark:bg-[var(--primary-100)]">
@@ -210,6 +222,9 @@ export function AdminCalendarDayScreen({
         </div>
       </motion.section>
 
+      {searching && (
+        <p role="status" className={`mb-2 text-sm ${sub}`}>Найдено записей: {visibleToday.length + visibleOther.length}</p>
+      )}
       {/* ── Записи дня: сворачиваемый блок, чтобы не занимал весь экран ── */}
       <motion.section variants={cardItem} initial="hidden" animate="show" className="mb-4 overflow-hidden rounded-2xl border border-border bg-[var(--card)]">
         <button
@@ -252,13 +267,13 @@ export function AdminCalendarDayScreen({
               className="overflow-hidden"
             >
               <motion.div variants={listVariants} initial="hidden" animate="show" className="space-y-3 px-4 pb-4">
-                {todayBookings.length === 0 ? (
+                {visibleToday.length === 0 ? (
                   <div className="rounded-2xl border border-border p-8 text-center">
                     <Calendar size={36} strokeWidth={1.75} className={`mx-auto mb-3 ${sub}`} />
-                    <p className={sub}>Записей на сегодня нет</p>
+                    <p className={sub}>{searching ? 'Сегодня совпадений нет' : 'Записей на сегодня нет'}</p>
                   </div>
                 ) : (
-                  todayBookings.map((booking) => (
+                  visibleToday.map((booking) => (
                     <DayBookingCard
                       key={booking.id}
                       booking={booking}
@@ -269,11 +284,11 @@ export function AdminCalendarDayScreen({
                 )}
               </motion.div>
 
-              {otherBookings.length > 0 && (
+              {visibleOther.length > 0 && (
                 <div className="px-4 pb-4">
                   <h3 className={`mb-3 text-sm font-medium ${sub}`}>Другие записи</h3>
                   <motion.div variants={listVariants} initial="hidden" animate="show" className="space-y-3">
-                    {otherBookings.map((booking) => (
+                    {visibleOther.map((booking) => (
                       <OtherBookingRow key={booking.id} booking={booking} onOpen={() => onOpenBooking(booking)} />
                     ))}
                   </motion.div>

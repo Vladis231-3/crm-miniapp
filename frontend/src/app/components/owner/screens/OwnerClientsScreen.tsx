@@ -2,7 +2,9 @@ import { useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import { ArrowLeft, ChevronRight, Edit3, Phone, Plus, Trash2, Users } from 'lucide-react';
 import { useApp, type Booking, type BookingStatus, type RegisteredClient } from '../../../context/AppContext';
-import { ServiceSearchSelect } from '../../shared/ServiceSearchSelect';
+import { BookingSearchField } from '../../shared/BookingSearchField';
+import { ClientVisitReport } from '../../shared/ClientVisitReport';
+import { searchBookings } from '../../../utils/bookingSearch';
 import { SourceBadge } from '../../shared/SourceBadge';
 import { REFERRAL_SOURCES } from '../../../constants/referralSources';
 import { isClientCardIncomplete, normalizePlateInput, normalizeVehicleInput, type PlateType } from '../../../utils/validation';
@@ -32,8 +34,8 @@ export function OwnerClientsScreen({
   setSettingsClientSearchQuery,
   editingSettingsClientCard,
   setEditingSettingsClientCard,
-  clientHistoryServiceFilter,
-  setClientHistoryServiceFilter,
+  clientHistoryQuery,
+  setClientHistoryQuery,
   clientCardDrafts,
   setClientCardDrafts,
   savingClientId,
@@ -59,8 +61,8 @@ export function OwnerClientsScreen({
   setSettingsClientSearchQuery: (query: string) => void;
   editingSettingsClientCard: boolean;
   setEditingSettingsClientCard: (value: boolean) => void;
-  clientHistoryServiceFilter: string;
-  setClientHistoryServiceFilter: (value: string) => void;
+  clientHistoryQuery: string;
+  setClientHistoryQuery: (value: string) => void;
   clientCardDrafts: Record<string, ClientCardDraft>;
   setClientCardDrafts: React.Dispatch<React.SetStateAction<Record<string, ClientCardDraft>>>;
   savingClientId: string | null;
@@ -78,7 +80,7 @@ export function OwnerClientsScreen({
   selectCls: string;
   isDark: boolean;
 }) {
-  const { clients, bookings, services } = useApp();
+  const { clients, bookings, todayLabel } = useApp();
   const clientHistories = useMemo(() => getClientHistories(bookings), [bookings]);
 
   // Черновики нового авто — используются только внутри этого экрана
@@ -110,21 +112,12 @@ export function OwnerClientsScreen({
   const selectedSettingsClientCardDraft = selectedSettingsClient ? clientCardDrafts[selectedSettingsClient.id] : undefined;
   const selectedHistory = selectedSettingsClient ? clientHistories.get(selectedSettingsClient.id) : undefined;
   const selectedSettingsClientBookings = selectedHistory?.bookings ?? [];
-  const selectedSettingsClientFilteredBookings = selectedSettingsClientBookings.filter((booking) => {
-    if (!clientHistoryServiceFilter) return true;
-    const svc = services.find((s) => s.id === clientHistoryServiceFilter);
-    if (!svc) return true;
-    return booking.serviceId === svc.id || booking.service === svc.name;
-  });
+  const selectedSettingsClientFilteredBookings = searchBookings(selectedSettingsClientBookings, clientHistoryQuery);
   const selectedSettingsClientVehicles = selectedSettingsClient
     ? (draftVehicles[selectedSettingsClient.id] ?? (selectedSettingsClient.vehicles?.length
       ? selectedSettingsClient.vehicles
       : [{ car: selectedSettingsClient.car || '', plate: selectedSettingsClient.plate || '', plateType: selectedSettingsClient.plateType || 'russian' }]))
     : [];
-  const selectedSettingsClientSpent = selectedHistory?.totalSpent ?? 0;
-  const selectedSettingsClientCompletedCount = selectedHistory?.completedCount ?? 0;
-  const selectedSettingsClientUpcoming = selectedSettingsClientBookings.find((booking) => ['new', 'confirmed', 'scheduled', 'in_progress'].includes(booking.status));
-  const selectedSettingsClientLastVisit = selectedSettingsClientBookings.find((booking) => booking.status === 'completed');
 
   const ownerStatusLabel = (status: string) => ({
     new: 'Новая',
@@ -170,7 +163,7 @@ export function OwnerClientsScreen({
             </Button>
           )}
           {selectedSettingsClient && (
-            <Button size="sm" variant="secondary" onClick={() => { setSettingsClientId(null); setNewVehicleCar(''); setNewVehiclePlate(''); setClientHistoryServiceFilter(''); }}>
+            <Button size="sm" variant="secondary" onClick={() => { setSettingsClientId(null); setNewVehicleCar(''); setNewVehiclePlate(''); setClientHistoryQuery(''); }}>
               <ArrowLeft size={14} strokeWidth={1.75} aria-hidden />
               Назад
             </Button>
@@ -217,21 +210,21 @@ export function OwnerClientsScreen({
       {!selectedSettingsClient && filteredSettingsClients.map((client) => {
         const history = clientHistories.get(client.id);
         const spent = history?.totalSpent ?? 0;
-        const lastBooking = history?.bookings[0];
+        const lastBooking = history?.lastVisit;
         const clientDisplayName = client.name.trim() || 'Клиент без имени';
         const clientPhone = client.phone.trim();
         return (
           <div
             key={client.id}
             className={`${glass} rounded-2xl p-4 mb-3 cursor-pointer transition-transform hover:-translate-y-0.5`}
-            onClick={() => { setSettingsClientId(client.id); setClientHistoryServiceFilter(''); }}
+            onClick={() => { setSettingsClientId(client.id); setClientHistoryQuery(''); }}
             role="button"
             tabIndex={0}
             onKeyDown={(event) => {
               if (event.key === 'Enter' || event.key === ' ') {
                 event.preventDefault();
                 setSettingsClientId(client.id);
-                setClientHistoryServiceFilter('');
+                setClientHistoryQuery('');
               }
             }}
           >
@@ -278,7 +271,7 @@ export function OwnerClientsScreen({
             <div className="grid grid-cols-3 gap-2">
               {[
                 { label: 'Записей', value: history?.bookings.length ?? 0 },
-                { label: 'Завершено', value: history?.completedCount ?? 0 },
+                { label: 'Визитов', value: history?.completedCount ?? 0 },
                 { label: 'Потрачено', value: `${spent.toLocaleString('ru')} ₽` },
               ].map((item) => (
                 <div key={item.label} className={`${isDark ? 'bg-white/5' : 'bg-black/3'} rounded-xl p-2 text-center`}>
@@ -457,46 +450,15 @@ export function OwnerClientsScreen({
                 Новая запись
               </Button>
             </div>
-            <div className="grid grid-cols-2 gap-2 mb-4">
-              {[
-                { label: 'Всего записей', value: selectedSettingsClientBookings.length },
-                { label: 'Завершённых', value: selectedSettingsClientCompletedCount },
-                { label: 'Потрачено', value: `${selectedSettingsClientSpent.toLocaleString('ru')} ₽`, hint: 'Считается из завершённых записей — правится ценой записи в истории ниже' },
-                { label: 'Долг', value: `${selectedSettingsClient.debtBalance.toLocaleString('ru')} ₽`, editable: true },
-              ].map((item) => (
-                <div key={item.label} className={`${isDark ? 'bg-white/5' : 'bg-black/3'} rounded-xl p-3`}>
-                  <div className="font-semibold flex items-center gap-1.5">{item.value}
-                    {(item as any).editable ? (
-                      <EditAmountPencil primary={primary} size={11} title="Изменить долг клиента" onClick={() => {
-                        setEditingSettingsClientCard(true);
-                        setTimeout(() => document.getElementById('client-debt-input')?.focus(), 50);
-                      }} />
-                    ) : (item as any).hint ? (
-                      <EditAmountPencil primary={primary} size={11} title={(item as any).hint} onClick={() => {
-                        setClientHistoryServiceFilter('');
-                      }} />
-                    ) : null}
-                  </div>
-                  <div className={`text-xs ${sub}`}>{item.label}</div>
-                </div>
-              ))}
-            </div>
-            <div className="space-y-2 mb-4">
-              <div className={`${isDark ? 'bg-white/5' : 'bg-black/3'} rounded-xl p-3`}>
-                <div className={`text-xs ${sub} mb-1`}>Ближайшая запись</div>
-                <div className="text-sm">
-                  {selectedSettingsClientUpcoming
-                    ? `${selectedSettingsClientUpcoming.date} ${selectedSettingsClientUpcoming.time} • ${selectedSettingsClientUpcoming.service}`
-                    : 'Нет активных записей'}
-                </div>
-              </div>
-              <div className={`${isDark ? 'bg-white/5' : 'bg-black/3'} rounded-xl p-3`}>
-                <div className={`text-xs ${sub} mb-1`}>Последний завершённый визит</div>
-                <div className="text-sm">
-                  {selectedSettingsClientLastVisit
-                    ? `${selectedSettingsClientLastVisit.date} ${selectedSettingsClientLastVisit.time} • ${selectedSettingsClientLastVisit.service}`
-                    : 'Пока нет завершённых услуг'}
-                </div>
+            <ClientVisitReport history={selectedHistory} today={todayLabel} />
+            <div className="mb-4">
+              <div className={`text-xs ${sub}`}>Долг</div>
+              <div className="flex items-center gap-1.5 font-semibold">
+                {selectedSettingsClient.debtBalance.toLocaleString('ru')} ₽
+                <EditAmountPencil primary={primary} size={11} title="Изменить долг клиента" onClick={() => {
+                  setEditingSettingsClientCard(true);
+                  setTimeout(() => document.getElementById('client-debt-input')?.focus(), 50);
+                }} />
               </div>
             </div>
             <div className="space-y-2">
@@ -735,26 +697,14 @@ export function OwnerClientsScreen({
             <div className="font-semibold mb-3">История услуг</div>
             {selectedSettingsClientBookings.length > 0 && (
               <div className="mb-3">
-                <ServiceSearchSelect
-                  value={clientHistoryServiceFilter}
-                  services={services}
-                  selectCls={selectCls}
-                  inputCls={inputCls}
-                  glass={glass}
-                  text={isDark ? 'text-[#E4E4E7]' : 'text-[#131316]'}
-                  sub={sub}
-                  primary={primary}
-                  isDark={isDark}
-                  placeholder="Поиск по услугам"
-                  onChange={setClientHistoryServiceFilter}
-                />
+                <BookingSearchField value={clientHistoryQuery} onChange={setClientHistoryQuery} placeholder="Услуга, авто, госномер или дата…" />
               </div>
             )}
             {selectedSettingsClientFilteredBookings.length === 0 ? (
               <div className={`text-sm ${sub}`}>
                 {selectedSettingsClientBookings.length === 0
                   ? 'У клиента пока нет записей'
-                  : 'По выбранной услуге записей нет'}
+                  : 'По этому запросу записей нет'}
               </div>
             ) : (
               <div className="space-y-3">

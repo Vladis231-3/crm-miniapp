@@ -229,6 +229,41 @@ class PiggyDailyReconciliationTests(unittest.TestCase):
         self.assertEqual(self._set_fact("general", 100).status_code, 400)
         self.assertEqual(self._set_fact("wash", 100, day="2026-02-03").status_code, 400)
 
+
+    def test_invalid_expense_date_cannot_change_balance(self) -> None:
+        headers = self._auth_headers(self.owner_token)
+        before = self.client.get("/api/owner/piggy-bank", headers=headers).json()["combinedBalance"]
+        rejected = self.client.post("/api/expenses", headers=headers, json={
+            "amount": 100, "title": "Расход", "category": "Прочее", "date": "31.02.2026",
+        })
+        self.assertEqual(rejected.status_code, 422, rejected.text)
+        after = self.client.get("/api/owner/piggy-bank", headers=headers).json()["combinedBalance"]
+        self.assertEqual(after, before)
+
+    def test_legacy_invalid_expense_uses_creation_day_in_both_balances(self) -> None:
+        from datetime import UTC, datetime
+        from decimal import Decimal
+        from app.database import SessionLocal
+        from app.models import Expense
+
+        with SessionLocal() as db:
+            db.add(Expense(
+                id=f"expense-{uuid4()}", title="Расход", amount=Decimal("100.25"),
+                category="Прочее", date="31.02.2026", resource_group="wash",
+                created_at=datetime(2026, 2, 3, 12, tzinfo=UTC),
+            ))
+            db.commit()
+
+        day_row = self._day(self._daily())["groups"]["wash"]
+        self.assertEqual(day_row["expenses"], 100.25)
+        card = self.client.get(
+            "/api/owner/piggy-bank",
+            headers=self._auth_headers(self.owner_token),
+            params={"date_from": DAY, "date_to": DAY},
+        )
+        self.assertEqual(card.status_code, 200, card.text)
+        self.assertEqual(card.json()["combinedBalance"], day_row["net"])
+
     def test_future_date_rejected(self) -> None:
         response = self._set_fact("wash", 100, day="31.12.2099")
         self.assertEqual(response.status_code, 400, response.text)

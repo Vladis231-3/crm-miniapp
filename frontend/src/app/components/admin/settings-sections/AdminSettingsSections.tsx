@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import { ArrowLeft, Bell, Eye, EyeOff, Save, Shield, Trash2 } from 'lucide-react';
+import type { AdminNotificationSettings } from '../../../context/AppContext';
 import { AttendanceTable } from '../../shared/AttendanceTable';
 
 /* ── Мелкие хелперы (копия из AdminApp для самодостаточности секций) ── */
@@ -203,7 +204,7 @@ export function ScheduleSection({
 }
 
 /* ── NOTIFICATIONS ── */
-const NOTIF_ITEMS = [
+const NOTIF_ITEMS: { key: keyof AdminNotificationSettings; label: string; desc: string }[] = [
   { key: 'newBooking', label: 'Новая запись', desc: 'При создании новой записи' },
   { key: 'cancelled', label: 'Отмена записи', desc: 'При отмене клиентом' },
   { key: 'paymentDue', label: 'Ожидание оплаты', desc: 'Напоминание об оплате' },
@@ -218,8 +219,8 @@ export function NotificationsSection({
   onSave,
   saved,
 }: {
-  prefs: Record<string, boolean>;
-  onToggle: (key: string) => void;
+  prefs: AdminNotificationSettings;
+  onToggle: (key: keyof AdminNotificationSettings) => void;
   onBack: () => void;
   onSave: () => void;
   saved: boolean;

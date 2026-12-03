@@ -255,10 +255,10 @@ class PiggyBankWithdrawFlexTests(unittest.TestCase):
             payroll_after = db.scalar(select(func.count(PayrollEntry.id)))
             self.assertEqual(payroll_after, payroll_before, "снятие из копилки создало запись в ЗП")
 
-    def test_own_money_expense_compensates_in_salary(self) -> None:
-        """Свои деньги: расход бюджета + компенсация (bonus) в ЗП, копилка не трогается.
+    def test_own_money_expense_creates_piggy_debt(self) -> None:
+        """Свои деньги: расход бюджета и долг перед покупателем.
 
-        Без «кто взял» компенсация уходит текущему пользователю (fallback на actor).
+        Без «кто взял» долг назначается текущему пользователю (fallback на actor).
         """
         from app.database import SessionLocal
         from app.models import Expense, PayrollEntry, PiggyBankTransaction, StaffUser
@@ -308,11 +308,11 @@ class PiggyBankWithdrawFlexTests(unittest.TestCase):
             assert expense is not None
             self.assertEqual(float(expense.amount), 2000)
 
-            # Компенсация в ЗП (bonus, привязан к расходу, у текущего пользователя)
+            # Долг перед текущим пользователем связан с расходом.
             comp = db.get(PayrollEntry, tx["payrollEntryId"])
             self.assertIsNotNone(comp, "компенсация в ЗП не создана")
             assert comp is not None
-            self.assertEqual(comp.kind, "bonus")
+            self.assertEqual(comp.kind, "piggy_own_expense")
             self.assertEqual(float(comp.amount), 2000)
             self.assertEqual(comp.worker_id, owner_id)
             self.assertEqual(comp.entry_date, "19.08.2026")

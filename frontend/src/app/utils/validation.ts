@@ -5,7 +5,6 @@ export type PlateType = 'russian' | 'motorcycle' | 'foreign';
 // \u0410-\u042F = А-Я, \u0430-\u044F = а-я, \u0401 = Ё, \u0451 = ё
 const CYR = 'A-Za-z\\u0410-\\u042F\\u0430-\\u044F\\u0401\\u0451';
 const NAME_PATTERN = new RegExp(`^[${CYR}0-9][${CYR}0-9' -]{0,59}$`);
-const REPEATED_LETTERS_PATTERN = new RegExp(`([${CYR}])\\1{3,}`, 'i');
 const VEHICLE_PATTERN = new RegExp(`^[${CYR}0-9][${CYR}0-9 .-]{1,39}$`);
 const REPEATED_VEHICLE_PATTERN = new RegExp(`([${CYR}0-9])\\1{3,}`, 'i');
 const PLATE_ALLOWED_LETTERS = new Set(["а", "в", "е", "к", "м", "н", "о", "р", "с", "т", "у", "х"]);

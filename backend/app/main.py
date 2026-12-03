@@ -27,6 +27,9 @@ from pathlib import Path
 from threading import Event, Thread
 
 from functools import lru_cache
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from itertools import islice
 from typing import TYPE_CHECKING, Any, Callable
 
 from uuid import uuid4
@@ -43,14 +46,13 @@ from fastapi.middleware.cors import CORSMiddleware
 
 
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
-from fastapi.staticfiles import StaticFiles
 
 from fastapi.encoders import jsonable_encoder
 import json as _json_stdlib
 
 from math import isinf as _math_isinf
 
-from sqlalchemy import String, and_, cast, delete as sa_delete, inspect, or_, select, func, text, update as sa_update
+from sqlalchemy import DateTime, Numeric, String, and_, cast, delete as sa_delete, inspect, or_, select, func, update as sa_update
 
 from sqlalchemy.exc import IntegrityError
 
@@ -83,6 +85,7 @@ from .date_utils import parse_date_param, parse_dmy, validate_range
 from .finance import money, money_int, salary_base_for_period
 from .finance_sync import sync_expense_piggy_transaction
 from .frontend_assets import FrontendAssets
+from .piggy_rules import PiggyRule, additional_shares
 from .money_formula import formula_signature, formula_tail_error
 
 from .google_calendar import (
@@ -161,6 +164,8 @@ from .models import (
     PayrollEntry,
 
     PiggyBankTransaction,
+
+    PiggyDeletion,
 
     PiggyCashCount,
 
@@ -337,6 +342,7 @@ from .schemas import (
 
     PiggyBankRepayRequest,
 
+    PiggyBankOwnPurchase,
     PiggyBankSpenderDebt,
 
     PiggyNotCountedItem,
@@ -4325,12 +4331,16 @@ def _booking_slot_availability(
 
     service = db.get(Service, service_id) if service_id else None
 
+    rental = _is_box_rental_service(service)
+    if rental:
+        duration = ((duration + 59) // 60) * 60
     active_boxes = _compatible_box_names(
 
         db, resource_group or _service_resource_group(service)
 
     )
 
+    rental_prices: dict[str, int] = {}
     busy_intervals: dict[str, list[tuple[datetime, datetime]]] = {}
     if active_boxes:
         occupied = db.execute(
@@ -4380,14 +4390,19 @@ def _booking_slot_availability(
 
         slot_dt = parsed_date + timedelta(minutes=slot_start)
         slot_end_dt = parsed_date + timedelta(minutes=slot_end)
-        free_boxes = sum(
-            not any(
+        available_boxes = [
+            box_name for box_name in active_boxes
+            if not any(
                 _time_ranges_overlap(slot_dt, slot_end_dt, start, end)
                 for start, end in busy_intervals.get(box_name, ())
             )
-            for box_name in active_boxes
-        )
+        ]
+        free_boxes = len(available_boxes)
+
         is_past = slot_dt < now_local
+        rental_box = available_boxes[0] if rental and available_boxes and not is_past else None
+        if rental_box and rental_box not in rental_prices and service is not None:
+            rental_prices[rental_box] = _box_hourly_price(db, rental_box, service.price) * (duration // 60)
 
         slots.append(
 
@@ -4396,6 +4411,8 @@ def _booking_slot_availability(
                 time=slot,
 
                 available=free_boxes > 0 and not is_past,
+                rentalBox=rental_box,
+                rentalPrice=rental_prices.get(rental_box) if rental_box else None,
 
                 freeBoxes=free_boxes,
 
@@ -4676,6 +4693,14 @@ def _worker_payload(worker: StaffUser) -> WorkerPayload:
 
 
 
+def _is_legacy_piggy_purchase(entry: PayrollEntry) -> bool:
+    return (
+        entry.kind == "bonus"
+        and bool(entry.expense_id)
+        and (entry.note or "").startswith("Компенсация расхода из своих денег (")
+    )
+
+
 def _payroll_entry_payload(entry: PayrollEntry, actor_name: str) -> PayrollEntryPayload:
 
     return PayrollEntryPayload(
@@ -4685,6 +4710,8 @@ def _payroll_entry_payload(entry: PayrollEntry, actor_name: str) -> PayrollEntry
         workerId=entry.worker_id,
 
         kind=entry.kind,  # type: ignore[arg-type]
+
+        kindLabel="Долг копилки" if _is_legacy_piggy_purchase(entry) else None,
 
         amount=money_int(entry.amount),
 
@@ -4740,7 +4767,7 @@ def _worker_payroll_summaries(
         completed_bookings = [loaded_bookings[key] for key in completed_ids if key in loaded_bookings]
     entries = db.scalars(
         select(PayrollEntry)
-        .where(PayrollEntry.deleted_at.is_(None), PayrollEntry.worker_id.in_(worker_ids))
+        .where(_salary_entry_condition(), PayrollEntry.worker_id.in_(worker_ids))
         .order_by(PayrollEntry.created_at.desc())
     ).all()
     return _worker_payroll_summaries_from_data(
@@ -4784,7 +4811,7 @@ def _worker_payroll_summaries_from_data(
         worker_id: [] for worker_id in worker_ids
     }
     for booking in completed_bookings:
-        split = _booking_money_split(db, booking, complaints_by_worker)
+        split = _booking_split_auto(db, booking, complaints_by_worker)
         master_by_worker = split["master_by_worker"]
         
         # Track which workers we've already added via worker_links
@@ -5200,7 +5227,7 @@ def _expense_payload(expense: Expense) -> ExpensePayload:
 
         title=expense.title,
 
-        amount=money_int(expense.amount),
+        amount=money(expense.amount),
 
         category=expense.category,
 
@@ -5223,7 +5250,7 @@ def _income_payload(income: Income) -> IncomePayload:
 
         id=income.id,
 
-        amount=money_int(income.amount),
+        amount=money(income.amount),
 
         source=income.source,
 
@@ -7067,15 +7094,7 @@ def _ensure_subtract_fits_net(db: Session, booking: Booking, new_subtract_total:
     баланс копилки завышается реальными деньгами, которых не поступало.
     """
 
-    add_total = sum(
-
-        asvc.price for asvc in (booking.additional_services or [])
-
-        if asvc.price_mode != "subtract"
-
-    )
-
-    main_price = max(0, (booking.price or 0) - add_total)
+    main_price = _booking_main_price(booking)
     main_outsource = _booking_main_outsource(booking, main_price)
     net = max(0, main_price - main_outsource - _booking_materials_cost(db, booking))
 
@@ -7425,33 +7444,13 @@ def _compute_shift_attendance(
 
         # Разбираем дату создания инспекции
 
-        if isinstance(raw_created_at, datetime):
-
-            inspection_date = raw_created_at.date()
-
-        elif isinstance(raw_created_at, date):
-
+        if isinstance(raw_created_at, date) and not isinstance(raw_created_at, datetime):
             inspection_date = raw_created_at
-
         else:
-
-            # Строковый формат ISO 8601 (например "2024-05-01T10:00:00Z")
-
-            try:
-
-                dt_str = str(raw_created_at)
-
-                # Убираем суффикс Z и обрезаем до 19 символов
-
-                dt_str = dt_str.rstrip("Z").split("+")[0][:19]
-
-                inspection_date = datetime.fromisoformat(dt_str).date()
-
-            except (ValueError, AttributeError):
-
+            stamp = raw_created_at if isinstance(raw_created_at, datetime) else _parse_state_datetime(raw_created_at)
+            if stamp is None:
                 continue
-
-
+            inspection_date = _as_utc(stamp).astimezone(_business_tz()).date()
 
         # Проверяем попадание в период
 
@@ -8847,6 +8846,8 @@ def _perform_owner_database_reset(db: Session) -> None:
 
     db.execute(sa_delete(PiggyBankTransaction))
 
+    db.execute(sa_delete(PiggyDeletion))
+
     db.execute(sa_delete(Expense))
 
     db.execute(sa_delete(StockItem))
@@ -9648,6 +9649,9 @@ def list_trash(
     return TrashListPayload(items=items, total=len(items))
 
 
+PIGGY_DELETE_ACTION = "piggy.transaction.delete"
+
+
 @app.get("/api/owner/audit-log", response_model=AuditLogListPayload)
 def list_audit_log(
     action: str | None = None,
@@ -9656,19 +9660,24 @@ def list_audit_log(
     session_data: dict = Depends(_require_session),
     db: Session = Depends(get_db),
 ) -> AuditLogListPayload:
-    """Хвост T1.2: чтение аудита owner-опасных действий (только owner)."""
-    _ensure_staff_role(session_data, {"owner"})
+    """Бухгалтер может читать только историю удаления операций копилки."""
+    allowed = {"owner", "accountant"} if action == PIGGY_DELETE_ACTION else {"owner"}
+    _ensure_staff_role(session_data, allowed)
     limit = max(1, min(limit, 500))
     offset = max(0, offset)
-    q = select(AuditLog)
+    q = (
+        select(AuditLog, StaffUser.name, PiggyDeletion.audit_id, PiggyDeletion.restored_at)
+        .outerjoin(StaffUser, StaffUser.id == AuditLog.actor_id)
+        .outerjoin(PiggyDeletion, PiggyDeletion.audit_id == AuditLog.id)
+    )
     count_q = select(func.count()).select_from(AuditLog)
     if action:
         q = q.where(AuditLog.action == action)
         count_q = count_q.where(AuditLog.action == action)
     total = db.scalar(count_q) or 0
     rows = list(
-        db.scalars(
-            q.order_by(AuditLog.created_at.desc()).limit(limit).offset(offset)
+        db.execute(
+            q.order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(limit).offset(offset)
         ).all()
     )
     return AuditLogListPayload(
@@ -9678,12 +9687,15 @@ def list_audit_log(
                 createdAt=_as_utc(r.created_at),
                 actorId=r.actor_id or "",
                 actorRole=r.actor_role or "",
+                actorName=actor_name,
                 action=r.action,
                 objectType=r.object_type,
                 objectId=r.object_id,
                 detail=r.detail or "",
+                canRestore=deletion_id is not None and restored_at is None,
+                restoredAt=_as_utc(restored_at) if restored_at else None,
             )
-            for r in rows
+            for r, actor_name, deletion_id, restored_at in rows
         ],
         total=total,
     )
@@ -9970,7 +9982,7 @@ def _owner_export_file(
 
     payroll_entries_list = db.scalars(
 
-        select(PayrollEntry).where(PayrollEntry.deleted_at.is_(None)).order_by(PayrollEntry.created_at.desc())
+        select(PayrollEntry).where(_salary_entry_condition()).order_by(PayrollEntry.created_at.desc())
 
     ).all()
 
@@ -13641,19 +13653,14 @@ def _write_off_booking_materials(db: Session, booking: Booking) -> None:
             stock_item = db.get(StockItem, bm.stock_item_id)
             if stock_item:
                 logger.debug(f"[WRITE_OFF] stock '{stock_item.name}' before={stock_item.qty}, deducting {bm.qty}")
-                # T3: атомарное списание одним UPDATE — иначе параллельные
-                # брони теряют обновления (read-modify-write). Семантика
-                # clamp max(0, ..) сохранена, вычисление на стороне БД.
-                db.execute(
-                    text(
-                        "UPDATE stock_items SET qty = CASE "
-                        "WHEN COALESCE(qty, 0) - :q < 0 THEN 0 "
-                        "ELSE COALESCE(qty, 0) - :q END WHERE id = :sid"
-                    ),
-                    {"q": float(bm.qty or 0), "sid": stock_item.id},
-                )
+                _lock_money_record(db, StockItem, stock_item.id)
                 db.refresh(stock_item)
-                line_total = bm.qty * float(bm.unit_price)
+                actual_qty = min(max(0.0, stock_item.qty), bm.qty)
+                bm.qty = actual_qty
+                if actual_qty <= 0:
+                    continue
+                stock_item.qty -= actual_qty
+                line_total = money(Decimal(str(actual_qty)) * bm.unit_price)
                 total_cost += line_total
                 material_details.append(f"{bm.name} x{bm.qty} {bm.unit}")
                 worker_names = ", ".join(w.worker_name for w in booking.worker_links) if booking.worker_links else None
@@ -13701,23 +13708,31 @@ def _write_off_booking_materials(db: Session, booking: Booking) -> None:
     logger.debug(f"[WRITE_OFF] booking {booking.id[:8]} done, materials_written_off=True")
 
 
-def _booking_materials_cost(db: Session, booking: Booking) -> int:
+def _booking_materials_cost(
+    db: Session, booking: Booking, service_override: Service | None = None,
+) -> int:
     """Фактическая стоимость материалов по записи; fallback — материалы услуги со склада."""
     override = (booking.money_split_overrides or {}).get("materialsCost")
     if override is not None:
         return max(0, int(override))
-    return _booking_materials_cost_actual(db, booking)
+    return _booking_materials_cost_actual(db, booking, service_override)
 
 
-def _booking_materials_cost_actual(db: Session, booking: Booking) -> int:
+def _booking_materials_cost_actual(
+    db: Session, booking: Booking, service_override: Service | None = None,
+) -> int:
     """Фактическая стоимость материалов по записи; fallback — материалы услуги со склада."""
     materials_cost = 0
     for bm in (booking.materials or []):
         materials_cost += money_int((bm.qty or 0) * float(bm.unit_price or 0))
-    if materials_cost > 0:
+    if booking.materials:
         return materials_cost
-    svc = db.get(Service, booking.service_id) if booking.service_id else None
+    svc = service_override
+    if svc is None and booking.service_id:
+        svc = db.get(Service, booking.service_id)
     if svc:
+        if booking.materials_written_off and svc.materials:
+            return 0
         for mat in (svc.materials or []):
             si = db.get(StockItem, mat.get("stockItemId")) if mat.get("stockItemId") else None
             if si:
@@ -13739,18 +13754,22 @@ def _asvc_link_earned(asvc_price: int, alink) -> int:
     return money_int(asvc_price * (alink.percent or 0) / 100)
 
 
-def _asvc_paid_amount(asvc: BookingAdditionalService) -> int:
-    """Сколько уходит с доп. услуги: аутсорсеру или мастерам (фикс/процент).
+def _asvc_worker_payments(asvc: BookingAdditionalService) -> list[tuple[AdditionalServiceWorker, int]]:
+    if asvc.is_outsource:
+        return []
+    remaining = max(0, int(asvc.price or 0))
+    payments = []
+    for link in asvc.worker_links:
+        amount = max(0, min(_asvc_link_earned(asvc.price, link), remaining))
+        payments.append((link, amount))
+        remaining -= amount
+    return payments
 
-    Округление — money_int (HALF_UP), как в сплите мастеров: round() банкира
-    давал ±1₽ на дробных .5 (напр. 10₽×25%: 2 vs 3) и разводил остаток/копилку.
-    """
+
+def _asvc_paid_amount(asvc: BookingAdditionalService) -> int:
     if asvc.is_outsource:
         return int(asvc.outsource_amount or 0)
-    total = 0
-    for alink in asvc.worker_links:
-        total += _asvc_link_earned(asvc.price, alink)
-    return total
+    return sum(amount for _, amount in _asvc_worker_payments(asvc))
 
 
 def _booking_main_outsource(booking: Booking, main_price: int) -> int:
@@ -13760,12 +13779,20 @@ def _booking_main_outsource(booking: Booking, main_price: int) -> int:
     return min(max(0, int(booking.outsource_amount or 0)), max(0, int(main_price or 0)))
 
 
+def _catalog_lines(booking: Booking) -> list[dict]:
+    return [item for item in (getattr(booking, "services", None) or [])
+            if isinstance(item, dict) and int(item.get("price") or 0) > 0]
+
+
+def _booking_main_price(booking: Booking) -> int:
+    additional = sum(int(a.price or 0) for a in booking.additional_services or [] if a.price_mode != "subtract")
+    catalog = sum(int(item["price"]) for item in _catalog_lines(booking))
+    return max(0, int(booking.price or 0) - additional - catalog)
+
+
 def _booking_main_base(booking: Booking) -> int:
-    """Цена основной услуги за вычетом аутсорса: от неё считается доля мастера."""
-    additional_total = sum(
-        int(asvc.price or 0) for asvc in (booking.additional_services or []) if asvc.price_mode != "subtract"
-    )
-    main_price = max(0, int(booking.price or 0) - additional_total)
+    """Цена основной услуги за вычетом аутсорса."""
+    main_price = _booking_main_price(booking)
     return main_price - _booking_main_outsource(booking, main_price)
 
 
@@ -13779,10 +13806,7 @@ def _ensure_main_outsource_fits(booking: Booking) -> None:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Укажите сумму аутсорсеру",
         )
-    additional_total = sum(
-        asvc.price for asvc in (booking.additional_services or []) if asvc.price_mode != "subtract"
-    )
-    main_price = max(0, (booking.price or 0) - additional_total)
+    main_price = _booking_main_price(booking)
     if amount > main_price:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -13811,8 +13835,7 @@ def _resolve_outsourcer_id(
 def _booking_outsource_total(booking: Booking) -> int:
     """Всё, что запись отдаёт аутсорсерам: основная услуга и допы."""
     additional = booking.additional_services or []
-    additional_total = sum(int(a.price or 0) for a in additional if a.price_mode != "subtract")
-    main_price = max(0, int(booking.price or 0) - additional_total)
+    main_price = _booking_main_price(booking)
     return _booking_main_outsource(booking, main_price) + sum(
         int(a.outsource_amount or 0) for a in additional if a.is_outsource
     )
@@ -13821,62 +13844,6 @@ def _booking_outsource_total(booking: Booking) -> int:
 def _outsourcer_name(db: Session, outsourcer_id: str | None) -> str:
     item = db.get(Outsourcer, outsourcer_id) if outsourcer_id else None
     return item.name if item is not None else ""
-
-
-def _dop_piggy_bank(dop_svc: Service | None, fallback_group: str) -> str:
-    """Банк доп-услуги: piggyTarget допа, иначе её resource_group.
-
-    Раньше редирект piggyTarget применялся только к основному вкладу,
-    а допы всегда падали в свою группу — подпись «Куда падает копилка»
-    для доп-услуг была декоративной (R2).
-    """
-    target = ((dop_svc.piggy_target or "").strip() if dop_svc else "")
-    if target in ("detailing", "wash", "general"):
-        return target
-    if dop_svc is not None:
-        return _service_resource_group(dop_svc)
-    return fallback_group or DEFAULT_RESOURCE_GROUP
-
-
-def _dop_remainder_piggy(remainder: int, dop_svc: Service | None, fallback_group: str) -> tuple[int, str]:
-    """Вклад доп-услуги из остатка (цена − оплата мастерам/аутсорс).
-
-    Уважает piggyPayType/Value доп-услуги (R1), иначе дефолт 24% для
-    wash/detailing и 0 для остальных — как у основной услуги.
-    Возвращает (сумма_в_копилку, банк).
-    """
-    remainder = max(0, int(remainder or 0))
-    bank = _dop_piggy_bank(dop_svc, fallback_group)
-    if remainder <= 0:
-        return 0, bank
-    pay_type = (dop_svc.piggy_pay_type if dop_svc else "") or ""
-    pay_value = int(dop_svc.piggy_pay_value or 0) if dop_svc else 0
-    if pay_type == "fixed":
-        return max(0, min(int(pay_value or 0), remainder)), bank
-    if pay_type == "percent":
-        return money_int(remainder * pay_value / 100), bank
-    if pay_type == "rest":
-        return remainder, bank
-    if pay_type == "none":
-        return 0, bank
-    group = _service_resource_group(dop_svc) if dop_svc is not None else (fallback_group or "")
-    if group in ("detailing", "wash"):
-        return money_int(remainder * 24 / 100), bank
-    return 0, bank
-
-
-def _dop_piggy_label(remainder: int, dop_svc: Service | None, name: str) -> str:
-    pay_type = (dop_svc.piggy_pay_type if dop_svc else "") or ""
-    pay_value = int(dop_svc.piggy_pay_value or 0) if dop_svc else 0
-    if pay_type == "fixed":
-        return f"фикс {pay_value}₽ от остатка «{name}»"
-    if pay_type == "percent":
-        return f"{pay_value}% от остатка «{name}»"
-    if pay_type == "rest":
-        return f"остаток от «{name}»"
-    if pay_type == "none":
-        return f"без копилки «{name}»"
-    return f"24% от остатка «{name}»"
 
 
 def _should_persist_owner_shares(split: dict) -> bool:
@@ -13907,6 +13874,8 @@ def _booking_money_split(
     complaints_by_worker: dict[str, list] | None = None,
     *,
     service_override: Service | None = None,
+    validate_overrides: bool = False,
+    allocate_owner_ids: bool = True,
 ) -> dict:
     """Единая модель распределения денег по записи.
 
@@ -13933,15 +13902,10 @@ def _booking_money_split(
 
     rg = _service_resource_group(svc)
 
-    additional_total = sum(
-        asvc.price
-        for asvc in (booking.additional_services or [])
-        if asvc.price_mode != "subtract"
-    )
-    main_price = max(0, booking.price - additional_total)
+    main_price = _booking_main_price(booking)
     # Аутсорс основной услуги уходит исполнителю до деления; main_price остаётся валовым.
     main_outsource = _booking_main_outsource(booking, main_price)
-    materials_cost = _booking_materials_cost(db, booking)
+    materials_cost = _booking_materials_cost(db, booking, service_override)
     net = max(0, main_price - main_outsource - materials_cost)
     # Вычитаемые доп услуги уменьшают базу расчёта зп мастера/копилки/владельцев
     subtract_total = sum(
@@ -13954,7 +13918,6 @@ def _booking_money_split(
     master_pay_type = svc.master_pay_type if svc else ""
     master_pay_value = int(svc.master_pay_value or 0) if svc else 0
     piggy_pay_type = svc.piggy_pay_type if svc else ""
-    piggy_pay_value = int(svc.piggy_pay_value or 0) if svc else 0
     owner_pay_type = svc.owner_pay_type if svc else ""
     owner_pay_value = int(svc.owner_pay_value or 0) if svc else 0
     owner_split_enabled = svc.owner_split_enabled if svc else True
@@ -13967,23 +13930,24 @@ def _booking_money_split(
         оплата только мастеров основной услуги (без оплат мастеров доп услуг)."""
         master_by_worker: dict[str, int] = {}
         weighted_workers: list[tuple[str, int]] = []
-        explicit_total = 0
         has_service_master_mode = bool(master_pay_type)
-        # P1-10: фикс мастера не может превышать базу — иначе мастер получал
-        # больше чека, а копилка и владельцы — ноль (50000 ₽ на записи в 1000 ₽).
-        fixed_budget = max(0, int(base or 0))
-
         for link in booking.worker_links:
             if link.override_earned is not None:
                 amount = int(link.override_earned)
                 master_by_worker[link.worker_id] = master_by_worker.get(link.worker_id, 0) + amount
-                explicit_total += amount
-            elif link.pay_type == "fixed":
-                amount = max(0, min(int(link.fixed_amount or 0), fixed_budget))
-                fixed_budget = max(0, fixed_budget - amount)
+        explicit_total = sum(master_by_worker.values())
+        if validate_overrides and explicit_total > base:
+            raise HTTPException(status_code=400, detail=f'Ручные начисления превышают доступные {base} ₽')
+        for link in booking.worker_links:
+            if link.override_earned is None and link.pay_type == "fixed":
+                amount = max(0, min(int(link.fixed_amount or 0), base - explicit_total))
                 master_by_worker[link.worker_id] = master_by_worker.get(link.worker_id, 0) + amount
                 explicit_total += amount
-            elif has_service_master_mode:
+
+        for link in booking.worker_links:
+            if link.override_earned is not None or link.pay_type == "fixed":
+                continue
+            if has_service_master_mode:
                 # Вес в сервисном режиме тоже учитывает комплайнты (как и в обычном)
                 adjusted_percent = adjusted_booking_percent(
                     link.percent,
@@ -14007,16 +13971,14 @@ def _booking_money_split(
                     amount = FIXED_MASTER_EARNED
                 else:
                     amount = money_int(base * percent / 100)
-                    # P3: при сумме процентов 100% раздельное округление могло
-                    # дать +1 ₽ сверх базы — срезаем лишнее с текущей доли.
-                    amount = max(0, min(amount, max(0, int(base or 0)) - explicit_total))
+                amount = max(0, min(amount, base - explicit_total))
                 master_by_worker[link.worker_id] = master_by_worker.get(link.worker_id, 0) + amount
                 explicit_total += amount
 
         if has_service_master_mode and weighted_workers:
             # H4: котёл не может превышать базу — иначе мастер получал бы больше
             # чека, а деньги брались бы из воздуха (превью честно предупреждает).
-            base_cap = max(0, int(base or 0))
+            base_cap = max(0, base - explicit_total)
             if master_pay_type == "fixed":
                 total_master_pay = max(0, min(int(master_pay_value or 0), base_cap))
             elif master_pay_type == "percent":
@@ -14038,186 +14000,68 @@ def _booking_money_split(
                         if index == len(weighted_workers) - 1:
                             amount = total_master_pay - allocated
                         else:
-                            amount = money_int(total_master_pay * weight / weight_sum)
+                            amount = min(total_master_pay - allocated, money_int(total_master_pay * weight / weight_sum))
                             allocated += amount
                         master_by_worker[worker_id] = master_by_worker.get(worker_id, 0) + amount
                         explicit_total += amount
-                    if len(weighted_workers) == 1 and master_pay_type != "fixed":
-                        # P3: котёл из одного мастера всегда полный, поэтому штраф
-                        # по жалобам не уменьшал выплату. Уменьшаем пропорционально
-                        # снижению процента (30% → 15% = половина).
-                        worker_id, weight = weighted_workers[0]
-                        original = next(
-                            (
-                                link.percent
-                                for link in booking.worker_links
-                                if link.worker_id == worker_id
-                            ),
-                            0,
-                        )
-                        current = master_by_worker.get(worker_id, 0)
-                        if original and 0 <= weight < original and current > 0:
-                            scaled = money_int(current * weight / original)
-                            explicit_total -= current - scaled
-                            master_by_worker[worker_id] = scaled
+                if len(weighted_workers) == 1 and master_pay_type != "fixed":
+                    # P3: котёл из одного мастера всегда полный, поэтому штраф
+                    # по жалобам не уменьшал выплату. Уменьшаем пропорционально
+                    # снижению процента (30% → 15% = половина).
+                    worker_id, weight = weighted_workers[0]
+                    original = next(
+                        (
+                            link.percent
+                            for link in booking.worker_links
+                            if link.worker_id == worker_id
+                        ),
+                        0,
+                    )
+                    current = master_by_worker.get(worker_id, 0)
+                    if original and 0 <= weight < original and current > 0:
+                        scaled = money_int(current * weight / original)
+                        explicit_total -= current - scaled
+                        master_by_worker[worker_id] = scaled
 
         master_total = explicit_total
         main_master_total = explicit_total
 
         # Дополнительные услуги (оплата работникам)
         for asvc in (booking.additional_services or []):
-            for alink in asvc.worker_links:
-                amount = _asvc_link_earned(asvc.price, alink)
+            for alink, amount in _asvc_worker_payments(asvc):
                 master_by_worker[alink.worker_id] = master_by_worker.get(alink.worker_id, 0) + amount
                 master_total += amount
 
         return master_by_worker, master_total, main_master_total
 
-    # Остаток вычитаемых доп услуг (цена − оплата мастеров на них) уходит
-    # в копилку доп-услуги с учётом её piggyTarget (carve-out, не из пула).
-    # H9: явный piggy=none — запрет отчислений: остаток идёт владельцам
-    # доп-долей, а не в копилку (инвариант цена == мастер+копилка+владельцы цел).
     asvc_owner_extra_total = 0
-    asvc_piggy_deposits: list[dict] = []
-    for asvc in (booking.additional_services or []):
-        if asvc.price_mode != "subtract":
-            continue
-        asvc_pays = _asvc_paid_amount(asvc)
-        asvc_deposit = max(0, int(asvc.price) - asvc_pays)
-        if asvc_deposit > 0:
-            asvc_svc = _asvc_service(asvc)
-            if asvc_svc is not None and (asvc_svc.piggy_pay_type or "") == "none":
-                asvc_owner_extra_total += asvc_deposit
-                continue
-            asvc_rg = _dop_piggy_bank(asvc_svc, rg)
-            asvc_piggy_deposits.append(
-                {
-                    "name": asvc.name,
-                    "resource_group": asvc_rg,
-                    "amount": asvc_deposit,
-                    "label": f"остаток от «{asvc.name}»",
-                }
-            )
-
-    # Не-вычитаемые доп услуги: остаток (цена − оплата мастеров) делится
-    # по порядку и настройкам самой доп-услуги (H8): классика — копилка
-    # по piggy-настройкам + остаток владельцам; конвейер — piggy/owners
-    # по шагам допа (мастера уже оплачены явно, материалов у допов нет).
-    for asvc in (booking.additional_services or []):
-        if asvc.price_mode == "subtract":
-            continue
-        asvc_pays = _asvc_paid_amount(asvc)
-        asvc_remainder = max(0, int(asvc.price) - asvc_pays)
-        if asvc_remainder <= 0:
-            continue
-        asvc_svc = _asvc_service(asvc)
-        dop_order = normalize_split_order(asvc_svc.split_order if asvc_svc else [])
-        dop_pipeline = bool(dop_order) and dop_order != ["materials", "master", "piggy", "owners"]
-        if not dop_pipeline:
-            asvc_piggy_amount, asvc_rg = _dop_remainder_piggy(asvc_remainder, asvc_svc, rg)
-            # Доля владельцев допа — по его настройкам, как у основной услуги:
-            # выключено → 0, процент → % от остатка, иначе весь остаток.
-            dop_base_extra = asvc_remainder - asvc_piggy_amount
-            dop_owner_enabled = (asvc_svc.owner_split_enabled if asvc_svc else True) is not False
-            dop_owner_type = asvc_svc.owner_pay_type if asvc_svc else ""
-            dop_owner_value = int(asvc_svc.owner_pay_value or 0) if asvc_svc else 0
-            if not dop_owner_enabled:
-                dop_extra = 0
-            elif dop_owner_type == "percent":
-                dop_extra = money_int(dop_base_extra * dop_owner_value / 100)
-            else:
-                dop_extra = dop_base_extra
-            # Кламп к остатку: legacy-процент >100% не раздувает итог сверх чека.
-            dop_extra = max(0, min(dop_extra, dop_base_extra))
-            asvc_owner_extra_total += dop_extra
-            # P1-8: хвост допа (владельцы выключены или процент <100% при
-            # не-«остаточной» копилке) раньше молча терялся — 304 ₽ из 1500 ₽
-            # не доставались никому. Уводим его в копилку этого же допа,
-            # чтобы цена допа распределялась целиком.
-            dop_tail = dop_base_extra - dop_extra
-            if dop_tail > 0:
-                asvc_piggy_amount += dop_tail
-            if asvc_piggy_amount > 0:
-                asvc_piggy_deposits.append(
-                    {
-                        "name": asvc.name,
-                        "resource_group": asvc_rg,
-                        "amount": asvc_piggy_amount,
-                        "label": _dop_piggy_label(asvc_remainder, asvc_svc, asvc.name),
-                    }
-                )
-            continue
-        dop_pool = asvc_remainder
-        dop_owner_type = asvc_svc.owner_pay_type if asvc_svc else ""
-        dop_owner_value = int(asvc_svc.owner_pay_value or 0) if asvc_svc else 0
-        dop_owner_enabled = (asvc_svc.owner_split_enabled if asvc_svc else True) is not False
-        dop_steps = [s for s in dop_order if s in ("piggy", "owners")]
-        for dop_step in dop_steps:
-            if dop_step == "piggy":
-                step_piggy, step_bank = _dop_remainder_piggy(dop_pool, asvc_svc, rg)
-                if step_piggy > 0:
-                    asvc_piggy_deposits.append(
-                        {
-                            "name": asvc.name,
-                            "resource_group": step_bank,
-                            "amount": step_piggy,
-                            "label": _dop_piggy_label(dop_pool, asvc_svc, asvc.name),
-                        }
-                    )
-                dop_pool = max(0, dop_pool - step_piggy)
-            else:
-                if not dop_owner_enabled:
-                    continue
-                # Владельцы без % = весь текущий остаток в любой позиции (скрытых 50% нет).
-                if dop_owner_type == "percent":
-                    dop_claimed = money_int(dop_pool * dop_owner_value / 100)
-                else:
-                    dop_claimed = dop_pool
-                dop_owners = max(0, min(dop_claimed, dop_pool))
-                asvc_owner_extra_total += dop_owners
-                dop_pool = max(0, dop_pool - dop_owners)
-        if dop_pool > 0:
-            # P1-8: остаток персонализированного порядка (владельцы выключены
-            # или их процент <100%) не теряем — доливаем его в копилку допа.
-            merged = False
-            for dep in reversed(asvc_piggy_deposits):
-                if dep.get("name") == asvc.name:
-                    dep["amount"] = int(dep.get("amount") or 0) + dop_pool
-                    merged = True
-                    break
-            if not merged:
-                asvc_piggy_deposits.append(
-                    {
-                        "name": asvc.name,
-                        "resource_group": _dop_piggy_bank(asvc_svc, rg),
-                        "amount": dop_pool,
-                        "label": f"остаток от «{asvc.name}»",
-                    }
-                )
+    asvc_piggy_deposits = []
+    for asvc in booking.additional_services or []:
+        dop_service = _asvc_service(asvc)
+        group = _service_resource_group(dop_service) if dop_service else rg
+        rule = PiggyRule.from_service(dop_service, group)
+        amount, owners, rule_base = additional_shares(
+            dop_service, rule, int(asvc.price), _asvc_paid_amount(asvc), outsourced=asvc.is_outsource
+        )
+        asvc_owner_extra_total += owners
+        if amount:
+            asvc_piggy_deposits.append({
+                "name": asvc.name, "resource_group": rule.bank, "amount": amount,
+                "label": f"{rule.label(rule_base)} · {asvc.name}",
+            })
 
     asvc_piggy_total = sum(d["amount"] for d in asvc_piggy_deposits)
-
-    split_order = [s for s in (svc.split_order or []) if s in ("materials", "master", "piggy", "owners")] if svc else []
+    split_order = normalize_split_order(svc.split_order if svc else [])
     pipeline_mode = bool(split_order) and split_order != ["materials", "master", "piggy", "owners"]
-
-    def _compute_piggy(base: int) -> int:
-        if piggy_pay_type == "fixed":
-            return piggy_pay_value
-        if piggy_pay_type == "percent":
-            return money_int(base * piggy_pay_value / 100)
-        if piggy_pay_type == "rest":
-            return base
-        if piggy_pay_type == "none":
-            return 0
-        if rg in ("detailing", "wash"):
-            return money_int(base * 24 / 100)
-        return 0
+    main_rule = PiggyRule.from_service(svc, rg)
 
     def _allocate_owners(claimed: int, limit: int) -> tuple[int, dict[str, int]]:
         owner_by_owner: dict[str, int] = {}
-        if claimed <= 0 or not owner_split_enabled:
+        if claimed <= 0:
             return 0, owner_by_owner
         owners_total = max(0, min(claimed, limit))
+        if not allocate_owner_ids:
+            return owners_total, {}
         if owners_total > 0:
             owner_ids = [sid for sid, _, _, _ in PERMANENT_TELEGRAM_OWNERS]
             owners = (
@@ -14305,6 +14149,7 @@ def _booking_money_split(
         master_total = 0
         main_master_total = 0
         piggy_deposit = 0
+        piggy_base = 0
         owners_total = 0
         owner_by_owner: dict[str, int] = {}
         for step in split_order:
@@ -14317,20 +14162,19 @@ def _booking_money_split(
                 master_by_worker, master_total, main_master_total = _compute_master(pool)
                 pool = max(0, pool - main_master_total)
             elif step == "piggy":
-                piggy_deposit = max(0, min(_compute_piggy(pool), pool))
+                piggy_base = pool
+                piggy_deposit = main_rule.amount(pool, pool)
                 pool = max(0, pool - piggy_deposit)
             elif step == "owners":
-                if asvc_owner_extra_total > 0:
-                    # Доп. доля владельцев от остатка не-вычитаемых доп услуг
-                    pool += asvc_owner_extra_total
-                    trace_added = asvc_owner_extra_total
                 # Владельцы без % = весь текущий остаток в любой позиции (скрытых 50% нет).
                 if owner_pay_type == "percent":
                     claimed = money_int(pool * owner_pay_value / 100)
                 else:
                     claimed = pool
-                owners_total, owner_by_owner = _allocate_owners(claimed, pool)
-                pool = max(0, pool - owners_total)
+                main_claim = max(0, min(claimed, pool)) if owner_split_enabled else 0
+                trace_added = asvc_owner_extra_total
+                owners_total, owner_by_owner = _allocate_owners(main_claim + trace_added, pool + trace_added)
+                pool -= main_claim
             trace.append({"step": step, "name": "", "amount": max(0, trace_before + trace_added - pool),
                           "pool_after": pool, "bank": ""})
         # Вклады вычитаемых доп услуг — из их carve-out, пул не затрагивают
@@ -14349,14 +14193,8 @@ def _booking_money_split(
         master_by_worker, master_total, main_master_total = _compute_master(split_base)
         trace.append({"step": "master", "name": "", "amount": main_master_total,
                       "pool_after": split_base - main_master_total, "bank": ""})
-        if piggy_pay_type == "rest":
-            # Остаток после мастеров не может быть отрицательным (владелец забирает всё)
-            main_piggy = max(0, split_base - main_master_total)
-        else:
-            # Кламп: мастер + копилка не могут вместе превысить базу сплита,
-            # иначе при override/fixed > базы копилка получала бы 24% сверху,
-            # и распределённая сумма превышала бы чек (AUDIT-06).
-            main_piggy = max(0, min(_compute_piggy(split_base), split_base - main_master_total))
+        piggy_base = split_base
+        main_piggy = main_rule.amount(split_base, split_base - main_master_total)
         trace.append({"step": "piggy", "name": "", "amount": main_piggy,
                       "pool_after": split_base - main_master_total - main_piggy, "bank": ""})
         # Вклад доп услуг в копилку — из carve-out цены доп услуги, долю владельцев не уменьшает
@@ -14364,12 +14202,39 @@ def _booking_money_split(
         remaining = split_base - main_master_total - main_piggy
         claimed = remaining if owner_pay_type != "percent" else money_int(remaining * owner_pay_value / 100)
         # Доп. доля владельцев от остатка не-вычитаемых доп услуг (после 24% в копилку)
+        if not owner_split_enabled:
+            claimed = 0
         if asvc_owner_extra_total > 0:
             remaining += asvc_owner_extra_total
             claimed += asvc_owner_extra_total
         owners_total, owner_by_owner = _allocate_owners(claimed, remaining)
         trace.append({"step": "owners", "name": "", "amount": owners_total,
                       "pool_after": max(0, remaining - owners_total), "bank": ""})
+
+    # Ранний формат /bookings/{id}/services хранит строки каталога в JSON.
+    # Они входят в чек и каждая получает собственную формулу и копилку.
+    for item in _catalog_lines(booking):
+        line = Booking(
+            price=int(item["price"]), service_id=item.get("serviceId"), service=item.get("name") or "",
+            date=booking.date, time=booking.time, created_at=booking.created_at,
+            money_split_overrides={"materialsCost": 0},  # фактические материалы уже учтены на уровне заказа
+            worker_links=[BookingWorker(worker_id=w.worker_id, percent=w.percent, pay_type=w.pay_type)
+                          for w in booking.worker_links if w.override_earned is None and w.pay_type != "fixed"],
+        )
+        part = _booking_money_split(db, line, complaints_by_worker, allocate_owner_ids=allocate_owner_ids)
+        for worker_id, amount in part["master_by_worker"].items():
+            master_by_worker[worker_id] = master_by_worker.get(worker_id, 0) + amount
+        master_total += part["master_total"]
+        owners_total += part["owners_total"]
+        asvc_owner_extra_total += part["owners_total"]
+        for owner_id, amount in part["owner_by_owner"].items():
+            owner_by_owner[owner_id] = owner_by_owner.get(owner_id, 0) + amount
+        if part["piggy_deposit"]:
+            piggy_deposit += part["piggy_deposit"]
+            asvc_piggy_deposits.append({
+                "name": line.service, "resource_group": part["piggy_target"],
+                "amount": part["piggy_deposit"], "label": f"{part['piggy_label']} «{line.service}»",
+            })
 
     for dep in asvc_piggy_deposits:
         trace.append({"step": "dop", "name": str(dep.get("name") or ""),
@@ -14383,6 +14248,8 @@ def _booking_money_split(
         "resource_group": rg,
         "main_price": main_price,
         "main_outsource": main_outsource,
+        "piggy_target": main_rule.bank,
+        "piggy_label": main_rule.label(piggy_base),
         "materials_cost": materials_cost,
         "net": net,
         "split_base": split_base_report,
@@ -14395,6 +14262,8 @@ def _booking_money_split(
         "owners_total": owners_total,
         "owner_by_owner": owner_by_owner,
         "master_pay_type": master_pay_type,
+        "master_pay_value": master_pay_value,
+        "piggy_pay_value": int(svc.piggy_pay_value or 0) if svc else 0,
         "piggy_pay_type": piggy_pay_type,
         "owner_pay_type": owner_pay_type,
         "owner_split_enabled": owner_split_enabled,
@@ -14426,7 +14295,7 @@ def _freeze_booking_split(
 
     Пишет {"v": 1, ...split} в booking.money_split_snapshot (коммитит вызывающий).
     Фактические проводки/ручные правки поверх — как раньше (effective-слой).
-    Зарплатные расчёты намеренно остаются живыми (жалобы влияют на ЗП).
+    Зарплата и отчёты читают сохранённое распределение.
     """
     if complaints_by_worker is None:
         complaints_by_worker = _complaints_by_worker(_load_penalties(db))
@@ -14485,6 +14354,10 @@ def _booking_split_auto(
                 "resource_group": str(frozen["resource_group"]),
                 "main_price": int(frozen["main_price"]),
                 "main_outsource": int(snap.get("main_outsource") or 0),
+                "piggy_target": snap.get("piggy_target"),
+                "piggy_label": snap.get("piggy_label"),
+                "master_pay_value": snap.get("master_pay_value"),
+                "piggy_pay_value": snap.get("piggy_pay_value"),
                 "materials_cost": int(frozen["materials_cost"]),
                 "net": int(frozen["net"]),
                 "split_base": int(frozen["split_base"]),
@@ -14518,17 +14391,28 @@ def _booking_split_auto(
 ASVC_PIGGY_PURPOSE_PREFIX = "Доп. услуга:"
 
 
-def _main_piggy_purpose(booking: Booking, split: dict, svc: Service | None) -> str:
-    """Назначение основного вклада в копилку по типу копилки услуги."""
-    value = int(svc.piggy_pay_value or 0) if svc else 0
-    pay_type = split.get("piggy_pay_type") or ""
-    if pay_type == "fixed":
-        return f"Фикс {value}₽ в копилку: {booking.service} ({booking.client_name})"
-    if pay_type == "percent":
-        return f"{value}% от заказа в копилку: {booking.service} ({booking.client_name})"
-    if pay_type == "rest":
-        return f"Остаток в копилку: {booking.service} ({booking.client_name})"
-    return f"24% от заказа {booking.service} ({booking.client_name})"
+def _booking_deposits(booking: Booking, split: dict):
+    """Одна строка основной услуги и отдельная строка каждого допа."""
+    extras = split["asvc_piggy_deposits"]
+    main = split["piggy_deposit"] - sum(d["amount"] for d in extras)
+    if main > 0:
+        label = split.get("piggy_label") or "По распределению"
+        yield main, split.get("piggy_target") or split["resource_group"], (
+            f"{label} в копилку: {booking.service} ({booking.client_name})"
+        )
+    for dep in extras:
+        if dep["amount"] > 0:
+            yield dep["amount"], dep["resource_group"], (
+                f"{ASVC_PIGGY_PURPOSE_PREFIX} {dep['label']} ({booking.client_name})"
+            )
+
+
+def _lock_money_record(db: Session, model: Any, key: str) -> None:
+    """Serialize the read and update of a monetary record in the current transaction."""
+    if db.get_bind().dialect.name == "sqlite":
+        db.execute(sa_update(model).where(model.id == key).values(id=model.id))
+    else:
+        db.execute(select(model.id).where(model.id == key).with_for_update())
 
 
 def _lock_row(db: Session, model: Any, pk: Any) -> None:
@@ -14561,329 +14445,71 @@ def _process_piggy_bank_for_booking(
     """
 
     # P2-16: сериализуем денежные проводки записи.
-    _lock_row(db, Booking, booking.id)
+    _lock_money_record(db, Booking, booking.id)
 
-    service = db.get(Service, booking.service_id) if booking.service_id else None
-
-    rg = _service_resource_group(service)
-
-
-
-    date_str = booking.date
-
-
-
-    # 1. Repay outstanding material withdrawals for this booking (any service type)
-
-    withdrawals = db.scalars(
-
-        select(PiggyBankTransaction).where(
-
-            PiggyBankTransaction.booking_id == booking.id,
-
-            PiggyBankTransaction.transaction_type == "material_withdrawal",
-
-            PiggyBankTransaction.deleted_at.is_(None),
-
-        )
-
-    ).all()
-
-    total_withdrawn = sum(abs(t.amount) for t in withdrawals if t.amount < 0)
-
-
-
-    # Check if already repaid
-
-    existing_repayments = db.scalars(
-
-        select(PiggyBankTransaction).where(
-
-            PiggyBankTransaction.booking_id == booking.id,
-
-            PiggyBankTransaction.transaction_type == "material_repayment",
-
-        )
-
-    ).all()
-
-    total_repaid = sum(t.amount for t in existing_repayments if t.amount > 0)
-
-
-
-    outstanding = total_withdrawn - total_repaid
-
-    if outstanding > 0:
-        # Группа возврата — группа исходных снятий (модальная), а не текущая
-        # услуга: иначе смена услуги уводит возврат в чужую копилку.
-        _rg_counter: dict[str, int] = {}
-        for _w in withdrawals:
-            if _w.amount < 0:
-                _g = (_w.resource_group or "").strip() or rg
-                _rg_counter[_g] = _rg_counter.get(_g, 0) + abs(float(_w.amount or 0))
-        repay_rg = max(_rg_counter, key=lambda k: _rg_counter[k]) if _rg_counter else rg
-
-        db.add(
-
-            PiggyBankTransaction(
-
-                id=f"pb-{uuid4()}",
-
-                booking_id=booking.id,
-
-                amount=outstanding,
-
-                transaction_type="material_repayment",
-
-                purpose=f"Возврат средств за материалы по заказу {booking.service} ({booking.client_name})",
-
-                material_name=None,
-
-                material_cost=None,
-
-                date=date_str,
-
-                resource_group=repay_rg,
-
-                created_at=_now(),
-
-            )
-
-        )
-
-
-
-    # 2. Deposit into piggy bank (based on service settings, or default 24% for detailing/wash)
-    # Сплит с учётом жалоб — ровно как в деталях сплита и расчётке ЗП:
-    # фактические проводки не должны расходиться с отображаемым расчётом.
-    split = _booking_money_split(
-        db, booking, _complaints_by_worker(_load_penalties(db))
-    )
-
-    deposit_amount = split["piggy_deposit"]
-
-    # Вклады доп услуг депозитируются отдельными транзакциями в свои группы —
-    # из основной суммы их вычитаем, чтобы не задвоить
-    asvc_piggy_sum = sum(int(d["amount"]) for d in split.get("asvc_piggy_deposits") or [])
-    deposit_amount = max(0, deposit_amount - asvc_piggy_sum)
-
-    # Идемпотентность: повторный триггер (например, toggle paymentSettled false→true)
-    # не должен дублировать вклады. Main-депозит и вклады доп. услуг проверяем отдельно.
-    existing_deposits = db.scalars(
-        select(PiggyBankTransaction).where(
-            PiggyBankTransaction.booking_id == booking.id,
-            PiggyBankTransaction.transaction_type == "deposit_24percent",
-        )
-    ).all()
-    existing_purposes = {t.purpose or "" for t in existing_deposits}
-    main_deposit_exists = any(
-        not (purpose or "").startswith(ASVC_PIGGY_PURPOSE_PREFIX)
-        for purpose in existing_purposes
-    )
+    transfers = db.scalars(select(PiggyBankTransaction).where(
+        PiggyBankTransaction.booking_id == booking.id,
+        PiggyBankTransaction.transaction_type.in_(("material_withdrawal", "material_repayment")),
+        PiggyBankTransaction.deleted_at.is_(None),
+    )).all()
+    material_balance = {}
+    for tx in transfers:
+        group = tx.resource_group or DEFAULT_RESOURCE_GROUP
+        material_balance[group] = material_balance.get(group, 0) + tx.amount
+    for group, balance in material_balance.items():
+        if balance < 0:
+            db.add(PiggyBankTransaction(
+                id=f"pb-{uuid4()}", booking_id=booking.id, amount=-balance,
+                transaction_type="material_repayment", resource_group=group,
+                purpose=f"Возврат за материалы: {booking.service} ({booking.client_name})",
+                date=booking.date, created_at=_now(),
+            ))
 
     if booking.payment_type == "credit" and not force_credit_replay:
         return
+    calculate = _booking_split_auto if force_credit_replay else _booking_money_split
+    split = calculate(db, booking, _complaints_by_worker(_load_penalties(db)))
+    _sync_service_deposits(db, booking, split, fill_only=True)
 
-    if deposit_amount > 0 and not main_deposit_exists:
 
-        svc_for_piggy = db.get(Service, booking.service_id) if booking.service_id else None
-        piggy_target = (svc_for_piggy.piggy_target or "").strip() if svc_for_piggy else ""
-        if piggy_target not in ("detailing", "wash", "general"):
-            piggy_target = ""
-        purpose = _main_piggy_purpose(booking, split, svc_for_piggy)
-
-        db.add(
-
-            PiggyBankTransaction(
-
-                id=f"pb-{uuid4()}",
-
-                booking_id=booking.id,
-
-                amount=deposit_amount,
-
-                transaction_type="deposit_24percent",
-
-                purpose=purpose,
-
-                material_name=None,
-
-                material_cost=None,
-
-                date=date_str,
-
-                resource_group=piggy_target or rg,
-
-                created_at=_now(),
-
-            )
-
-        )
-
-    # 3. Остаток вычитаемых доп услуг → в копилку ресурсной группы услуги
-
-    dep_labels = {"wash": "мойки", "detailing": "детейлинга", "general": "общей копилки"}
-
-    for dep in split.get("asvc_piggy_deposits") or []:
-
-        dep_group = dep.get("resource_group") or rg
-
-        dep_label = dep_labels.get(dep_group, dep_group)
-
-        dep_name = dep.get("label") or f"остаток от «{dep.get('name', 'доп. услуги')}»"
-
-        dep_purpose = f"Доп. услуга: {dep_name} в копилку {dep_label} ({booking.client_name})"
-
-        if dep_purpose in existing_purposes:
-            continue
-
-        db.add(
-
-            PiggyBankTransaction(
-
-                id=f"pb-{uuid4()}",
-
-                booking_id=booking.id,
-
-                amount=int(dep["amount"]),
-
-                transaction_type="deposit_24percent",
-
-                purpose=dep_purpose,
-
-                material_name=None,
-
-                material_cost=None,
-
-                date=date_str,
-
-                resource_group=dep_group,
-
-                created_at=_now(),
-
-            )
-
-        )
-
+def _sync_service_deposits(db: Session, booking: Booking, split: dict, *, fill_only: bool = False) -> None:
+    """Сохраняет строки распределения, сохраняя идентификатор и дату создания каждой проводки."""
+    rows = db.scalars(select(PiggyBankTransaction).where(
+        PiggyBankTransaction.booking_id == booking.id,
+        PiggyBankTransaction.transaction_type == "deposit_24percent",
+    ).order_by(PiggyBankTransaction.created_at, PiggyBankTransaction.id)).all()
+    # В режиме повторной оплаты оставляем ручные правки и удалённые вклады.
+    buckets = {False: [], True: []}
+    for row in rows:
+        if fill_only or row.deleted_at is None:
+            buckets[(row.purpose or "").startswith(ASVC_PIGGY_PURPOSE_PREFIX)].append(row)
+    for amount, group, purpose in _booking_deposits(booking, split):
+        bucket = buckets[purpose.startswith(ASVC_PIGGY_PURPOSE_PREFIX)]
+        if bucket:
+            row = bucket.pop(0)
+            if fill_only:
+                continue
+        else:
+            row = PiggyBankTransaction(id=f"pb-{uuid4()}", booking_id=booking.id,
+                                       transaction_type="deposit_24percent", created_at=_now())
+            db.add(row)
+        row.amount, row.resource_group, row.purpose, row.date = amount, group, purpose, booking.date
+    if not fill_only:
+        for bucket in buckets.values():
+            for row in bucket:
+                db.delete(row)
 
 
 def _reconcile_piggy_for_booking(
-    db: Session,
-    booking: Booking,
-    *,
-    include_credit: bool = False,
+    db: Session, booking: Booking, *, include_credit: bool = False,
     complaints_by_worker: dict[str, list] | None = None,
 ) -> None:
-    """Сверка piggy-проводок завершённой записи с текущим сплитом.
-
-    Правка цены/услуги/допов после complete оставляла stale-депозиты
-    (идемпотентность по purpose не ловила смену суммы/имени).
-    Здесь: main-депозит UPDATE по сумме/группе/дате, лишние asvc — DELETE,
-    недостающие — CREATE, purpose пересобирается (старые имена удаляются).
-    Кредит без replay не трогаем.
-    """
-    if booking.status != "completed":
+    if booking.status != "completed" or (booking.payment_type == "credit" and not include_credit):
         return
-    if (booking.payment_type or "") == "credit" and not include_credit:
-        return
+    _lock_money_record(db, Booking, booking.id)
     if complaints_by_worker is None:
         complaints_by_worker = _complaints_by_worker(_load_penalties(db))
-    split = _booking_money_split(db, booking, complaints_by_worker)
-    service = db.get(Service, booking.service_id) if booking.service_id else None
-    rg = _service_resource_group(service)
-    svc_for_piggy = service
-    piggy_target = ((svc_for_piggy.piggy_target or "").strip() if svc_for_piggy else "")
-    if piggy_target not in ("detailing", "wash", "general"):
-        piggy_target = ""
-    expected_rg = piggy_target or rg
-    asvc_piggy_sum = sum(int(d["amount"]) for d in split.get("asvc_piggy_deposits") or [])
-    expected_main = max(0, int(split.get("piggy_deposit") or 0) - asvc_piggy_sum)
-
-    existing = db.scalars(
-        select(PiggyBankTransaction).where(
-            PiggyBankTransaction.booking_id == booking.id,
-            PiggyBankTransaction.transaction_type == "deposit_24percent",
-            PiggyBankTransaction.deleted_at.is_(None),
-        )
-    ).all()
-    main_txs = [t for t in existing if not (t.purpose or "").startswith(ASVC_PIGGY_PURPOSE_PREFIX)]
-    asvc_txs = [t for t in existing if (t.purpose or "").startswith(ASVC_PIGGY_PURPOSE_PREFIX)]
-
-    # Main: один депозит — обновляем, дубли схлопываем, ноль — удаляем.
-    if expected_main > 0:
-        if main_txs:
-            keep = main_txs[0]
-            keep.amount = expected_main
-            keep.date = booking.date
-            keep.resource_group = expected_rg
-            for dup in main_txs[1:]:
-                db.delete(dup)
-        else:
-            # Вклада нет (формула раньше давала 0 / вклад потерялся) — создаём.
-            db.add(
-                PiggyBankTransaction(
-                    id=f"pb-{uuid4()}",
-                    booking_id=booking.id,
-                    amount=expected_main,
-                    transaction_type="deposit_24percent",
-                    purpose=_main_piggy_purpose(booking, split, service),
-                    material_name=None,
-                    material_cost=None,
-                    date=booking.date,
-                    resource_group=expected_rg,
-                    created_at=_now(),
-                )
-            )
-    else:
-        for t in main_txs:
-            db.delete(t)
-
-    # Asvc: строим ожидаемые purpose→[(amount, group), ...] как в _process.
-    # Список, а не одно значение: два допа с одинаковым названием дают один
-    # и тот же purpose — словарь склеивал их, и один вклад терялся.
-    dep_labels = {"wash": "мойки", "detailing": "детейлинга", "general": "общей копилки"}
-    expected: dict[str, list[tuple[int, str]]] = {}
-    for dep in split.get("asvc_piggy_deposits") or []:
-        dep_group = dep.get("resource_group") or rg
-        dep_label = dep_labels.get(dep_group, dep_group)
-        dep_name = dep.get("label") or f"остаток от «{dep.get('name', 'доп. услуги')}»"
-        dep_purpose = f"Доп. услуга: {dep_name} в копилку {dep_label} ({booking.client_name})"
-        expected.setdefault(dep_purpose, []).append((int(dep.get("amount") or 0), dep_group))
-
-    def _tx_order(t: PiggyBankTransaction) -> tuple:
-        ca = t.created_at
-        return (ca.replace(tzinfo=None) if isinstance(ca, datetime) else datetime.min, t.id)
-
-    # Порядок создания вкладов = порядок допов в сплите: одноимённые допы
-    # сопоставляются по очереди.
-    for t in sorted(asvc_txs, key=_tx_order):
-        wants = expected.get(t.purpose or "")
-        want = wants.pop(0) if wants else None
-        if want is None or want[0] <= 0:
-            db.delete(t)
-        else:
-            t.amount = want[0]
-            t.resource_group = want[1]
-            t.date = booking.date
-    for purpose, (amount, group) in (
-        (purpose, item) for purpose, items in expected.items() for item in items
-    ):
-        if amount <= 0:
-            continue
-        db.add(
-            PiggyBankTransaction(
-                id=f"pb-{uuid4()}",
-                booking_id=booking.id,
-                amount=amount,
-                transaction_type="deposit_24percent",
-                purpose=purpose,
-                material_name=None,
-                material_cost=None,
-                date=booking.date,
-                resource_group=group,
-                created_at=_now(),
-            )
-        )
+    _sync_service_deposits(db, booking, _booking_money_split(db, booking, complaints_by_worker))
 
 
 def _live_owner_share_booking_ids(db: Session) -> set[str]:
@@ -14935,13 +14561,13 @@ def _reconcile_owner_shares_for_booking(
         select(OwnerProfitShare).where(OwnerProfitShare.booking_id == booking.id)
     ).all()
     before = sum(
-        int(sh.amount or 0) for sh in shares if sh.owner_id not in inactive_owner_ids
+        money(sh.amount) for sh in shares if sh.owner_id not in inactive_owner_ids
     )
     paid_by_owner: dict[str, int] = {}
     pending_by_owner: dict[str, list] = {}
     for sh in shares:
         if sh.status == "paid":
-            paid_by_owner[sh.owner_id] = paid_by_owner.get(sh.owner_id, 0) + int(sh.amount or 0)
+            paid_by_owner[sh.owner_id] = paid_by_owner.get(sh.owner_id, 0) + money(sh.amount)
         else:
             pending_by_owner.setdefault(sh.owner_id, []).append(sh)
     paid_mismatch = 0
@@ -15055,7 +14681,8 @@ def _process_owner_profit_share(
 
     # Сплит с учётом жалоб — доли владельцев должны сходиться с расчёткой
     # мастеров и деталями сплита (master + piggy + owners = база).
-    split = _booking_money_split(
+    calculate_split = _booking_split_auto if force_credit_replay else _booking_money_split
+    split = calculate_split(
         db, booking, _complaints_by_worker(_load_penalties(db))
     )
 
@@ -15777,6 +15404,12 @@ def update_booking(
 
     )
 
+    if (previous_payment_settled and not next_payment_settled) or (
+        previous_payment_type != "credit" and booking.payment_type == "credit"
+    ):
+        _lock_money_record(db, Booking, booking.id)
+        _sync_service_deposits(db, booking, {"piggy_deposit": 0, "asvc_piggy_deposits": []})
+
     if booking_just_completed or payment_just_settled:
 
         _write_off_booking_materials(db, booking)
@@ -16113,7 +15746,7 @@ def add_booking_service(
 
         )
 
-    svc_list = booking.services if isinstance(booking.services, list) else []
+    svc_list = list(booking.services or [])
 
     svc_list.append({
 
@@ -16937,25 +16570,25 @@ def write_off_stock(
 
     _ensure_staff_role(session_data, {"admin", "owner", "accountant"})
 
+    _lock_money_record(db, StockItem, item_id)
     item = db.get(StockItem, item_id)
 
     if item is None:
-
         raise HTTPException(
-
             status_code=status.HTTP_404_NOT_FOUND, detail="Stock item not found"
-
         )
 
-    item.qty = max(0, item.qty - payload.qty)
-
-    total_cost = payload.qty * float(item.unit_price)
+    actual_qty = min(max(0.0, item.qty), payload.qty)
+    if not actual_qty:
+        return _stock_payload(item)
+    item.qty -= actual_qty
+    total_cost = money(Decimal(str(actual_qty)) * item.unit_price)
 
     db.add(StockWriteOff(
         id=f"swo-{uuid4()}",
         stock_item_id=item.id,
         stock_item_name=item.name,
-        qty=payload.qty,
+        qty=actual_qty,
         unit=item.unit,
         unit_price=item.unit_price,
         total_cost=total_cost,
@@ -17819,7 +17452,7 @@ def list_incomes(
 
             id=income.id,
 
-            amount=money_int(income.amount),
+            amount=money(income.amount),
 
             source=income.source,
 
@@ -17919,7 +17552,7 @@ def create_income(
 
         id=income.id,
 
-        amount=money_int(income.amount),
+        amount=money(income.amount),
 
         source=income.source,
 
@@ -18002,7 +17635,7 @@ def update_income(
 
         id=income.id,
 
-        amount=money_int(income.amount),
+        amount=money(income.amount),
 
         source=income.source,
 
@@ -18106,7 +17739,7 @@ def _piggy_not_counted_items(
             svc = services_map.get(b.service_id) if b.service_id else None
             rg = _service_resource_group(svc)
             try:
-                split = _booking_money_split(db, b, complaints_by_worker)
+                split = _booking_split_auto(db, b, complaints_by_worker)
             except Exception:
                 logger.exception("not-in-piggy: split failed for %s", b.id)
                 continue
@@ -18213,6 +17846,66 @@ def _piggy_not_counted_items(
 
 
 
+PIGGY_OWN_EXPENSE_KIND = "piggy_own_expense"
+
+
+@dataclass
+class _PiggyDebt:
+    name: str
+    first_purchase_at: datetime
+    total: Decimal = Decimal(0)
+    purchases: list[PiggyBankOwnPurchase] = field(default_factory=list)
+    group_totals: dict[str, Decimal] = field(default_factory=dict)
+
+
+def _piggy_debts(db: Session, worker_id: str | None = None) -> dict[str, _PiggyDebt]:
+    # Старые компенсации вида bonus могли уже выплатить вместе с зарплатой.
+    purchases = (
+        select(PayrollEntry, Expense, StaffUser.name)
+        .join(Expense, Expense.id == PayrollEntry.expense_id)
+        .join(StaffUser, StaffUser.id == PayrollEntry.worker_id)
+        .where(
+            PayrollEntry.kind == PIGGY_OWN_EXPENSE_KIND,
+            PayrollEntry.deleted_at.is_(None),
+            Expense.deleted_at.is_(None),
+            Expense.amount > 0,
+        )
+        .order_by(PayrollEntry.created_at, PayrollEntry.id)
+    )
+    if worker_id is not None:
+        purchases = purchases.where(PayrollEntry.worker_id == worker_id)
+    debts: dict[str, _PiggyDebt] = {}
+    for entry, expense, name in db.execute(purchases):
+        debt = debts.setdefault(entry.worker_id, _PiggyDebt(name, entry.created_at))
+        amount = money(expense.amount)
+        group = expense.resource_group or "wash"
+        if group not in {"wash", "detailing", "general"}:
+            group = "wash"
+        debt.total += amount
+        debt.group_totals[group] = debt.group_totals.get(group, Decimal(0)) + amount
+        debt.purchases.append(
+            PiggyBankOwnPurchase(
+                id=expense.id, title=expense.title, amount=amount,
+                date=expense.date, resourceGroup=group,
+            )
+        )
+    if debts:
+        repayments = db.scalars(
+            select(PiggyBankTransaction).where(
+                PiggyBankTransaction.transaction_type == "debt_repayment",
+                PiggyBankTransaction.deleted_at.is_(None),
+                PiggyBankTransaction.amount < 0,
+                PiggyBankTransaction.spent_by_id.in_(debts),
+            )
+        )
+        for repayment in repayments:
+            debt = debts[repayment.spent_by_id]
+            # Погашения старых долгов не уменьшают новые покупки за свои.
+            if _as_utc(repayment.created_at) >= _as_utc(debt.first_purchase_at):
+                debt.total += money(repayment.amount)
+    return debts
+
+
 @app.get("/api/owner/piggy-bank", response_model=PiggyBankResponse)
 
 def get_piggy_bank(
@@ -18292,8 +17985,7 @@ def get_piggy_bank(
 
     ).all()
 
-    # keep full list for debt aggregation before filtering
-    full_all_tx_for_debt = list(all_tx)
+    full_piggy_transactions = all_tx
 
     # Filter transactions by date for display only
 
@@ -18423,27 +18115,6 @@ def get_piggy_bank(
     detailing_main_master = 0
     # Жалобы режут процент мастеров — одна карта на все записи (как в зарплатах).
     complaints_by_worker = _complaints_by_worker(_load_penalties(db))
-    # (main_master, main_piggy) основной услуги реальным сплитом — один расчёт
-    # на запись, переиспользуется мини-карточками и недельными остатками.
-    _main_split_cache: dict[str, tuple[int, int]] = {}
-
-    def _booking_main_split(booking: Booking) -> tuple[int, int]:
-        cached = _main_split_cache.get(booking.id)
-        if cached is None:
-            # Замороженный авто-сплит: смена настроек историю не переписывает.
-            split = _booking_split_auto(db, booking, complaints_by_worker)
-            piggy = split["piggy_deposit"] - sum(d["amount"] for d in split["asvc_piggy_deposits"])
-            if (booking.payment_type or "") == "credit":
-                # Кредит: проводок копилки нет до settle-month (там сплит
-                # доигрывается по настройкам). Мастера/выручка как обычно.
-                piggy = 0
-            cached = (
-                split["master_total"] - split["asvc_master_pay"],
-                piggy,
-            )
-            _main_split_cache[booking.id] = cached
-        return cached
-
     for booking in all_completed_bookings:
         if not _in_range(booking.date):
             continue
@@ -18456,17 +18127,16 @@ def get_piggy_bank(
         # материалы, вычеты, жалобы, кастомные режимы услуги и ручные правки.
         # Иначе баланс мойки/детейлинга врёт при любом кастомном сплите.
         # Группа — нормализованная (сырой мусор legacy не роняет выручку мимо корзин).
-        main_master, main_piggy = _booking_main_split(booking)
+        split = _booking_split_auto(db, booking, complaints_by_worker)
+        main_master = split["master_total"] - split["asvc_master_pay"]
         svc_group = _service_resource_group(svc) if svc is not None else ""
         if svc is not None and svc_group == WASH_RESOURCE_GROUP:
             if _is_self_service_wash(svc):
                 self_service_revenue += main_price
                 self_service_master += main_master
-                self_service_piggy += main_piggy
             else:
                 classic_revenue += main_price
                 classic_master += main_master
-                classic_piggy += main_piggy
         elif svc is not None and svc_group == "detailing":
             detailing_main_revenue += main_price
             detailing_main_master += main_master
@@ -18478,28 +18148,14 @@ def get_piggy_bank(
                 dop_group = _service_resource_group(svc)
             else:
                 dop_group = DEFAULT_RESOURCE_GROUP
-            if asvc.is_outsource:
-                dop_master = 0
-            else:
-                dop_master = 0
-                for alink in (asvc.worker_links or []):
-                    dop_master += _asvc_link_earned(asvc.price, alink)
-            dop_remainder = max(0, int(asvc.price or 0) - _asvc_paid_amount(asvc))
-            # Кредит: допы тоже без проводок — в копилку 0 (см. _booking_main_split).
-            # Иначе — по настройкам самой доп-услуги (R1), банк — её piggyTarget (R2).
-            if (booking.payment_type or "") == "credit":
-                dop_piggy = 0
-                dop_bank = _dop_piggy_bank(dop_svc, dop_group)
-            else:
-                dop_piggy, dop_bank = _dop_remainder_piggy(dop_remainder, dop_svc, dop_group)
+            dop_master = sum(amount for _, amount in _asvc_worker_payments(asvc))
+            dop_bank = PiggyRule.from_service(dop_svc, dop_group).bank
             if dop_bank == WASH_RESOURCE_GROUP:
                 wash_asvc_revenue += int(asvc.price or 0)
                 wash_asvc_master += dop_master
-                wash_asvc_piggy += dop_piggy
             elif dop_bank == "detailing":
                 detailing_asvc_revenue += int(asvc.price or 0)
                 detailing_asvc_master += dop_master
-                detailing_asvc_piggy += dop_piggy
             else:
                 # Банк general/другой: выручка/мастера допа относятся к группе допа,
                 # вклад уже учтён фактическими транзакциями ниже (general_net_piggy).
@@ -18515,6 +18171,7 @@ def get_piggy_bank(
     # а wash.totalPiggy/remaining/combined висят (считались из bookings).
     # Выручка/мастера остаются booking-derived (заработок не исчезает с копилкой).
     _completed_by_id = {b.id: b for b in all_completed_bookings}
+    service_accruals = {"wash": 0, "detailing": 0, "general": 0}
     _tx_self_piggy = 0
     _tx_classic_piggy = 0
     _tx_wash_dop_piggy = 0
@@ -18534,6 +18191,8 @@ def get_piggy_bank(
             continue
         _is_dop = (_t.purpose or "").startswith(ASVC_PIGGY_PURPOSE_PREFIX)
         _grp = (_t.resource_group or "")
+        if _grp in service_accruals:
+            service_accruals[_grp] += _amt
         if _grp == WASH_RESOURCE_GROUP:
             if _is_dop:
                 _tx_wash_dop_piggy += _amt
@@ -18600,94 +18259,43 @@ def get_piggy_bank(
 
     # Expenses and incomes filtered in Python
 
-    all_expenses = db.scalars(select(Expense).where(Expense.deleted_at.is_(None))).all()
-
-    all_incomes = db.scalars(select(Income).where(Income.deleted_at.is_(None))).all()
-
-    # Единая формула копилки группы G (карточки, «Все», all-time, недели):
-    #   живые вклады + возвраты (deposit/month_return, материалы) + adjust
-    #   + снятия/возврат долга (amount < 0) − обычные расходы G + обычные доходы G.
-    # ЗП копилку не трогает: расходы/доходы, привязанные к PayrollEntry
-    # (выплаты, авансы, премии, корректировки, штрафы/удержания) и категория
-    # «Зарплата» исключены; оплата смен не вычитается. Списание материалов
-    # (Expense с booking_id) исключено — материалы уже вычтены из базы сплита.
-    # Расходы-пары снятий/возвратов исключены — их считает сама транзакция.
-    # Зеркала type "expense" не суммируем — расход берём из таблицы Expense.
-    try:
-        _payroll_rows = db.scalars(
-            select(PayrollEntry).where(PayrollEntry.deleted_at.is_(None))
-        ).all()
-        _payroll_expense_ids = {str(_pe.expense_id) for _pe in _payroll_rows if getattr(_pe, "expense_id", None)}
-        _payroll_income_ids = {str(_pe.income_id) for _pe in _payroll_rows if getattr(_pe, "income_id", None)}
-    except Exception:
-        _payroll_expense_ids = set()
-        _payroll_income_ids = set()
-    _pair_expense_ids = {
-        str(_t.expense_id)
-        for _t in full_all_tx_for_debt
-        if getattr(_t, "expense_id", None) and _t.transaction_type != "expense"
+    all_expenses, all_incomes = _piggy_budget_movements(db, full_piggy_transactions)
+    expense_dates = {
+        expense.id: day.strftime("%d.%m.%Y") if (day := _piggy_expense_day(expense)) else None
+        for expense in all_expenses
     }
 
-    def _is_regular_expense(_e: Any) -> bool:
-        _eid = str(getattr(_e, "id", ""))
-        return (
-            _eid not in _payroll_expense_ids
-            and _eid not in _pair_expense_ids
-            and (getattr(_e, "category", "") or "") != "Зарплата"
-            and not getattr(_e, "booking_id", None)
-        )
-
-    def _is_regular_income(_i: Any) -> bool:
-        return str(getattr(_i, "id", "")) not in _payroll_income_ids
-
-    def _is_own_expense(_e: Any) -> bool:
-        return not _is_regular_expense(_e)
-
-    def _is_live_deposit(_t: Any) -> bool:
-        try:
-            if getattr(_t, "transaction_type", "") not in BOOKING_BOUND_PIGGY_TX_TYPES:
-                return True
-            _bid = getattr(_t, "booking_id", None)
-            if not _bid:
-                return True
-            return _bid in _completed_by_id
-        except Exception:
-            return True
-
-    _BUCKET_TX_TYPES = {
-        "deposit_24percent", "deposit_return", "month_return", "material_repayment",
-        "adjust", "material_withdrawal", "other_withdrawal", "debt_repayment",
-        # Ручное внесение владельцем («Внести в копилку») — полноценный приход.
-        "manual_deposit",
-    }
+    def _is_live_deposit(tx: PiggyBankTransaction) -> bool:
+        return (tx.transaction_type not in BOOKING_BOUND_PIGGY_TX_TYPES
+                or not tx.booking_id or tx.booking_id in _completed_by_id)
 
     def _bucket(group: str, pred: Callable[[str | None], bool]) -> float:
         total = sum(
-            float(t.amount or 0) for t in full_all_tx_for_debt
-            if t.transaction_type in _BUCKET_TX_TYPES
+            t.amount for t in full_piggy_transactions
+            if t.transaction_type in PIGGY_BUCKET_TX_TYPES
             and (t.resource_group or "") == group
             and pred(t.date)
             and _is_live_deposit(t)
         )
         total -= sum(
-            float(e.amount or 0) for e in all_expenses
-            if e.resource_group == group and pred(e.date) and _is_regular_expense(e)
+            e.amount for e in all_expenses
+            if e.resource_group == group and pred(expense_dates[e.id])
         )
         total += sum(
-            float(i.amount or 0) for i in all_incomes
-            if i.resource_group == group and pred(i.date) and _is_regular_income(i)
+            i.amount for i in all_incomes
+            if i.resource_group == group and pred(i.date)
         )
-        return round(total, 2)
+        return float(money(total))
 
     balance = sum(_bucket(_g, lambda _d: True) for _g in (WASH_RESOURCE_GROUP, "detailing", "general"))
 
-    wash_expenses = sum(e.amount for e in all_expenses if e.resource_group == WASH_RESOURCE_GROUP and _in_range(e.date) and _is_regular_expense(e))
+    wash_expenses = sum(e.amount for e in all_expenses if e.resource_group == WASH_RESOURCE_GROUP and _in_range(expense_dates[e.id]))
 
-    wash_incomes = sum(i.amount for i in all_incomes if i.resource_group == WASH_RESOURCE_GROUP and _in_range(i.date) and _is_regular_income(i))
+    wash_incomes = sum(i.amount for i in all_incomes if i.resource_group == WASH_RESOURCE_GROUP and _in_range(i.date))
 
-    detailing_expenses = sum(e.amount for e in all_expenses if e.resource_group == "detailing" and _in_range(e.date) and _is_regular_expense(e))
+    detailing_expenses = sum(e.amount for e in all_expenses if e.resource_group == "detailing" and _in_range(expense_dates[e.id]))
 
-    detailing_incomes = sum(i.amount for i in all_incomes if i.resource_group == "detailing" and _in_range(i.date) and _is_regular_income(i))
+    detailing_incomes = sum(i.amount for i in all_incomes if i.resource_group == "detailing" and _in_range(i.date))
 
     deposits_24 = sum(t.amount for t in all_tx if t.transaction_type == "deposit_24percent" and t.resource_group == "detailing" and _in_range(t.date) and _is_live_deposit(t))
 
@@ -18777,68 +18385,13 @@ def get_piggy_bank(
 
             owner_total_paid += s.amount
 
-    # --- Debts: нетто-долг копилки человеку (кто покупал на свои) ---
-    # Списания БЕЗ привязки к записи (личные покупки) — сколько взято.
-    # Снятия с booking_id (закупка под заказ) — не личный долг: их гасит
-    # авто-возврат material_repayment при complete, а не POST /repay.
-    # Возвраты долга (debt_repayment, amount < 0 через POST /repay) — сколько
-    # копилка уже вернула человеку наружу: уменьшают долг и баланс копилки.
-    # Старі начисления «Погашение долга по копилке» (bonus через старую кнопку,
-    # без piggy-транзакции) тоже вычитаем для обратной совместимости, чтобы
-    # долг не показывался заново после фикса.
-    debt_map: dict[str, dict] = {}
-    for tx in full_all_tx_for_debt:
-        if tx.transaction_type not in ("material_withdrawal", "other_withdrawal", "debt_repayment"):
-            continue
-        if tx.amount >= 0:
-            continue
-        if tx.transaction_type != "debt_repayment" and getattr(tx, "booking_id", None):
-            continue
-        name = (getattr(tx, "spent_by_name", None) or "").strip()
-        sid = getattr(tx, "spent_by_id", None)
-        if not name and not sid:
-            continue
-        key = sid or f"name:{name}"
-        if key not in debt_map:
-            debt_map[key] = {"spentById": sid, "spentByName": name or (sid or "Неизвестно"), "totalSpent": 0.0, "count": 0}
-        if name:
-            debt_map[key]["spentByName"] = name
-        if tx.transaction_type == "debt_repayment":
-            debt_map[key]["totalSpent"] -= abs(float(tx.amount))
-        else:
-            debt_map[key]["totalSpent"] += abs(float(tx.amount))
-            debt_map[key]["count"] += 1
-    # Обратная совместимость: старые bonus «Погашение долга по копилке»
-    # (без debt_repayment-транзакции, т.к. раньше копилка не трогалась).
-    # Вычитаем их один раз, но только если к их Expense не привязана
-    # debt_repayment-транзакция нового флоу (иначе вычтем дважды).
-    try:
-        _repay_notes = db.scalars(
-            select(PayrollEntry).where(
-                PayrollEntry.deleted_at.is_(None),
-                PayrollEntry.note.ilike("%Погашение долга по копилке%"),
-            )
-        ).all()
-        _tx_expense_ids = {
-            str(getattr(t, "expense_id", "") or "")
-            for t in full_all_tx_for_debt
-            if getattr(t, "transaction_type", "") == "debt_repayment" and getattr(t, "expense_id", None)
-        }
-        for _pe in _repay_notes:
-            if getattr(_pe, "expense_id", None) and str(_pe.expense_id) in _tx_expense_ids:
-                continue
-            _sid = getattr(_pe, "worker_id", None)
-            if not _sid:
-                continue
-            if _sid in debt_map:
-                debt_map[_sid]["totalSpent"] -= abs(float(getattr(_pe, "amount", 0) or 0))
-    except Exception:
-        pass
-    # Убираем нулевые/отрицательные (переплата) из списка долгов
     spender_debts = [
-        PiggyBankSpenderDebt(spentById=v["spentById"], spentByName=v["spentByName"], totalSpent=round(max(0.0, v["totalSpent"]), 2), count=v["count"])
-        for v in debt_map.values()
-        if v["totalSpent"] > 0.5
+        PiggyBankSpenderDebt(
+            spentById=worker_id, spentByName=debt.name, totalSpent=debt.total,
+            count=len(debt.purchases), purchases=list(reversed(debt.purchases)),
+        )
+        for worker_id, debt in _piggy_debts(db).items()
+        if debt.total > 0
     ]
     spender_debts.sort(key=lambda x: x.totalSpent, reverse=True)
 
@@ -18865,14 +18418,14 @@ def get_piggy_bank(
         # aware/naive вперемешку не сравниваются — приводим к naive.
         return _ca.replace(tzinfo=None)
 
-    _weekly_base_txs = full_all_tx_for_debt if not booking_id else []
+    _weekly_base_txs = full_piggy_transactions if not booking_id else []
     _tx_parsed_date: dict[str, date | None] = {_t.id: _pdate(getattr(_t, "date", None)) for _t in _weekly_base_txs}
 
     def _outflows(grp: str, start: date, end: date) -> list[tuple[date, Any, float]]:
         """Отток копилки группы за [start, end]: (дата, created_at, сумма > 0)."""
         _events: list[tuple[date, Any, float]] = []
         for _t in _weekly_base_txs:
-            if _t.transaction_type not in _BUCKET_TX_TYPES or (_t.resource_group or "") != grp:
+            if _t.transaction_type not in PIGGY_BUCKET_TX_TYPES or (_t.resource_group or "") != grp:
                 continue
             _d = _tx_parsed_date.get(_t.id)
             if _d is None or not (start <= _d <= end):
@@ -18884,9 +18437,9 @@ def get_piggy_bank(
             if _amt < 0:
                 _events.append((_d, _created_key(_t), abs(_amt)))
         for _e in all_expenses:
-            if (_e.resource_group or "") != grp or not _is_regular_expense(_e):
+            if (_e.resource_group or "") != grp:
                 continue
-            _d = _pdate(getattr(_e, "date", None))
+            _d = _pdate(expense_dates[_e.id])
             if _d is None or not (start <= _d <= end):
                 continue
             try:
@@ -18991,13 +18544,14 @@ def get_piggy_bank(
         completed_bookings=all_completed_bookings,
         services_map=services_map,
         complaints_by_worker=complaints_by_worker,
-        all_txs=full_all_tx_for_debt,
+        all_txs=full_piggy_transactions,
         is_live_deposit=_is_live_deposit,
-        bucket_tx_types=_BUCKET_TX_TYPES,
+        bucket_tx_types=PIGGY_BUCKET_TX_TYPES,
         groups=_PIGGY_GROUPS,
     )
 
     return PiggyBankResponse(
+        serviceAccruals=service_accruals,
 
         balance=balance,
 
@@ -19163,28 +18717,38 @@ def _piggy_tx_local_date(created_at: datetime | None) -> date | None:
         return None
 
 
-def _piggy_daily_aggregates(
-    db: Session, groups: list[str]
-) -> tuple[dict[str, dict[date, dict[str, float]]], dict[str, float]]:
-    """Разложить движения копилки по (группа, день) теми же правилами, что и карточка.
+def _piggy_expense_day(expense: Expense) -> date | None:
+    """Keep legacy expenses with malformed dates on their business creation day."""
+    try:
+        return parse_date_param(expense.date or "")
+    except (TypeError, ValueError):
+        created_at = expense.created_at
+        if created_at is None:
+            return None
+        if created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=timezone.utc)
+        return created_at.astimezone(_business_tz()).date()
 
-    Баланс = живые проводки bucket-типов − обычные расходы + обычные доходы
-    (ЗП-связки, пары снятий и материалы записей исключены — как в get_piggy_bank).
-    Возвращает агрегаты по дням и остаток «до отчёта» (все дни левее периода).
-    """
 
+def _piggy_budget_movements(db: Session, transactions):
+    """Бюджетные операции, которые входят в остаток копилки ровно один раз."""
+    pairs = {tx.expense_id for tx in transactions if tx.expense_id and tx.transaction_type != "expense"}
+    payroll = db.execute(select(PayrollEntry.expense_id, PayrollEntry.income_id).where(
+        PayrollEntry.deleted_at.is_(None)
+    )).all()
+    excluded_expenses = pairs | {row.expense_id for row in payroll if row.expense_id}
+    excluded_incomes = {row.income_id for row in payroll if row.income_id}
+    expenses = [e for e in db.scalars(select(Expense).where(Expense.deleted_at.is_(None)))
+                if e.id not in excluded_expenses and e.category != "Зарплата" and not e.booking_id]
+    incomes = [i for i in db.scalars(select(Income).where(Income.deleted_at.is_(None)))
+               if i.id not in excluded_incomes]
+    return expenses, incomes
+
+
+def _piggy_daily_aggregates(db: Session, groups: list[str]) -> dict[str, dict[date, dict[str, float]]]:
+    """Движения дневной сверки с теми же исключениями, что в общем остатке."""
     live_tx = _live_piggy_transactions(db)
-    pair_expense_ids = {
-        str(t.expense_id)
-        for t in live_tx
-        if getattr(t, "expense_id", None) and t.transaction_type != "expense"
-    }
-    payroll_rows = db.scalars(
-        select(PayrollEntry).where(PayrollEntry.deleted_at.is_(None))
-    ).all()
-    payroll_expense_ids = {str(r.expense_id) for r in payroll_rows if r.expense_id}
-    payroll_income_ids = {str(r.income_id) for r in payroll_rows if r.income_id}
-
+    expenses, incomes = _piggy_budget_movements(db, live_tx)
     per_day: dict[str, dict[date, dict[str, float]]] = {g: {} for g in groups}
 
     def _row(group: str, day: date) -> dict[str, float]:
@@ -19211,28 +18775,18 @@ def _piggy_daily_aggregates(
         if created_day is not None and created_day > day:
             row["backdated"] += 1
 
-    expenses = db.scalars(select(Expense).where(Expense.deleted_at.is_(None))).all()
     for e in expenses:
         group = (e.resource_group or "").strip()
         if group not in per_day:
             continue
-        if (
-            str(e.id) in payroll_expense_ids
-            or str(e.id) in pair_expense_ids
-            or (e.category or "") == "Зарплата"
-            or e.booking_id
-        ):
-            continue
-        try:
-            day = parse_dmy(e.date or "")
-        except (TypeError, ValueError):
+        day = _piggy_expense_day(e)
+        if day is None:
             continue
         _row(group, day)["expenses"] += float(e.amount or 0)
 
-    incomes = db.scalars(select(Income).where(Income.deleted_at.is_(None))).all()
     for i in incomes:
         group = (i.resource_group or "").strip()
-        if group not in per_day or str(i.id) in payroll_income_ids:
+        if group not in per_day:
             continue
         try:
             day = parse_dmy(i.date or "")
@@ -19663,7 +19217,7 @@ def piggy_bank_withdraw(
 
     # --- Кто потратил ---
     # piggy: «кто взял» — только для истории, на зарплату не влияет.
-    # own: тот кто взял получает компенсацию в ЗП (начисление).
+    # own: у сотрудника появляется долг копилки за покупку.
     spent_by_id: str | None = None
     spent_by_name: str | None = None
     if payload.spentById:
@@ -19684,6 +19238,12 @@ def piggy_bank_withdraw(
         if actor is not None:
             spent_by_id = actor.id
             spent_by_name = actor.name
+
+    if is_own_money and not spent_by_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Выберите сотрудника, который оплатил расход своими деньгами",
+        )
 
     transaction = PiggyBankTransaction(
 
@@ -19767,37 +19327,24 @@ def piggy_bank_withdraw(
         # создаст второе зеркало — списание из копилки задвоится.
         transaction.expense_id = expense.id
 
-    # --- Зарплата ---
-    # piggy: деньги копилки — с зарплатой не связываем (требование: «снять из
-    # копилки» это просто расход, без удержаний у того кто взял).
-    # own: расход оплачен личными деньгами — начисляем компенсацию (bonus)
-    # на эту сумму тому кто взял; видна в ведомости и растит «к выплате».
-    # expense_id связывает компенсацию с расходом: sync_expense_piggy_transaction
-    # пропускает такие расходы (зеркало копилки не создаётся), а правка
-    # расхода (PATCH /api/expenses/{id}) обновляет сумму компенсации.
+    # Связь с расходом позволяет редактировать сумму без зеркала в копилке.
     payroll_comp_id: str | None = None
-
-    if is_own_money and spent_by_id:
-        _staff_for_salary = db.get(StaffUser, spent_by_id)
-        if _staff_for_salary is not None:
-            try:
-                payroll_comp = PayrollEntry(
-                    id=f"pay-{uuid4()}",
-                    worker_id=_staff_for_salary.id,
-                    actor_id=session_data.get("actorId", "") or _staff_for_salary.id,
-                    actor_role=session_data.get("role", "owner"),
-                    kind="bonus",
-                    amount=payload.materialCost,
-                    note=f"Компенсация расхода из своих денег ({rg}): {payload.materialName}",
-                    entry_date=payload.date,
-                    request_key=payload.clientRequestId,
-                    created_at=_now(),
-                )
-                payroll_comp.expense_id = expense.id
-                db.add(payroll_comp)
-                payroll_comp_id = payroll_comp.id
-            except Exception:
-                pass
+    if is_own_money:
+        payroll_comp = PayrollEntry(
+            id=f"pay-{uuid4()}",
+            worker_id=spent_by_id,
+            actor_id=session_data.get("actorId") or spent_by_id,
+            actor_role=session_data.get("role", "owner"),
+            kind=PIGGY_OWN_EXPENSE_KIND,
+            amount=payload.materialCost,
+            note=purpose,
+            entry_date=payload.date,
+            expense_id=expense.id,
+            request_key=payload.clientRequestId,
+            created_at=_now(),
+        )
+        db.add(payroll_comp)
+        payroll_comp_id = payroll_comp.id
 
     try:
         db.commit()
@@ -19968,16 +19515,9 @@ def piggy_bank_repay(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Укажите сотрудника (workerId) для возврата долга",
         )
-    try:
-        amount = int(round(float(payload.amount)))
-    except (TypeError, ValueError):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail="Некорректная сумма"
-        )
-    if amount < 1:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail="Сумма должна быть больше нуля"
-        )
+    amount = money(payload.amount)
+    if worker_id:
+        _lock_money_record(db, StaffUser, worker_id)
 
     # Идемпотентность (дабл-клик/ретрай): вернуть первую операцию.
     if payload.clientRequestId:
@@ -20056,7 +19596,7 @@ def piggy_bank_repay(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Сотрудник не найден"
         )
-    if worker.role not in {"admin", "worker", "accountant"} and not _is_owner_master(worker):
+    if worker.role not in {"owner", "admin", "worker", "accountant"}:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Сотрудник не найден"
         )
@@ -20069,77 +19609,22 @@ def piggy_bank_repay(
         )
     spent_by_id = worker.id
     spent_by_name = worker.name
-    repay_key = worker.id
 
-    # Нетто-долг этого человека (та же методология, что GET /piggy-bank):
-    # личные списания без booking_id − уже возвращённое (debt_repayment)
-    # − старые bonus-погашения без транзакции.
-    _all_tx = db.scalars(
-        select(PiggyBankTransaction).where(PiggyBankTransaction.deleted_at.is_(None))
-    ).all()
-    _spent_total = 0.0
-    _group_totals: dict[str, float] = {}
-    for _t in _all_tx:
-        if getattr(_t, "spent_by_id", None) != repay_key:
-            continue
-        _tt = getattr(_t, "transaction_type", "")
-        try:
-            _amt = abs(float(getattr(_t, "amount", 0) or 0))
-        except (TypeError, ValueError):
-            continue
-        if _tt in ("material_withdrawal", "other_withdrawal"):
-            if float(getattr(_t, "amount", 0) or 0) >= 0:
-                continue
-            if getattr(_t, "booking_id", None):
-                continue
-            _spent_total += _amt
-            _rg = getattr(_t, "resource_group", "") or "detailing"
-            _group_totals[_rg] = _group_totals.get(_rg, 0.0) + _amt
-        elif _tt == "debt_repayment":
-            if float(getattr(_t, "amount", 0) or 0) >= 0:
-                continue
-            _spent_total -= _amt
-    try:
-        _old_repays = db.scalars(
-            select(PayrollEntry).where(
-                PayrollEntry.deleted_at.is_(None),
-                PayrollEntry.worker_id == repay_key,
-                PayrollEntry.note.ilike("%Погашение долга по копилке%"),
-            )
-        ).all()
-        _linked_tx_exp = {
-            str(getattr(_t, "expense_id", "") or "")
-            for _t in _all_tx
-            if getattr(_t, "transaction_type", "") == "debt_repayment"
-            and getattr(_t, "expense_id", None)
-        }
-        for _pe in _old_repays:
-            if getattr(_pe, "expense_id", None) and str(_pe.expense_id) in _linked_tx_exp:
-                continue
-            try:
-                _spent_total -= abs(float(getattr(_pe, "amount", 0) or 0))
-            except (TypeError, ValueError):
-                pass
-    except Exception:
-        pass
-    _spent_total = round(_spent_total, 2)
-    if _spent_total <= 0.5:
+    debt = _piggy_debts(db, spent_by_id).get(spent_by_id)
+    outstanding = debt.total if debt else Decimal(0)
+    if outstanding <= 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Долг по копилке уже погашен"
         )
-    # Копейки: долг 51 071,92, а форма вводит целые 51 072 — разрешаем ceil.
-    import math as _math
-
-    _max_payable = int(_math.ceil(_spent_total))
-    if amount > _max_payable:
+    if amount > outstanding:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Сумма больше долга ({_max_payable} ₽)",
+            detail=f"Сумма больше долга ({outstanding} ₽)",
         )
 
     rg = (payload.resourceGroup or "").strip()
     if rg not in {"wash", "detailing", "general"}:
-        rg = max(_group_totals, key=lambda k: _group_totals[k]) if _group_totals else "wash"
+        rg = max(debt.group_totals, key=debt.group_totals.__getitem__)
 
     op_date = (payload.date or "").strip() or _local_today().strftime("%d.%m.%Y")
     note = (payload.note or "").strip() or "Погашение долга по копилке"
@@ -20521,6 +20006,33 @@ def piggy_bank_adjust(
 
 # ---------------------------------------------------------------------------
 
+def _piggy_deleted_row_snapshot(
+    row: PiggyBankTransaction | Expense | PayrollEntry,
+) -> dict[str, Any]:
+    return jsonable_encoder(
+        {column.key: getattr(row, column.key) for column in row.__table__.columns},
+        custom_encoder={Decimal: str},
+    )
+
+
+def _restore_piggy_deleted_row(
+    db: Session,
+    model: type[PiggyBankTransaction] | type[Expense] | type[PayrollEntry],
+    snapshot: dict[str, Any],
+) -> None:
+    columns = model.__table__.columns
+    values = {}
+    for key, value in snapshot.items():
+        if key not in columns:
+            continue
+        if value is not None and isinstance(columns[key].type, DateTime):
+            value = datetime.fromisoformat(value)
+        if value is not None and isinstance(columns[key].type, Numeric):
+            value = Decimal(value)
+        values[key] = value
+    db.add(model(**values))
+
+
 @app.delete("/api/owner/piggy-bank/transactions/{tx_id}")
 def delete_piggy_bank_transaction(
     tx_id: str,
@@ -20529,36 +20041,94 @@ def delete_piggy_bank_transaction(
 ) -> dict:
     _ensure_staff_role(session_data, {"owner", "accountant"})
     tx = db.get(PiggyBankTransaction, tx_id)
-    if tx is None:
+    if tx is None or tx.deleted_at is not None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Операция не найдена")
-    if tx.transaction_type not in {
-        "adjust",
-        "manual_deposit",
-        "material_withdrawal",
-        "other_withdrawal",
-        "debt_repayment",
-        "expense",
-    }:
+    tx_titles = {
+        "adjust": "Корректировка",
+        "manual_deposit": "Внесение в копилку",
+        "material_withdrawal": "Снятие на материалы",
+        "other_withdrawal": "Снятие на прочие расходы",
+        "debt_repayment": "Возврат долга копилки",
+        "expense": "Расход из копилки",
+    }
+    if tx.transaction_type not in tx_titles:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Системную операцию удалить нельзя (начисление/авто-возврат от заказа)",
         )
-    linked_expense_id = getattr(tx, "expense_id", None)
+    linked_expense_id = tx.expense_id
+    group = {"wash": "Мойка", "detailing": "Детейлинг", "general": "Общая"}.get(tx.resource_group)
+    description = " · ".join(filter(None, [
+        tx_titles[tx.transaction_type], f"{money(tx.amount):+f} ₽", tx.date, group, tx.purpose,
+    ]))
+    snapshot: dict[str, Any] = {"transaction": _piggy_deleted_row_snapshot(tx), "payroll": []}
     # Сначала удаляем саму транзакцию, чтобы разорвать FK piggy->expense:
     # иначе удаление Expense каскадно снесёт строку piggy на уровне БД,
     # и повторный DELETE той же строки даст warning «0 rows matched».
-    db.delete(tx)
+    deleted = db.execute(sa_delete(PiggyBankTransaction).where(
+        PiggyBankTransaction.id == tx_id,
+        PiggyBankTransaction.deleted_at.is_(None),
+    ))
+    if not deleted.rowcount:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Операция не найдена")
     if linked_expense_id:
-        _linked_payrolls = db.scalars(
+        linked_payrolls = db.scalars(
             select(PayrollEntry).where(PayrollEntry.expense_id == linked_expense_id)
         ).all()
-        for _pe in _linked_payrolls:
-            db.delete(_pe)
-        _linked_expense = db.get(Expense, linked_expense_id)
-        if _linked_expense is not None:
-            db.delete(_linked_expense)
+        for entry in linked_payrolls:
+            snapshot["payroll"].append(_piggy_deleted_row_snapshot(entry))
+            db.delete(entry)
+        linked_expense = db.get(Expense, linked_expense_id)
+        if linked_expense is not None:
+            snapshot["expense"] = _piggy_deleted_row_snapshot(linked_expense)
+            db.delete(linked_expense)
+    audit = log_action(
+        db, action=PIGGY_DELETE_ACTION, session_data=session_data,
+        object_type="piggy", object_id=tx_id, detail=description,
+    )
+    db.add(PiggyDeletion(audit_id=audit.id, snapshot=snapshot))
     db.commit()
     return {"ok": True, "deletedId": tx_id}
+
+
+@app.post("/api/owner/piggy-bank/deletions/{deletion_id}/restore")
+def restore_piggy_bank_transaction(
+    deletion_id: str,
+    session_data: dict = Depends(_require_session),
+    db: Session = Depends(get_db),
+) -> dict:
+    _ensure_staff_role(session_data, {"owner", "accountant"})
+    deletion = db.get(PiggyDeletion, deletion_id)
+    if deletion is None:
+        raise HTTPException(status_code=404, detail="Для этой операции нет данных восстановления")
+    transaction = deletion.snapshot["transaction"]
+    result = {"ok": True, "restoredId": transaction["id"]}
+    claimed = db.execute(sa_update(PiggyDeletion).where(
+        PiggyDeletion.audit_id == deletion_id,
+        PiggyDeletion.restored_at.is_(None),
+    ).values(restored_at=_now()))
+    if not claimed.rowcount:
+        return result
+
+    try:
+        if "expense" in deletion.snapshot:
+            _restore_piggy_deleted_row(db, Expense, deletion.snapshot["expense"])
+            db.flush()
+        _restore_piggy_deleted_row(db, PiggyBankTransaction, transaction)
+        for entry in deletion.snapshot["payroll"]:
+            _restore_piggy_deleted_row(db, PayrollEntry, entry)
+        log_action(
+            db, action="piggy.transaction.restore", session_data=session_data,
+            object_type="piggy", object_id=transaction["id"],
+        )
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Восстановление невозможно: операция уже существует или изменились связанные записи",
+        ) from exc
+    return result
 
 
 def _deposit_balance(db: Session, client_id: str) -> Decimal:
@@ -20655,19 +20225,7 @@ def _deposit_month_key(month: str) -> tuple[int, int]:
 
 
 def _deposit_month_wash_total_for(db: Session, client_id: str, month: str) -> float:
-    total = 0.0
-    rows = db.scalars(
-        select(Booking).where(
-            Booking.client_id == client_id,
-            Booking.payment_type == "credit",
-            Booking.status == "completed",
-            Booking.deleted_at.is_(None),
-        )
-    ).all()
-    for booking in rows:
-        if _deposit_month_of(booking.date) == month:
-            total += float(booking.price)
-    return total
+    return float(sum(amount for _, amount in _deposit_month_bookings_for(db, client_id, month)))
 
 
 def _deposit_plan_key(value: str | None) -> str:
@@ -20686,15 +20244,7 @@ def _deposit_prev_month(month: str) -> str:
 
 
 def _deposit_month_wash_count_for(db: Session, client_id: str, month: str) -> int:
-    rows = db.scalars(
-        select(Booking).where(
-            Booking.client_id == client_id,
-            Booking.payment_type == "credit",
-            Booking.status == "completed",
-            Booking.deleted_at.is_(None),
-        )
-    ).all()
-    return sum(1 for booking in rows if _deposit_month_of(booking.date) == month)
+    return len(_deposit_month_bookings_for(db, client_id, month))
 
 
 def _deposit_carried_washes(db: Session, client: Client, month: str) -> int:
@@ -20724,26 +20274,36 @@ def _deposit_month_wash_extra(db: Session, client: Client, month: str) -> float:
         return 0.0
     limit = _deposit_wash_limit(db, client, month)
     month_rows = _deposit_month_bookings_for(db, client.id, month)
-    if limit <= 0:
-        return float(sum(b.price for b in month_rows))
-    return float(sum(b.price for b in month_rows[limit:]))
+    return float(sum(amount for _, amount in month_rows[limit:]))
 
 
-def _deposit_month_bookings_for(db: Session, client_id: str, month: str) -> list:
-    """Кредитные завершённые записи клиента за месяц (кандидаты на возврат при settle).
-
-    Сортировка — как в _deposit_month_wash_extra: по дате/времени завершения,
-    чтобы лимит плана 'washes' отсекал те же самые «лишние» мойки.
-    """
-    rows = db.scalars(
-        select(Booking).where(
+def _deposit_month_bookings_for(
+    db: Session, client_id: str, month: str,
+) -> list[tuple[Booking, Decimal]]:
+    """Возвращает завершённые мойки с фактическим списанием из депозита."""
+    charges = (
+        select(DepositTransaction.booking_id, (-func.sum(DepositTransaction.amount)).label("amount"))
+        .where(
+            DepositTransaction.client_id == client_id,
+            DepositTransaction.transaction_type == "wash_deduction",
+            DepositTransaction.booking_id.is_not(None),
+            DepositTransaction.amount < 0,
+            func.substr(DepositTransaction.date, 4) == month,
+        )
+        .group_by(DepositTransaction.booking_id)
+        .subquery()
+    )
+    rows = db.execute(
+        select(Booking, charges.c.amount)
+        .join(charges, charges.c.booking_id == Booking.id)
+        .where(
             Booking.client_id == client_id,
             Booking.payment_type == "credit",
             Booking.status == "completed",
             Booking.deleted_at.is_(None),
         )
-    ).all()
-    month_rows = [b for b in rows if _deposit_month_of(b.date) == month]
+    )
+    month_rows = list(rows.tuples())
 
     def _sort_key(booking: Booking) -> tuple:
         # P2-13: время завершения бывает aware (только что созданная мойка) и
@@ -20754,7 +20314,7 @@ def _deposit_month_bookings_for(db: Session, client_id: str, month: str) -> list
             stamp = stamp.astimezone(timezone.utc).replace(tzinfo=None)
         return (booking.date or "", stamp)
 
-    month_rows.sort(key=_sort_key)
+    month_rows.sort(key=lambda row: _sort_key(row[0]))
     return month_rows
 
 
@@ -20765,8 +20325,7 @@ def _deposit_month_payable(db: Session, client: Client, month: str) -> float:
     wash_total = _deposit_month_wash_total_for(db, client.id, month)
     wash_count = _deposit_month_wash_count_for(db, client.id, month)
     if plan == "per_wash":
-        unit = float(client.deposit_wash_price or 0)
-        return float(float(wash_count * unit) if unit > 0 else wash_total)
+        return wash_total
     if plan == "washes":
         limit = _deposit_wash_limit(db, client, month)
         unit = float(client.deposit_wash_price or 0)
@@ -20811,10 +20370,13 @@ def _deposit_month_rows(
         rows.append(
             DepositMonthBreakdown(
                 month=month,
-                washTotal=_deposit_month_wash_total_for(db, client_id, month),
-                washCount=_deposit_month_wash_count_for(db, client_id, month),
-                subscription=float(client.deposit_monthly or 0),
-                washLimit=_deposit_wash_limit(db, client, month),
+                washTotal=closed_row.wash_total if closed_row else _deposit_month_wash_total_for(db, client_id, month),
+                washCount=(
+                    closed_row.wash_count if closed_row and closed_row.wash_count is not None
+                    else _deposit_month_wash_count_for(db, client_id, month)
+                ),
+                subscription=closed_row.subscription if closed_row else float(client.deposit_monthly or 0),
+                washLimit=closed_row.wash_limit if closed_row else _deposit_wash_limit(db, client, month),
                 carriedWashes=(
                     int(closed_row.carryover_washes or 0)
                     if closed_row
@@ -20973,6 +20535,7 @@ def update_deposit_subscription(
     db: Session = Depends(get_db),
 ) -> DepositOverview:
     _ensure_staff_role(session_data, {"owner", "admin"})
+    _lock_money_record(db, Client, client_id)
     client = db.get(Client, client_id)
     if client is None:
         raise HTTPException(status_code=404, detail="Клиент не найден")
@@ -21154,14 +20717,12 @@ def deposit_record_wash(
     db: Session = Depends(get_db),
 ) -> DepositOverview:
     _ensure_staff_role(session_data, {"owner", "admin"})
+    _lock_money_record(db, Client, client_id)
     client = db.get(Client, client_id)
     if client is None:
         raise HTTPException(status_code=404, detail="Клиент не найден")
     if not client.deposit_active:
         raise HTTPException(status_code=400, detail="Клиент не является абонентом депозита")
-
-    # P2-16: сериализуем списание с депозита и расчёт лимита моек.
-    _lock_row(db, Client, client_id)
 
     service_name = payload.service.strip() or "Мойка"
     service_id = payload.serviceId or ""
@@ -21252,7 +20813,7 @@ def deposit_record_wash(
         limit = _deposit_wash_limit(db, client, month)
         month_rows = _deposit_month_bookings_for(db, client_id, month)
         position = next(
-            (index for index, row in enumerate(month_rows) if row.id == booking.id),
+            (index for index, (row, _) in enumerate(month_rows) if row.id == booking.id),
             None,
         )
         covered = position is not None and limit > 0 and position < limit
@@ -21278,12 +20839,10 @@ def deposit_settle_month(
     db: Session = Depends(get_db),
 ) -> DepositOverview:
     _ensure_staff_role(session_data, {"owner", "admin"})
+    _lock_money_record(db, Client, client_id)
     client = db.get(Client, client_id)
     if client is None:
         raise HTTPException(status_code=404, detail="Клиент не найден")
-
-    # P2-16: параллельное закрытие месяца и списание моек сериализуем.
-    _lock_row(db, Client, client_id)
 
     month = payload.month
     if _deposit_month_key(month) > _deposit_month_key(_deposit_month_label()):
@@ -21302,7 +20861,9 @@ def deposit_settle_month(
     if existing is not None:
         raise HTTPException(status_code=400, detail="Месяц уже закрыт")
 
-    wash_total = _deposit_month_wash_total_for(db, client_id, month)
+    month_rows = _deposit_month_bookings_for(db, client_id, month)
+    wash_total = sum(amount for _, amount in month_rows)
+    wash_limit = _deposit_wash_limit(db, client, month)
     # T5: точные деньги — модель хранит Numeric, квантуем на записи.
     subscription = money(client.deposit_monthly or 0)
     wash_total = money(wash_total)
@@ -21312,22 +20873,19 @@ def deposit_settle_month(
         _deposit_plan_key(client.deposit_plan or "") == "washes"
         and bool(client.deposit_washes_carryover)
     ):
-        limit = _deposit_wash_limit(db, client, month)
-        used = _deposit_month_wash_count_for(db, client_id, month)
-        carryover_washes = max(0, limit - used)
+        carryover_washes = max(0, wash_limit - len(month_rows))
 
-    db.add(
-        DepositMonth(
-            id=f"dm-{uuid4()}",
-            client_id=client_id,
-            month=month,
-            subscription=subscription,
-            wash_total=wash_total,
-            balance_after=money(_deposit_balance(db, client_id)),
-            carryover_washes=carryover_washes,
-            closed_at=_now(),
-            created_at=_now(),
-        )
+    closed_month = DepositMonth(
+        id=f"dm-{uuid4()}",
+        client_id=client_id,
+        month=month,
+        subscription=subscription,
+        wash_total=wash_total,
+        carryover_washes=carryover_washes,
+        wash_limit=wash_limit,
+        wash_count=len(month_rows),
+        closed_at=_now(),
+        created_at=_now(),
     )
 
     # Возврат — строго по настройкам услуг: доигрываем сплит кредитных записей
@@ -21337,26 +20895,24 @@ def deposit_settle_month(
     # (сверх лимита остаются списанными); per_wash — возврата нет
     # (тариф списан при мойке, копилка не участвует — см. test_per_wash).
     plan_key = _deposit_plan_key(client.deposit_plan or "")
-    month_rows = _deposit_month_bookings_for(db, client_id, month)
     if plan_key == "per_wash":
-        eligible: list = []
+        eligible = []
     elif plan_key == "washes":
-        limit = _deposit_wash_limit(db, client, month)
-        eligible = month_rows[: max(0, limit)] if limit > 0 else []
+        eligible = month_rows[:wash_limit]
     else:
         eligible = month_rows
     # P2-13: сверхлимитные мойки плана washes — платная выручка (тариф «сверх
     # лимита»), поэтому их сплит тоже проводим, но в возврат они не попадают.
     replay_rows = month_rows if plan_key == "washes" else eligible
-    for _booking in replay_rows:
+    for _booking, _ in replay_rows:
         _process_piggy_bank_for_booking(db, _booking, force_credit_replay=True)
         _process_owner_profit_share(db, _booking, force_credit_replay=True)
-        _freeze_booking_split(db, _booking)
+        if not _booking.money_split_snapshot:
+            _freeze_booking_split(db, _booking)
 
-    # Депозитный учёт без изменений: month_return возвращает выручку
-    # включённых моек на баланс (wash_total/total — как раньше).
-    refund = money(sum(float(b.price or 0) for b in eligible))
+    refund = money(sum(amount for _, amount in eligible))
 
+    closing_balance = money(_deposit_balance(db, client_id))
     if refund > 0:
         _deposit_add_transaction(
             db,
@@ -21366,6 +20922,8 @@ def deposit_settle_month(
             f"Закрытие {month}: возврат моек (копилка и владельцы — по настройкам услуг)",
             date=_business_now().strftime("%d.%m.%Y"),
         )
+    closed_month.balance_after = closing_balance + refund
+    db.add(closed_month)
 
     try:
         db.commit()
@@ -21583,7 +21141,7 @@ def get_wallet(
 
                 id=i.id,
 
-                amount=money_int(i.amount),
+                amount=money(i.amount),
 
                 source=i.source,
 
@@ -21611,7 +21169,7 @@ def get_wallet(
 
                 title=e.title,
 
-                amount=money_int(e.amount),
+                amount=money(e.amount),
 
                 category=e.category,
 
@@ -22093,11 +21651,56 @@ _SEARCH_LATIN_TO_CYRILLIC = {
 
 
 def _search_text_normalize(value: str) -> str:
-    return value.strip().lower().replace(" ", "").replace("-", "")
+    return value.lower().replace("ё", "е")
+
+
+def _search_text_compact(value: str) -> str:
+    return re.sub(r"[\s-]", "", _search_text_normalize(value))
 
 
 def _search_plate_normalize(value: str) -> str:
-    return "".join(_SEARCH_LATIN_TO_CYRILLIC.get(char, char) for char in _search_text_normalize(value))
+    compact = _search_text_compact(value)
+    return "".join(_SEARCH_LATIN_TO_CYRILLIC.get(char, char) for char in compact)
+
+
+def _search_phone_digits(value: str) -> str:
+    digits = re.sub(r"\D", "", value)
+    return digits[1:] if len(digits) == 11 and digits[0] in "78" else digits
+
+
+def _match_booking_search(bookings: Iterable[Booking], query: str) -> Iterable[Booking]:
+    text = _search_text_normalize(query.strip())
+    terms = text.split()
+    plate = _search_plate_normalize(text)
+    is_date = re.fullmatch(r"\d{1,2}\.\d{1,2}\.\d{4}", text)
+    phone = _search_phone_digits(text) if re.fullmatch(r"[\d\s+().-]+", text) and not is_date else ""
+    compact = _search_text_compact(text)
+    terms_with_plates = [(term, _search_plate_normalize(term)) for term in terms]
+
+    for booking in bookings:
+        if phone and phone in _search_phone_digits(booking.client_phone or ""):
+            yield booking
+            continue
+        stored_plate = _search_plate_normalize(booking.plate or "")
+        if plate and plate in stored_plate:
+            yield booking
+            continue
+        if compact and any(compact in _search_text_compact(value or "") for value in (booking.client_name, booking.car)):
+            yield booking
+            continue
+
+        fields = [
+            booking.id, booking.client_name, booking.car, booking.plate, booking.service,
+            booking.date, booking.time, booking.box,
+            *(item.get("name") for item in booking.services or [] if isinstance(item, dict)),
+            *(item.name for item in booking.additional_services),
+        ]
+        normalized_fields = [_search_text_normalize(field) for field in fields if isinstance(field, str)]
+        if all(
+            any(term in field for field in normalized_fields) or (plate_term and plate_term in stored_plate)
+            for term, plate_term in terms_with_plates
+        ):
+            yield booking
 
 
 @app.get(
@@ -22144,7 +21747,7 @@ def search_worker_cars(
         )
     )
 
-    normalized = _search_text_normalize(q)
+    normalized = q.strip()
     date_filter = date.strip() if date and date.strip() else ""
     if normalized:
         # Поиск только по СВОИМ авто мастера: основная услуга ИЛИ доп. услуга
@@ -22168,15 +21771,7 @@ def search_worker_cars(
         ).all()
 
     if normalized:
-        plate_pattern = _search_plate_normalize(normalized)
-        bookings = [
-            booking
-            for booking in bookings
-            if plate_pattern in _search_plate_normalize(booking.plate or "")
-            or normalized in _search_text_normalize(booking.car or "")
-            or normalized in _search_text_normalize(booking.client_name or "")
-        ]
-        bookings = bookings[:50]
+        bookings = list(islice(_match_booking_search(bookings, normalized), 50))
 
     return [
         WorkerCalendarBookingPayload(
@@ -24079,7 +23674,7 @@ def _payroll_period_data(
             )
             .order_by(Booking.date.desc(), Booking.time.desc(), Booking.created_at.desc())
         ).unique().all()
-    entries_query = select(PayrollEntry).where(PayrollEntry.deleted_at.is_(None), PayrollEntry.worker_id.in_(worker_ids))
+    entries_query = select(PayrollEntry).where(_salary_entry_condition(), PayrollEntry.worker_id.in_(worker_ids))
     if period != "all":
         entries_query = entries_query.where(
             _payroll_entry_period_condition(
@@ -24571,6 +24166,7 @@ def create_payroll_entry(
             select(PayrollEntry).where(
                 PayrollEntry.worker_id == worker.id,
                 PayrollEntry.kind == "payout",
+                _salary_entry_condition(),
                 PayrollEntry.amount == amount,
                 PayrollEntry.actor_id == session_data["actorId"],
                 PayrollEntry.deleted_at.is_(None),
@@ -24866,6 +24462,9 @@ def update_payroll_entry(
 
 
 
+    if entry.kind == PIGGY_OWN_EXPENSE_KIND:
+        raise HTTPException(status_code=400, detail="Покупка за свои деньги оформлена как расход")
+
     worker = db.get(StaffUser, entry.worker_id)
 
     if worker is None:
@@ -25025,6 +24624,9 @@ def delete_payroll_entry(
 
 
 
+    if entry.kind == PIGGY_OWN_EXPENSE_KIND:
+        raise HTTPException(status_code=400, detail="Покупка за свои деньги оформлена как расход")
+
     worker = db.get(StaffUser, entry.worker_id)
 
     if worker is None:
@@ -25119,8 +24721,13 @@ def update_booking_worker_override_earned(
 
         raise HTTPException(status_code=400, detail="Нельзя изменить заработок для незавершённой записи")
 
+    _lock_money_record(db, Booking, link.booking_id)
+    db.refresh(booking)
     link.override_earned = payload.overrideEarned
-
+    db.flush()
+    complaints = _complaints_by_worker(_load_penalties(db))
+    _booking_money_split(db, booking, complaints, validate_overrides=True)
+    _resync_completed_booking_money(db, booking, complaints)
     db.commit()
 
     return {"message": "Заработок обновлён", "overrideEarned": payload.overrideEarned}
@@ -25185,7 +24792,7 @@ def _booking_money_split_detail(db: Session, booking: Booking) -> BookingMoneySp
     # Кредит: проводок копилки нет (возврат lump-суммой через settle-month),
     # поэтому эффективный вклад = факт (0), а не авто-расчёт (R6).
     # Авто-значения piggyDepositAuto/ownersTotalAuto остаются для прозрачности.
-    piggy_effective = int(sum(t.amount for t in deposit_txs)) if deposit_txs else (0 if is_credit else split["piggy_deposit"])
+    piggy_effective = int(sum(t.amount for t in deposit_txs)) if deposit_txs or booking.status == "completed" or is_credit else split["piggy_deposit"]
 
     owner_shares: list[BookingMoneySplitOwnerItem] = []
     owner_by_owner_effective: dict[str, int] = {}
@@ -25203,12 +24810,12 @@ def _booking_money_split_detail(db: Session, booking: Booking) -> BookingMoneySp
             BookingMoneySplitOwnerItem(
                 ownerId=share.owner_id,
                 ownerName=owner.name if owner else "Владелец",
-                amount=int(share.amount),
+                amount=float(share.amount),
                 status=share.status,
                 shareId=share.id,
             )
         )
-        owner_by_owner_effective[share.owner_id] = owner_by_owner_effective.get(share.owner_id, 0) + int(share.amount)
+        owner_by_owner_effective[share.owner_id] = owner_by_owner_effective.get(share.owner_id, 0) + float(share.amount)
     # Кредит: долей владельцев нет до settle-month — эффективный итог 0, авто остаётся.
     # Общая услуга без кастома: доли не персистятся (H2) — эффективный итог 0.
     owners_effective = (
@@ -25218,7 +24825,7 @@ def _booking_money_split_detail(db: Session, booking: Booking) -> BookingMoneySp
     )
 
     piggy_svc = db.get(Service, booking.service_id) if booking.service_id else None
-    piggy_target = (piggy_svc.piggy_target or "").strip() if piggy_svc else ""
+    piggy_target = split.get("piggy_target") or ((piggy_svc.piggy_target or "").strip() if piggy_svc else "")
     if piggy_target not in ("detailing", "wash", "general"):
         piggy_target = split["resource_group"]
 
@@ -25228,8 +24835,7 @@ def _booking_money_split_detail(db: Session, booking: Booking) -> BookingMoneySp
     )
     asvc_workers: list[BookingAsvcWorkerItem] = []
     for asvc in add_services:
-        for alink in asvc.worker_links:
-            earned = _asvc_link_earned(asvc.price, alink)
+        for alink, earned in _asvc_worker_payments(asvc):
             asvc_workers.append(
                 BookingAsvcWorkerItem(
                     linkId=alink.id,
@@ -25244,7 +24850,7 @@ def _booking_money_split_detail(db: Session, booking: Booking) -> BookingMoneySp
             )
     additional_total = sum(a.price for a in add_services if a.price_mode != "subtract")
     subtract_total = sum(a.price for a in add_services if a.price_mode == "subtract")
-    main_price = max(0, int(booking.price) - additional_total)
+    main_price = split["main_price"]
     split_base = int(split.get("split_base", max(0, split["net"] - subtract_total)))
 
     link_worker_ids = {link.worker_id for link in booking.worker_links}
@@ -25311,9 +24917,9 @@ def _booking_money_split_detail(db: Session, booking: Booking) -> BookingMoneySp
         ownerByOwner=owner_by_owner_effective,
         ownerByOwnerAuto=split["owner_by_owner"],
         masterPayType=split["master_pay_type"],
-        masterPayValue=int(piggy_svc.master_pay_value or 0) if piggy_svc else 0,
+        masterPayValue=split.get("master_pay_value") if split.get("master_pay_value") is not None else int(getattr(piggy_svc, "master_pay_value", 0) or 0),
         piggyPayType=split["piggy_pay_type"],
-        piggyPayValue=int(piggy_svc.piggy_pay_value or 0) if piggy_svc else 0,
+        piggyPayValue=split.get("piggy_pay_value") if split.get("piggy_pay_value") is not None else int(getattr(piggy_svc, "piggy_pay_value", 0) or 0),
         piggyTarget=piggy_target,
         hasCustom=split["has_custom"],
         workers=workers,
@@ -25360,24 +24966,13 @@ def get_owner_bookings_history(
 
     query = (
         select(Booking)
-        .options(joinedload(Booking.worker_links))
         .where(Booking.deleted_at.is_(None))
         .order_by(Booking.date.desc(), Booking.time.desc(), Booking.created_at.desc())
     )
 
     if status:
         query = query.where(Booking.status == status)
-    if q and q.strip():
-        needle = q.strip().lower()
-        query = query.where(
-            or_(
-                func.lower(Booking.client_name).like(f"%{needle}%"),
-                func.lower(Booking.client_phone).like(f"%{needle}%"),
-                func.lower(Booking.service).like(f"%{needle}%"),
-                func.lower(Booking.car).like(f"%{needle}%"),
-                func.lower(Booking.plate).like(f"%{needle}%"),
-            )
-        )
+
 
     if parsed_from or parsed_to:
         # DD.MM.YYYY -> YYYYMMDD ????? ? SQL (AUDIT-07)
@@ -25390,7 +24985,16 @@ def get_owner_bookings_history(
         lower = (parsed_from or date.min).strftime("%Y%m%d")
         upper = (parsed_to or date.max).strftime("%Y%m%d")
         query = query.where(_iso_expr(Booking.date) >= lower, _iso_expr(Booking.date) <= upper)
-    bookings = db.scalars(query.limit(limit).offset(offset)).unique().all()
+    if q and q.strip():
+        search_query = query.options(
+            selectinload(Booking.additional_services),
+            selectinload(Booking.worker_links),
+        ).execution_options(yield_per=200)
+        with db.scalars(search_query) as rows:
+            bookings = list(islice(_match_booking_search(rows, q), offset, offset + limit))
+    else:
+        page_query = query.options(joinedload(Booking.worker_links)).limit(limit).offset(offset)
+        bookings = db.scalars(page_query).unique().all()
 
     return [
         BookingHistoryItem(
@@ -25459,7 +25063,7 @@ def get_owner_bookings_history_totals(
 
     # ── Расчётка мастеров: записи + оклад + смены + бонусы + поправки − авансы/вычеты/выплаты ──
     workers_list = db.scalars(
-        select(StaffUser).where(StaffUser.role == "worker").order_by(StaffUser.name.asc())
+        select(StaffUser).where(or_(StaffUser.role == "worker", _owner_master_condition())).order_by(StaffUser.name.asc())
     ).all()
     worker_ids = [w.id for w in workers_list]
     worker_bookings = [
@@ -25471,18 +25075,14 @@ def get_owner_bookings_history_totals(
             for alink in asvc.worker_links
         )
     ]
-    entries_query = select(PayrollEntry).where(PayrollEntry.deleted_at.is_(None), PayrollEntry.worker_id.in_(worker_ids))
-    if date_from and date_to:
-        dt_from, dt_to = _local_day_bounds(date_from)[0], _local_day_bounds(date_to)[1]
-        entries_query = entries_query.where(
-            PayrollEntry.created_at >= dt_from,
-            PayrollEntry.created_at <= dt_to,
-        )
-        shift_from = datetime.strptime(date_from, "%d.%m.%Y").date()
-        shift_to = datetime.strptime(date_to, "%d.%m.%Y").date()
-    else:
-        shift_from = None
-        shift_to = None
+    shift_from, shift_to = parsed_from, parsed_to
+    entries_query = select(PayrollEntry).where(_salary_entry_condition(), PayrollEntry.worker_id.in_(worker_ids))
+    if parsed_from or parsed_to:
+        entries_query = entries_query.where(_payroll_entry_period_condition(
+            PayrollEntry.worker_id.in_(worker_ids),
+            (parsed_from or date(1900, 1, 1)).strftime("%d.%m.%Y"),
+            (parsed_to or date(9998, 12, 31)).strftime("%d.%m.%Y"),
+        ))
     entries = db.scalars(entries_query.order_by(PayrollEntry.created_at.desc())).all()
     payroll_summaries = _worker_payroll_summaries_from_data(
         db,
@@ -25540,7 +25140,7 @@ def get_owner_bookings_history_totals(
         ).all()
         for share in all_shares:
             entry = owner_totals.setdefault(share.owner_id, {"name": "", "accrued": 0, "paid": 0, "count": 0})
-            amt = int(share.amount or 0)
+            amt = float(share.amount or 0)
             if share.status == "paid":
                 entry["paid"] += amt
             else:
@@ -25570,49 +25170,17 @@ def get_owner_bookings_history_totals(
     # ── Копилка: вклады по банкам (фактические проводки как в архиве,
     # авто-расчёт только если проводок ещё нет) ──
     piggy_totals: dict[str, dict] = {}
-    penalties = _load_penalties(db)
-    complaints_by_worker = _complaints_by_worker(penalties)
-    deposit_by_booking: dict[str, list] = {}
     if booking_ids:
-        for txn in db.scalars(
-            select(PiggyBankTransaction).where(
-                PiggyBankTransaction.deleted_at.is_(None),
-                PiggyBankTransaction.booking_id.in_(booking_ids),
-                PiggyBankTransaction.transaction_type == "deposit_24percent",
-            )
-        ).all():
-            deposit_by_booking.setdefault(txn.booking_id, []).append(txn)
-    for booking in bookings:
-        split = _booking_split_auto(db, booking, complaints_by_worker)
-        factual = deposit_by_booking.get(booking.id, [])
-        if factual:
-            # Банк — где вклад реально лежит (txn.resource_group), а не текущий
-            # piggyTarget услуги: смена настройки не переносит старые вклады.
-            for txn in factual:
-                bank = txn.resource_group or split.get("resource_group") or "general"
-                entry = piggy_totals.setdefault(bank, {"amount": 0, "booking_ids": set()})
-                entry["amount"] += int(txn.amount or 0)
-                entry["booking_ids"].add(booking.id)
-            continue
-        # Кредит без проводок: авто-расчёт не показываем (R6) — вернётся через settle-month.
-        if (booking.payment_type or "") == "credit":
-            continue
-        asvc_sum = sum(int(d.get("amount") or 0) for d in split.get("asvc_piggy_deposits") or [])
-        main_dep = max(0, int(split.get("piggy_deposit") or 0) - asvc_sum)
-        if main_dep > 0:
-            svc_for_piggy = db.get(Service, booking.service_id) if booking.service_id else None
-            piggy_target = (svc_for_piggy.piggy_target or "").strip() if svc_for_piggy else ""
-            if piggy_target not in ("detailing", "wash", "general"):
-                piggy_target = ""
-            bank = piggy_target or split.get("resource_group") or "general"
+        rows = db.scalars(select(PiggyBankTransaction).where(
+            PiggyBankTransaction.deleted_at.is_(None),
+            PiggyBankTransaction.booking_id.in_(booking_ids),
+            PiggyBankTransaction.transaction_type == "deposit_24percent",
+        ))
+        for txn in rows:
+            bank = txn.resource_group or "general"
             entry = piggy_totals.setdefault(bank, {"amount": 0, "booking_ids": set()})
-            entry["amount"] += main_dep
-            entry["booking_ids"].add(booking.id)
-        for dep in split.get("asvc_piggy_deposits") or []:
-            bank = dep.get("resource_group") or split.get("resource_group") or "general"
-            entry = piggy_totals.setdefault(bank, {"amount": 0, "booking_ids": set()})
-            entry["amount"] += int(dep.get("amount") or 0)
-            entry["booking_ids"].add(booking.id)
+            entry["amount"] += int(txn.amount or 0)
+            entry["booking_ids"].add(txn.booking_id)
 
     piggy = [
         BookingTotalsPiggyItem(
@@ -25742,7 +25310,7 @@ def get_owner_archive(
             )
         )
         summary.revenue += int(b.price or 0)
-        summary.net += detail.net
+        summary.net += int(b.price or 0) - _booking_outsource_total(b) - detail.materialsCost
         summary.masterTotal += detail.masterTotal
         summary.piggyDeposit += detail.piggyDeposit
 
@@ -25756,7 +25324,7 @@ def get_owner_archive(
     expenses = [e for e in expenses if e.date and _in_range(e.date)]
     expenses.sort(key=lambda e: (e.date, e.created_at), reverse=True)
 
-    summary.totalIncome = int(sum(i.amount for i in incomes))
+    summary.totalIncome = float(money(sum(i.amount for i in incomes)))
     # Списания материалов по записям уже сидят в net (materials_cost):
     # их Expense-строки («Расходные материалы» с booking_id) исключаем из
     # итогов, иначе материалы вычитаются дважды (net + expenses).
@@ -25765,14 +25333,14 @@ def get_owner_archive(
         e.id for e in expenses
         if e.booking_id and (e.category or "") == "Расходные материалы"
     }
-    summary.totalExpense = int(sum(e.amount for e in expenses if e.id not in _writeoff_ids))
+    summary.totalExpense = float(money(sum(e.amount for e in expenses if e.id not in _writeoff_ids)))
     summary.incomeCount = len(incomes)
     summary.expenseCount = len(expenses)
 
     archive_incomes = [
         IncomePayload(
             id=i.id,
-            amount=money_int(i.amount),
+            amount=money(i.amount),
             source=i.source,
             note=i.note,
             createdById=i.created_by_id,
@@ -25786,7 +25354,7 @@ def get_owner_archive(
         ExpensePayload(
             id=e.id,
             title=e.title,
-            amount=money_int(e.amount),
+            amount=money(e.amount),
             category=e.category,
             date=e.date,
             note=e.note,
@@ -25847,17 +25415,13 @@ def get_owner_archive(
             for alink in asvc.worker_links
         )
     ]
-    entries = []
-    shift_from = None
-    shift_to = None
-    if date_from_dmy and date_to_dmy:
-        entries = db.scalars(
-            select(PayrollEntry)
-            .where(PayrollEntry.worker_id.in_(worker_ids))
-            .order_by(PayrollEntry.created_at.desc())
-        ).all()
-        shift_from = _dmy_to_date(date_from_dmy)
-        shift_to = _dmy_to_date(date_to_dmy)
+    shift_from, shift_to = parsed_from, parsed_to
+    entry_query = select(PayrollEntry).where(_salary_entry_condition(), PayrollEntry.worker_id.in_(worker_ids))
+    if parsed_from or parsed_to:
+        entry_query = entry_query.where(_payroll_entry_period_condition(
+            PayrollEntry.worker_id.in_(worker_ids), date_from_dmy or "01.01.1900", date_to_dmy or "31.12.9998"
+        ))
+    entries = db.scalars(entry_query.order_by(PayrollEntry.created_at.desc())).all()
     payroll_summaries = _worker_payroll_summaries_from_data(
         db,
         workers_list,
@@ -25913,7 +25477,7 @@ def get_owner_archive(
         ).all()
         for share in all_shares:
             entry = owner_totals.setdefault(share.owner_id, {"name": "", "accrued": 0, "paid": 0, "count": 0})
-            amt = int(share.amount or 0)
+            amt = float(share.amount or 0)
             if share.status == "paid":
                 entry["paid"] += amt
             else:
@@ -25938,7 +25502,7 @@ def get_owner_archive(
     summary.ownersAccrued = sum(o.totalAccrued for o in archive_owners)
     summary.ownersPaid = sum(o.totalPaid for o in archive_owners)
 
-    summary.profit = summary.net + summary.totalIncome - summary.totalExpense
+    summary.profit = float(money(summary.net + money(summary.totalIncome) - money(summary.totalExpense)))
 
     return ArchiveResponse(
         dateFrom=date_from_dmy or "",
@@ -26104,7 +25668,7 @@ def get_owner_money_flow(
                 MoneyFlowDistributionOwnerItem(
                     ownerId=o.ownerId,
                     ownerName=o.ownerName,
-                    amount=int(o.amount or 0),
+                    amount=float(o.amount or 0),
                     status=o.status,
                 )
                 for o in detail.ownerShares
@@ -26173,7 +25737,7 @@ def get_owner_money_flow(
     for i in sorted(incomes, key=lambda x: (x.date, _sort_dt(x.created_at)), reverse=True):
         if i.id in payroll_income_ids:
             continue  # зеркало вычета из зарплаты — не реальный приход
-        amount = int(i.amount or 0)
+        amount = float(money(i.amount))
         entries.append(
             MoneyFlowEntry(
                 id=f"mf-i:{i.id}",
@@ -26194,7 +25758,7 @@ def get_owner_money_flow(
     for e in sorted(expenses, key=lambda x: (x.date, _sort_dt(x.created_at)), reverse=True):
         if e.id in payroll_expense_ids:
             continue  # зеркало премии/аванса/корректировки — учтено в выплатах
-        amount = int(e.amount or 0)
+        amount = float(money(e.amount))
         entries.append(
             MoneyFlowEntry(
                 id=f"mf-e:{e.id}",
@@ -26225,9 +25789,9 @@ def get_owner_money_flow(
     # и мастерам за прошлый период не видны в журнале этого периода, а ночные
     # выплаты уезжают в соседний день и «теряются» в движении денег.
     all_payroll_entries = db.scalars(
-        select(PayrollEntry).where(PayrollEntry.deleted_at.is_(None)).order_by(PayrollEntry.created_at.desc())
+        select(PayrollEntry).where(_cash_payroll_condition()).order_by(PayrollEntry.created_at.desc())
     ).all()
-    if date_from and date_to:
+    if parsed_from or parsed_to:
         payroll_entries = [
             p for p in all_payroll_entries if _in_range(_entry_date_str(p))
         ]
@@ -26237,10 +25801,10 @@ def get_owner_money_flow(
     for p in payroll_entries:
         person = staff_by_id.get(p.worker_id)
         person_name = person.name if person else "Сотрудник"
-        amount = int(abs(p.amount or 0))
+        amount = float(money(abs(p.amount or 0)))
         base = {"personId": p.worker_id, "createdAt": p.created_at}
         if p.kind == "payout":
-            is_owner = bool(person and person.role == "owner")
+            is_owner = p.is_owner_distribution
             entries.append(
                 MoneyFlowEntry(
                     id=f"mf-p:{p.id}",
@@ -26275,6 +25839,7 @@ def get_owner_money_flow(
             )
             summary.advances += amount
         elif p.kind in ("bonus", "deduction", "adjustment", "fine"):
+            is_piggy_purchase = _is_legacy_piggy_purchase(p)
             titles = {
                 "bonus": f"Премия: {person_name}",
                 "deduction": f"Списание: {person_name}",
@@ -26285,9 +25850,9 @@ def get_owner_money_flow(
                 MoneyFlowEntry(
                     id=f"mf-p:{p.id}",
                     kind="allocation",
-                    type=f"salary_{p.kind}",
+                    type="piggy_purchase_compensation" if is_piggy_purchase else f"salary_{p.kind}",
                     date=_entry_date_str(p),
-                    title=titles[p.kind],
+                    title=f"Долг копилки: {person_name}" if is_piggy_purchase else titles[p.kind],
                     amount=amount,
                     counterparty=person_name,
                     note=p.note or ("со знаком минус в расчётке" if p.kind in ("deduction", "fine") else ""),
@@ -26303,7 +25868,7 @@ def get_owner_money_flow(
         c.id: c.name for c in db.scalars(select(Client)).all()
     }
     for t in sorted(deposit_txs, key=lambda x: (x.date, _sort_dt(x.created_at)), reverse=True):
-        amount = int(abs(t.amount or 0))
+        amount = float(money(abs(t.amount or 0)))
         cname = client_names.get(t.client_id, t.client_id)
         ttype = t.transaction_type or ""
         if ttype == "topup":
@@ -26366,14 +25931,18 @@ def get_owner_money_flow(
             "piggy_debt_repayment": "Возврат долга копилки человеку",
             "piggy_deposit_return": "Возврат депозитных моек в копилку",
         }
+        is_debt_payment = t.transaction_type == "debt_repayment"
+        amount = float(money(abs(t.amount or 0)))
+        if is_debt_payment:
+            summary.expensesTotal += amount
         entries.append(
             MoneyFlowEntry(
                 id=f"mf-pb:{t.id}",
-                kind="move",
+                kind="out" if is_debt_payment else "move",
                 type=mapped,
                 date=t.date,
                 title=titles[mapped],
-                amount=int(abs(t.amount or 0)),
+                amount=amount,
                 piggyAdjustmentAmount=float(money(t.amount or 0)) if mapped == "piggy_adjust" else None,
                 counterparty=t.resource_group or "",
                 note=t.purpose or "",
@@ -26382,11 +25951,14 @@ def get_owner_money_flow(
         )
 
     # Итоги
-    summary.totalIn = summary.bookingRevenue + summary.otherIncome + summary.depositTopups
-    summary.totalOut = (
+    summary.otherIncome = float(money(summary.otherIncome))
+    summary.depositTopups = float(money(summary.depositTopups))
+    summary.totalIn = float(money(summary.bookingRevenue + summary.otherIncome + summary.depositTopups))
+    summary.expensesTotal = float(money(summary.expensesTotal))
+    summary.totalOut = float(money(
         summary.workerPayouts + summary.ownerPayouts + summary.advances + summary.expensesTotal
-    )
-    summary.cashBalance = summary.totalIn - summary.totalOut
+    ))
+    summary.cashBalance = float(money(summary.totalIn - summary.totalOut))
     summary.entryCount = len(entries)
 
     # ── 7. Люди: кому сколько начислено и выплачено ──
@@ -26402,7 +25974,7 @@ def get_owner_money_flow(
         )
     ]
     all_worker_entries = [
-        p for p in db.scalars(select(PayrollEntry).where(PayrollEntry.deleted_at.is_(None))).all() if p.worker_id in worker_ids
+        p for p in db.scalars(select(PayrollEntry).where(_salary_entry_condition())).all() if p.worker_id in worker_ids
     ] if not (date_from and date_to) else payroll_entries
     payroll_summaries = _worker_payroll_summaries_from_data(
         db,
@@ -26452,7 +26024,7 @@ def get_owner_money_flow(
             row = owner_totals.setdefault(
                 share.owner_id, {"accrued": 0, "paid_shares": 0, "payouts": 0}
             )
-            amt = int(share.amount or 0)
+            amt = float(share.amount or 0)
             # Начислено за период — все доли по записям периода (pending + paid),
             # иначе после выплаты начисление «исчезает» и баланс уходит в минус.
             row["accrued"] += amt
@@ -26468,19 +26040,19 @@ def get_owner_money_flow(
         person = staff_by_id.get(p.worker_id)
         # Деактивированные владельцы — исторические выплаты: остаются в журнале
         # проводок, но в блоке «Кому сколько выплатили» не показываются.
-        if not (person and person.role == "owner" and person.active):
+        if not (p.is_owner_distribution and person and person.active):
             continue
         row = owner_totals.setdefault(
             p.worker_id, {"accrued": 0, "paid_shares": 0, "payouts": 0}
         )
-        row["payouts"] += int(abs(p.amount or 0))
+        row["payouts"] += float(money(abs(p.amount or 0)))
     for owner_id, data in owner_totals.items():
         person = staff_by_id.get(owner_id)
-        paid = int(data.get("payouts") or 0)
+        paid = float(data.get("payouts") or 0)
         # Фолбэк для старых данных без PayrollEntry: выплаченные доли тоже
         # считаются выплатой, чтобы не задваивать при наличии проводки — max.
-        paid = max(paid, int(data.get("paid_shares") or 0))
-        accrued = int(data.get("accrued") or 0)
+        paid = max(paid, float(data.get("paid_shares") or 0))
+        accrued = float(data.get("accrued") or 0)
         people.append(
             MoneyFlowPersonItem(
                 personId=owner_id,
@@ -26583,17 +26155,10 @@ def update_owner_booking_money_split(
     for expense in material_expenses:
         expense.amount = target_materials
 
-    deposit_txs = db.scalars(
-        select(PiggyBankTransaction).where(
-            PiggyBankTransaction.deleted_at.is_(None),
-            PiggyBankTransaction.booking_id == booking.id,
-            PiggyBankTransaction.transaction_type == "deposit_24percent",
-        )
-    ).all()
     # Сплит с учётом жалоб: авто-пересчёт депозита при сохранении должен
     # совпадать с расчётом на странице ЗП и деталями сплита.
     split = _booking_money_split(
-        db, booking, _complaints_by_worker(_load_penalties(db))
+        db, booking, _complaints_by_worker(_load_penalties(db)), validate_overrides=True
     )
     # P2-15: ручная правка не может распределить больше чека. Проверяем сумму
     # мастера + копилка + владельцы до любых мутаций проводок.
@@ -26617,43 +26182,15 @@ def update_owner_booking_money_split(
                 f"копилка {piggy_now} ₽ + владельцы {owners_now} ₽ > {check_total} ₽"
             ),
         )
-    # Депозиты доп услуг (остаток от вычитаемых доп услуг) — авто-вклад в свою
-    # копилку, при ручной правке копилки их не трогаем
-    asvc_purpose_prefix = ASVC_PIGGY_PURPOSE_PREFIX
-    asvc_sum = sum(int(d["amount"]) for d in split.get("asvc_piggy_deposits") or [])
-    asvc_txs = [t for t in deposit_txs if (t.purpose or "").startswith(asvc_purpose_prefix)]
-    main_txs = [t for t in deposit_txs if not (t.purpose or "").startswith(asvc_purpose_prefix)]
-
-    def _apply_main_deposit(amount: int) -> None:
-        if main_txs:
-            if amount > 0:
-                main_txs[0].amount = amount
-                for extra in main_txs[1:]:
-                    db.delete(extra)
-            else:
-                for tx in main_txs:
-                    db.delete(tx)
-        elif amount > 0:
-            db.add(
-                PiggyBankTransaction(
-                    id=f"pb-{uuid4()}",
-                    booking_id=booking.id,
-                    amount=amount,
-                    transaction_type="deposit_24percent",
-                    purpose=f"Скорректированное распределение по записи {booking.service} ({booking.client_name})",
-                    material_name=None,
-                    material_cost=None,
-                    date=booking.date,
-                    resource_group=split["resource_group"],
-                    created_at=_now(),
-                )
-            )
-
-    if payload.piggyDeposit is not None:
-        _apply_main_deposit(max(0, int(payload.piggyDeposit) - asvc_sum))
-    else:
-        auto_deposit = max(0, int(split["piggy_deposit"]) - asvc_sum)
-        _apply_main_deposit(auto_deposit)
+    extras_total = sum(dep["amount"] for dep in split["asvc_piggy_deposits"])
+    if piggy_now < extras_total:
+        raise HTTPException(status_code=400, detail=f"Вклады допуслуг составляют {extras_total} ₽")
+    _lock_money_record(db, Booking, booking.id)
+    if booking.payment_settled and booking.payment_type != "credit":
+        effective_split = {**split, "piggy_deposit": piggy_now}
+        if payload.piggyDeposit is not None:
+            effective_split["piggy_label"] = "Ручное распределение"
+        _sync_service_deposits(db, booking, effective_split)
 
     if payload.owners:
         existing_shares = {
@@ -27046,7 +26583,7 @@ def _worker_segment_earnings(
     ).unique().all()
     earned: dict[str, int] = {"wash": 0, "detailing": 0}
     for b in completed:
-        split = _booking_money_split(db, b, complaints_by_worker)
+        split = _booking_split_auto(db, b, complaints_by_worker)
         # Сплит уже содержит и override, и оплату доп-услуг (P2-14).
         amount = int(split["master_by_worker"].get(worker_id, 0))
         if amount <= 0:
@@ -27082,6 +26619,21 @@ def _salary_booking_actual_service(
 
 
 
+def _salary_entry_condition():
+    return and_(PayrollEntry.is_owner_distribution.is_(False), _cash_payroll_condition())
+
+
+def _cash_payroll_condition():
+    return and_(
+        PayrollEntry.deleted_at.is_(None),
+        PayrollEntry.kind != PIGGY_OWN_EXPENSE_KIND,
+        ~select(PiggyBankTransaction.id).where(
+            PiggyBankTransaction.expense_id == PayrollEntry.expense_id,
+            PiggyBankTransaction.transaction_type == "debt_repayment",
+        ).exists(),
+    )
+
+
 def _payroll_entry_period_condition(
     worker_condition: Any, date_from: str, date_to: str
 ) -> Any:
@@ -27096,6 +26648,7 @@ def _payroll_entry_period_condition(
     )
     return and_(
         worker_condition,
+        _salary_entry_condition(),
         or_(
             and_(
                 PayrollEntry.entry_date.is_not(None),
@@ -27204,7 +26757,7 @@ def _worker_period_balance(
         rg = _resource_group_for_service(db, b.service_id)
         if segment != "all" and rg != segment:
             continue
-        split = _booking_money_split(db, b, complaints_by_worker)
+        split = _booking_split_auto(db, b, complaints_by_worker)
         # Ровно как в salary-detail: сплит включает и ручную сумму, и доп-услуги.
         total_earned += split["master_by_worker"].get(worker.id, 0)
 
@@ -27464,7 +27017,7 @@ def owner_worker_salary_detail(
 
         # Main + additional services contribution (единая модель распределения)
 
-        split = _booking_money_split(db, b, complaints_by_worker)
+        split = _booking_split_auto(db, b, complaints_by_worker)
 
         # Сплит уже включает ручную сумму и оплату доп-услуг (P2-14).
 
@@ -27690,6 +27243,7 @@ def owner_worker_salary_detail(
 
 
 
+    piggy_debt = _piggy_debts(db, worker.id).get(worker.id)
     return SalaryDetailResponse(
 
         workerId=worker.id,
@@ -27709,6 +27263,8 @@ def owner_worker_salary_detail(
         totalPaid=total_paid,
 
         balanceToPay=balance_to_pay,
+
+        piggyDebt=max(Decimal(0), piggy_debt.total) if piggy_debt else 0,
 
         completedBookingsCount=len(booking_items),
 
@@ -27911,7 +27467,7 @@ def worker_my_salary_detail(
 
         # Main + additional services contribution (единая модель распределения)
 
-        split = _booking_money_split(db, b, complaints_by_worker)
+        split = _booking_split_auto(db, b, complaints_by_worker)
 
         # Сплит уже включает ручную сумму и оплату доп-услуг (P2-14).
 
@@ -28107,6 +27663,7 @@ def worker_my_salary_detail(
 
 
 
+    piggy_debt = _piggy_debts(db, worker.id).get(worker.id)
     return SalaryDetailResponse(
 
         workerId=worker.id,
@@ -28126,6 +27683,8 @@ def worker_my_salary_detail(
         totalPaid=total_paid,
 
         balanceToPay=balance_to_pay,
+
+        piggyDebt=max(Decimal(0), piggy_debt.total) if piggy_debt else 0,
 
         completedBookingsCount=len(booking_items),
 
@@ -28215,6 +27774,7 @@ def owner_worker_pay_salary(
                 PayrollEntry.request_key == payload.clientRequestId,
                 PayrollEntry.worker_id == worker.id,
                 PayrollEntry.kind == "payout",
+                _salary_entry_condition(),
             )
         )
         if existing_entry is not None:
@@ -28277,6 +27837,7 @@ def owner_worker_pay_salary(
             select(PayrollEntry).where(
                 PayrollEntry.worker_id == worker.id,
                 PayrollEntry.kind == "payout",
+                _salary_entry_condition(),
                 PayrollEntry.amount == amount,
                 PayrollEntry.actor_id == session_data["actorId"],
                 PayrollEntry.deleted_at.is_(None),
@@ -28387,6 +27948,7 @@ def owner_worker_pay_salary(
                     PayrollEntry.request_key == payload.clientRequestId,
                     PayrollEntry.worker_id == worker.id,
                     PayrollEntry.kind == "payout",
+                    _salary_entry_condition(),
                 )
             )
             if winner is not None:
@@ -28792,6 +28354,8 @@ def owner_pay_salary(
                 PayrollEntry.request_key == payload.clientRequestId,
                 PayrollEntry.worker_id == owner.id,
                 PayrollEntry.kind == "payout",
+                PayrollEntry.is_owner_distribution.is_(True),
+                PayrollEntry.deleted_at.is_(None),
             )
         )
         if existing_entry is not None:
@@ -28923,6 +28487,7 @@ def owner_pay_salary(
         actor_role=session_data["role"],
 
         kind="payout",
+        is_owner_distribution=True,
 
         amount=amount,
 
@@ -28985,6 +28550,8 @@ def owner_pay_salary(
                     PayrollEntry.request_key == payload.clientRequestId,
                     PayrollEntry.worker_id == owner.id,
                     PayrollEntry.kind == "payout",
+                    PayrollEntry.is_owner_distribution.is_(True),
+                PayrollEntry.deleted_at.is_(None),
                 )
             )
             if winner is not None:

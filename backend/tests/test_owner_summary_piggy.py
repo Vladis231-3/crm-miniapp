@@ -61,3 +61,18 @@ def test_other_withdrawal_not_doubled_in_materials_line() -> None:
     assert "1 000" in materials, materials
     assert "500" not in materials, materials
     assert "500" in other, other
+
+def test_telegram_profit_excludes_outsource_without_other_movements() -> None:
+    booking = _booking_today()
+    booking.price = 1000
+    booking.is_outsource = True
+    booking.outsource_amount = 900
+    report = build_owner_summary_report(
+        company_name="Тест",
+        bookings=[booking],
+        services=[_service()],
+        period="daily",
+        segment="wash",
+        now=datetime.now().astimezone(),
+    )
+    assert "Прибыль: 100 руб." in report.message.splitlines()

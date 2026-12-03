@@ -1,5 +1,5 @@
 import { motion } from 'motion/react';
-import { useApp, type BookingSlotAvailability } from '../../../context/AppContext';
+import type { BookingSlotAvailability } from '../../../context/AppContext';
 import { BoxRentPicker } from '../shared/BoxRentPicker';
 import { Skeleton } from '../../shared/Skeleton';
 import { StatTile } from '../../atmosfera';

@@ -1,12 +1,11 @@
-import React, { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   ArrowLeft,
-  Bell, Sun, Moon, X, CalendarDays, LayoutGrid, User
+  Bell, Sun, Moon, CalendarDays, LayoutGrid, User
 } from 'lucide-react';
 import { useApp, Booking, BookingSlotAvailability, Service, newClientRequestId } from '../../context/AppContext';
 import { formatDate, getScheduleDayIndex, parseFlexibleDate } from '../../utils/date';
-import { normalizePlateInput } from '../../utils/validation';
 import { useTelegramMainButton } from '../../hooks/useTelegramMainButton';
 import { useTelegramBackButton } from '../../hooks/useTelegramBackButton';
 import { ProfileScreen } from './screens/ProfileScreen';
@@ -20,8 +19,6 @@ import { Button, Dialog, Money, Sheet, SummaryRows, Toaster } from '../atmosfera
 const NOOP = () => {};
 
 const UPCOMING_STATUSES = new Set<Booking['status']>(['new', 'confirmed', 'scheduled', 'in_progress', 'admin_review']);
-const HISTORY_STATUSES = new Set<Booking['status']>(['completed', 'cancelled', 'no_show']);
-const CANCELLABLE_STATUSES = new Set<Booking['status']>(['new', 'confirmed', 'scheduled', 'admin_review']);
 type Page = 'catalog' | 'detail' | 'slots' | 'confirm' | 'bookings' | 'profile';
 
 function isBoxRentalService(service: Service | null | undefined) {
@@ -42,9 +39,6 @@ function bookingBoxesForService(service: Service | null | undefined, boxes: Arra
     : boxes.filter((box) => box.active && box.resourceGroup === 'wash');
 }
 
-function isManualSchedulingBooking(booking: Booking) {
-  return booking.status === 'admin_review' && (!booking.time || booking.time === '00:00');
-}
 
 export function ClientApp() {
   const {
@@ -55,11 +49,8 @@ export function ClientApp() {
     notifications,
     markAllNotificationsRead,
     clientProfile,
-    services,
     boxes,
     addBooking,
-    updateClientProfile,
-    logout,
     upcomingDates,
     schedule,
     getBookingAvailabilityForDate,
@@ -73,7 +64,7 @@ export function ClientApp() {
   const confirmKeyRef = useRef<string>(newClientRequestId());
   const [selectedSlot, setSelectedSlot] = useState<string | null>(null);
   const [selectedDate, setSelectedDate] = useState(upcomingDates[0] || '');
-  const [confirmedBookingId, setConfirmedBookingId] = useState<string | null>(null);
+  const [confirmedBooking, setConfirmedBooking] = useState<{ price: number; duration: number } | null>(null);
   const [showCancelConfirm, setShowCancelConfirm] = useState<string | null>(null);
   const [showSlotModal, setShowSlotModal] = useState(false);
   const [slotAvailability, setSlotAvailability] = useState<BookingSlotAvailability[]>([]);
@@ -168,15 +159,8 @@ export function ClientApp() {
   // Поиск/категории каталога переехали в screens/CatalogScreen.tsx
   const clientBookings = bookings.filter((booking) => booking.clientId === session?.actorId);
   const upcomingBookings = clientBookings.filter((booking) => UPCOMING_STATUSES.has(booking.status));
-  const pastBookings = clientBookings.filter((booking) => HISTORY_STATUSES.has(booking.status));
   const completedBookings = clientBookings.filter((booking) => booking.status === 'completed');
   const totalSpent = completedBookings.reduce((sum, booking) => sum + booking.price, 0);
-  const favoriteService = completedBookings.length > 0
-    ? Object.entries(completedBookings.reduce<Record<string, number>>((acc, booking) => {
-      acc[booking.service] = (acc[booking.service] || 0) + 1;
-      return acc;
-    }, {})).sort((left, right) => right[1] - left[1])[0]?.[0] || 'Пока нет'
-    : 'Пока нет';
   const myNotifications = notifications.filter((notification) => notification.recipientRole === 'client' && notification.recipientId === session?.actorId);
   const unreadCount = myNotifications.filter(n => !n.read).length;
   const compatibleBoxes = bookingBoxesForService(selectedService, boxes);
@@ -217,6 +201,10 @@ export function ClientApp() {
   const text = isDark ? 'text-[#E4E4E7]' : 'text-[#131316]';
   const sub = isDark ? 'text-[#A1A1AA]' : 'text-[#71717A]';
   const primary = isDark ? '#6E76F2' : '#4F46E5';
+  const selectedRentalSlot = selectedServiceIsBoxRental
+    ? slotAvailability.find(slot => slot.time === selectedSlot && slot.available)
+    : undefined;
+  const quotedPrice = selectedRentalSlot?.rentalPrice ?? selectedPrice;
   const slotCards = slotAvailability.filter((slot) => slot.available || slot.occupiedBoxes > 0);
   const availableSlotCards = slotCards.filter((slot) => slot.available).length;
   const occupiedSlotCards = slotCards.filter((slot) => !slot.available).length;
@@ -246,10 +234,10 @@ export function ClientApp() {
       date: selectedDate,
       time: selectedSlot || '',
       duration: selectedDuration,
-      price: selectedPrice,
+      price: quotedPrice,
       status: 'admin_review',
       workers: [],
-      box: defaultBoxName,
+      box: selectedRentalSlot?.rentalBox || defaultBoxName,
       paymentType: 'cash',
       paymentSettled: false,
       isOutsource: false,
@@ -259,7 +247,7 @@ export function ClientApp() {
       plateType: (primaryVehicle as any).plateType || 'russian',
       notes: detailingNote.trim() || undefined,
     });
-    setConfirmedBookingId(booking.id);
+    setConfirmedBooking(booking);
     confirmKeyRef.current = newClientRequestId();
     setPage('confirm');
   };
@@ -428,19 +416,18 @@ export function ClientApp() {
               isDetailing={selectedServiceIsDetailing}
               slots={slotAvailability}
               loading={slotsLoading}
-              emptyLabel={slotAvailabilityEmptyLabel}
               selectedSlot={selectedSlot}
               onSelectSlot={(time) => { setSelectedSlot(time); setShowSlotModal(true); }}
             />
           )}
 
-          {page === 'confirm' && selectedService && (
+          {page === 'confirm' && selectedService && confirmedBooking && (
             <ConfirmSuccessScreen
               serviceName={selectedService.name}
               date={selectedDate}
               time={selectedSlot}
-              price={selectedPrice}
-              durationMinutes={selectedDuration}
+              price={confirmedBooking.price}
+              durationMinutes={confirmedBooking.duration}
               onGoHome={() => setPage('catalog')}
               onMyBookings={() => setPage('bookings')}
             />
@@ -488,7 +475,7 @@ export function ClientApp() {
             { label: 'Услуга', value: selectedService?.name || '' },
             { label: 'Дата', value: selectedDate },
             { label: 'Время', value: selectedSlot || '' },
-            { label: 'Стоимость', value: <Money amount={selectedPrice} /> },
+            { label: 'Стоимость', value: <Money amount={quotedPrice} /> },
             { label: 'Длительность', value: `${selectedDuration} мин` },
           ]}
         />

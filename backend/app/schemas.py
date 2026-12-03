@@ -8,6 +8,8 @@ from typing import Any, Literal, Self
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from .date_utils import parse_date_param, parse_dmy
+
 Role = Literal["client", "admin", "worker", "owner", "accountant"]
 PlateType = Literal["russian", "motorcycle", "foreign"]
 StaffRole = Literal["admin", "worker", "owner", "accountant"]
@@ -307,6 +309,7 @@ class PayrollEntryPayload(BaseModel):
     id: str
     workerId: str
     kind: PayrollEntryKind
+    kindLabel: str | None = None
     amount: int
     note: str = ""
     createdAt: datetime
@@ -409,6 +412,7 @@ class SalaryDetailResponse(BaseModel):
     totalAsvcEarned: int = 0
     totalPaid: int
     balanceToPay: int
+    piggyDebt: float = 0
     completedBookingsCount: int
     shiftCount: int
     shiftDates: list[str] = Field(default_factory=list)  # DD.MM.YYYY, по убыванию
@@ -598,6 +602,8 @@ class BookingAvailabilitySlotPayload(BaseModel):
     available: bool
     freeBoxes: int = 0
     occupiedBoxes: int = 0
+    rentalBox: str | None = None
+    rentalPrice: int | None = None
 
 
 class BookingAvailabilityPayload(BaseModel):
@@ -735,16 +741,11 @@ class OwnerShiftOpeningRequest(BaseModel):
 class ExpensePayload(BaseModel):
     id: str
     title: str
-    amount: int
+    amount: float
     category: str
     date: str
     note: str | None = None
     resourceGroup: str = "wash"
-
-    @field_validator("amount", mode="before")
-    @classmethod
-    def _validate_amount(cls, value: Any) -> int:
-        return _coerce_money_int(value)
 
 
 class PenaltyPayload(BaseModel):
@@ -1594,18 +1595,13 @@ class IncomeCreateRequest(BaseModel):
 
 class IncomePayload(BaseModel):
     id: str
-    amount: int
+    amount: float
     source: str
     note: str | None
     createdById: str
     date: str
     resourceGroup: str = "wash"
     createdAt: datetime
-
-    @field_validator("amount", mode="before")
-    @classmethod
-    def _validate_amount(cls, value: Any) -> int:
-        return _coerce_money_int(value)
 
 
 class ExpenseCreateRequest(BaseModel):
@@ -1623,8 +1619,7 @@ class ExpenseCreateRequest(BaseModel):
     @field_validator("date")
     @classmethod
     def validate_date(cls, value: str) -> str:
-        if not re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", value.strip()):
-            raise ValueError("Дата должна быть в формате ДД.ММ.ГГГГ")
+        parse_dmy(value)
         return value.strip()
 
 
@@ -1836,9 +1831,8 @@ class ExpenseUpdateRequest(BaseModel):
     def validate_date(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        if not re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", value):
-            raise ValueError("date должна быть в формате DD.MM.YYYY")
-        return value
+        parse_dmy(value)
+        return value.strip()
 
     @model_validator(mode="after")
     def require_at_least_one_field(self) -> ExpenseUpdateRequest:
@@ -2015,25 +2009,18 @@ class PiggyBankRepayRequest(BaseModel):
     workerId: str | None = None
     spentById: str | None = None
     spentByName: str | None = Field(default=None, max_length=120)
-    amount: float = Field(ge=1, le=10_000_000)
+    amount: Decimal = Field(ge=Decimal("0.01"), le=10_000_000, decimal_places=2)
     date: str = ""
     note: str = ""
     resourceGroup: str = Field(default="", pattern=r"^(wash|detailing|general)?$")
     clientRequestId: str | None = Field(default=None, max_length=64)
 
-    @field_validator("amount")
-    @classmethod
-    def validate_whole_rubles(cls, value: float) -> float:
-        if not float(value).is_integer():
-            raise ValueError("Сумма должна быть в целых рублях (без копеек)")
-        return value
-
     @field_validator("date")
     @classmethod
     def validate_date(cls, value: str) -> str:
         stripped = (value or "").strip()
-        if stripped and not re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", stripped):
-            raise ValueError("Дата должна быть в формате ДД.ММ.ГГГГ")
+        if stripped:
+            parse_dmy(stripped)
         return stripped
 
 
@@ -2069,11 +2056,20 @@ class PiggyBankDetailingBreakdown(BaseModel):
     additionalPiggy: float = 0
 
 
+class PiggyBankOwnPurchase(BaseModel):
+    id: str
+    title: str
+    amount: float
+    date: str
+    resourceGroup: str
+
+
 class PiggyBankSpenderDebt(BaseModel):
     spentById: str | None = None
     spentByName: str
     totalSpent: float = 0
     count: int = 0
+    purchases: list[PiggyBankOwnPurchase] = Field(default_factory=list)
 
 
 class PiggyNotCountedItem(BaseModel):
@@ -2099,6 +2095,7 @@ class PiggyNotCountedItem(BaseModel):
 
 
 class PiggyBankResponse(BaseModel):
+    serviceAccruals: dict[str, int] = Field(default_factory=dict)
     balance: float = 0
     transactions: list[PiggyBankTransactionPayload] = Field(default_factory=list)
     wash: PiggyBankWashBreakdown | None = None
@@ -2197,9 +2194,9 @@ class OwnerProfitShareItem(BaseModel):
 class OwnerProfitShareSummary(BaseModel):
     ownerId: str
     ownerName: str
-    totalAccrued: int = 0
-    totalPaid: int = 0
-    balanceToPay: int = 0
+    totalAccrued: float = 0
+    totalPaid: float = 0
+    balanceToPay: float = 0
     # True, если владелец выполняет заказы как мастер (extra_roles содержит worker).
     worksAsMaster: bool = False
     shares: list[OwnerProfitShareItem] = Field(default_factory=list)
@@ -2211,14 +2208,14 @@ class OwnerMasterRoleRequest(BaseModel):
 
 class OwnerSalaryDetailResponse(BaseModel):
     owners: list[OwnerProfitShareSummary] = Field(default_factory=list)
-    totalAccrued: int = 0
-    totalPaid: int = 0
-    totalBalanceToPay: int = 0
+    totalAccrued: float = 0
+    totalPaid: float = 0
+    totalBalanceToPay: float = 0
 
 
 class PayOwnerSalaryRequest(BaseModel):
     ownerId: str
-    amount: Decimal = Field(ge=1, le=10_000_000)
+    amount: Decimal = Field(ge=Decimal("0.01"), le=10_000_000, decimal_places=2)
     note: str = ""
     # Ключ идемпотентности выплаты владельцу: повторная отправка с тем же
     # ключом не создаёт вторую выплату, а возвращает результат первой.
@@ -2229,7 +2226,7 @@ class PayOwnerSalaryResponse(BaseModel):
     message: str
     payoutId: str
     expenseId: str
-    newBalance: int
+    newBalance: float
 
 
 class OverrideEarnedRequest(BaseModel):
@@ -2277,8 +2274,8 @@ class BookingTotalsWorkerItem(BaseModel):
 class BookingTotalsOwnerItem(BaseModel):
     ownerId: str
     ownerName: str
-    totalAccrued: int = 0
-    totalPaid: int = 0
+    totalAccrued: float = 0
+    totalPaid: float = 0
     bookingCount: int = 0
 
 class BookingTotalsPiggyItem(BaseModel):
@@ -2385,7 +2382,7 @@ class BookingMoneySplitDetail(BaseModel):
     piggyDepositAuto: int = 0
     ownersTotal: int = 0
     ownersTotalAuto: int = 0
-    ownerByOwner: dict[str, int] = Field(default_factory=dict)
+    ownerByOwner: dict[str, float] = Field(default_factory=dict)
     ownerByOwnerAuto: dict[str, int] = Field(default_factory=dict)
     masterPayType: str = ""
     masterPayValue: int = 0
@@ -2486,17 +2483,17 @@ class ArchivePayrollItem(BaseModel):
 class ArchiveOwnerItem(BaseModel):
     ownerId: str
     ownerName: str
-    totalAccrued: int = 0
-    totalPaid: int = 0
+    totalAccrued: float = 0
+    totalPaid: float = 0
     bookingCount: int = 0
 
 
 class ArchiveSummary(BaseModel):
     revenue: int = 0
     net: int = 0
-    totalIncome: int = 0
-    totalExpense: int = 0
-    profit: int = 0
+    totalIncome: float = 0
+    totalExpense: float = 0
+    profit: float = 0
     masterTotal: int = 0
     piggyDeposit: int = 0
     ownersAccrued: int = 0
@@ -2533,7 +2530,7 @@ class MoneyFlowDistributionWorkerItem(BaseModel):
 class MoneyFlowDistributionOwnerItem(BaseModel):
     ownerId: str | None = None
     ownerName: str
-    amount: int = 0
+    amount: float = 0
     status: str = "pending"
 
 
@@ -2558,7 +2555,7 @@ class MoneyFlowEntry(BaseModel):
     date: str
     time: str = ""
     title: str
-    amount: int = 0  # всегда положительная сумма операции
+    amount: float = 0  # всегда положительная сумма операции
     piggyAdjustmentAmount: float | None = None  # изменение остатка копилки со знаком
     counterparty: str = ""  # от кого пришли / кому выплачено
     method: str = ""  # cash | transfer | invoice | credit
@@ -2572,16 +2569,16 @@ class MoneyFlowEntry(BaseModel):
 
 class MoneyFlowSummary(BaseModel):
     # Приход денег за период
-    totalIn: int = 0
+    totalIn: float = 0
     bookingRevenue: int = 0  # выручка по завершённым оплаченным записям (наличные/перевод/счёт)
-    otherIncome: int = 0  # прочие доходы (без внутренних зеркал зарплат)
-    depositTopups: int = 0  # пополнения депозитов клиентов (предоплата)
+    otherIncome: float = 0  # прочие доходы (без внутренних зеркал зарплат)
+    depositTopups: float = 0  # пополнения депозитов клиентов (предоплата)
     # Выплаты и расходы из кассы за период
-    totalOut: int = 0
+    totalOut: float = 0
     workerPayouts: int = 0  # выплаты мастерам (расчёт зарплаты)
-    ownerPayouts: int = 0  # выплаты владельцам из долей прибыли
+    ownerPayouts: float = 0  # выплаты владельцам из долей прибыли
     advances: int = 0  # авансы (деньги выданы сразу)
-    expensesTotal: int = 0  # расходы (без зеркал премий/авансов)
+    expensesTotal: float = 0  # расходы (без зеркал премий/авансов)
     # Куда распределилась выручка по записям периода
     allocatedWorkers: int = 0
     allocatedPiggy: int = 0
@@ -2591,16 +2588,16 @@ class MoneyFlowSummary(BaseModel):
     bookingCount: int = 0
     entryCount: int = 0
     # Баланс кассы за период: пришло − вышло
-    cashBalance: int = 0
+    cashBalance: float = 0
 
 
 class MoneyFlowPersonItem(BaseModel):
     personId: str
     personName: str
     role: str  # worker | owner
-    accrued: int = 0  # начислено / распределено
-    paid: int = 0  # фактически выплачено
-    balance: int = 0  # остаток к выплате
+    accrued: float = 0  # начислено / распределено
+    paid: float = 0  # фактически выплачено
+    balance: float = 0  # остаток к выплате
 
 
 class MoneyFlowResponse(BaseModel):
@@ -2686,6 +2683,11 @@ class DepositWashRequest(BaseModel):
     workerName: str = ""
     workerPercent: int = Field(default=0, ge=0, le=100)
 
+    @field_validator("date")
+    @classmethod
+    def normalize_wash_date(cls, value: str) -> str:
+        return parse_date_param(value.strip()).strftime("%d.%m.%Y") if value.strip() else ""
+
     @model_validator(mode="after")
     def validate_vehicle(self) -> DepositWashRequest:
         if not self.car.strip() and not self.plate.strip():
@@ -2753,7 +2755,7 @@ class DepositMonthBreakdown(BaseModel):
     washTotal: float = 0
     washCount: int = 0
     subscription: float = 0
-    washLimit: int = 0
+    washLimit: int | None = None
     carriedWashes: int = 0
     topUp: float = 0
     adjust: float = 0
@@ -2936,10 +2938,13 @@ class AuditLogPayload(BaseModel):
     createdAt: datetime
     actorId: str = ""
     actorRole: str = ""
+    actorName: str | None = None
     action: str
     objectType: str | None = None
     objectId: str | None = None
     detail: str = ""
+    canRestore: bool = False
+    restoredAt: datetime | None = None
 
 
 class AuditLogListPayload(BaseModel):

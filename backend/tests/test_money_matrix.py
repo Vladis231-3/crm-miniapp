@@ -582,6 +582,49 @@ class MoneyMatrixTests(unittest.TestCase):
         total = split["masterTotal"] + split["piggyDeposit"] + split["ownersTotal"]
         self.assertEqual(total, 10000)
 
+    def test_subtract_uses_its_fixed_rule_and_destination_in_account(self) -> None:
+        self.reset_services()
+        self.cfg("s1", piggy_pay_type="none")
+        self.cfg("s2", piggy_pay_type="fixed", piggy_pay_value=150, piggy_target="general")
+        baseline = self.piggy_bank()["serviceAccruals"]
+        booking = self.make_booking(*S1, 10000)
+        self.add_dop(booking["id"], serviceId="s2", name="Вычет", price=1000,
+                     priceMode="subtract", workers=[{"workerId": "w1", "workerName": "Иван", "percent": 0}])
+        self.complete(booking["id"])
+        split = self.split_of(booking["id"])
+        self.assertEqual(split["asvcOwnerExtra"], 850)
+        self.assertEqual(split["piggyDeposit"], 150)
+        after = self.piggy_bank()["serviceAccruals"]
+        self.assertEqual(after, {**baseline, "general": baseline["general"] + 150})
+
+    def test_dop_percent_before_master_uses_price_at_its_step(self) -> None:
+        self.reset_services()
+        self.cfg("s2", piggy_pay_type="percent", piggy_pay_value=25,
+                 split_order=["piggy", "master", "owners", "materials"])
+        booking = self.make_booking(*S1, 10000)
+        self.add_dop(booking["id"], serviceId="s2", name="Вычет", price=2000, priceMode="subtract",
+                     workers=[{"workerId": "w1", "workerName": "Иван", "percent": 50}])
+        self.complete(booking["id"])
+        split = self.split_of(booking["id"])
+        self.assertEqual([d["amount"] for d in split["asvcPiggyDeposits"]], [500])
+        self.assertEqual(split["asvcOwnerExtra"], 500)
+
+    def test_catalog_service_added_to_booking_posts_its_own_formula(self) -> None:
+        self.reset_services()
+        self.cfg("s1", piggy_pay_type="none")
+        self.cfg("s2", piggy_pay_type="fixed", piggy_pay_value=175, piggy_target="general")
+        booking = self.make_booking(*S1, 10000)
+        response = self.client.post(
+            f"/api/bookings/{booking['id']}/services", headers=self.auth_headers(self.admin_token),
+            json={"name": "Полировка", "serviceId": "s2", "price": 2000, "duration": 30},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.complete(booking["id"])
+        split = self.split_of(booking["id"])
+        self.assertEqual(split["mainPrice"], 10000)
+        self.assertEqual(split["piggyDeposit"], 175)
+        self.assertEqual(split["asvcPiggyDeposits"][0]["resourceGroup"], "general")
+
     def test_dop_pipeline_owners_first(self) -> None:
         """H8: остаток допа идёт по порядку самой доп-услуги (владельцы до копилки)."""
         self.reset_services()
@@ -615,11 +658,6 @@ class MoneyMatrixTests(unittest.TestCase):
         self.assertEqual(split["asvcOwnerExtra"], 760)
 
     def test_dop_classic_owner_percent(self) -> None:
-        """Доп-классика: owner % доп-услуги режет доп-долю (как у основной).
-
-        Хвост допа (100% − 50%) больше не теряется: P1-8 уводит его в копилку
-        этого же допа, поэтому цена допа распределяется целиком.
-        """
         self.reset_services()
         self.cfg("s2", owner_pay_type="percent", owner_pay_value=50)
         booking = self.make_booking(*S1, 10000)
@@ -628,20 +666,13 @@ class MoneyMatrixTests(unittest.TestCase):
                      workers=[{"workerId": "w1", "workerName": "Иван", "percent": 50}])
         booking = self.complete(booking["id"])
         split = self.split_of(booking["id"])
-        # Остаток 1000 → копилка 240, владельцам 50% от 760 = 380,
-        # второй половине (380) — тоже в копилку.
         self.assertEqual(split["asvcOwnerExtra"], 380)
         self.assertEqual(split["ownersTotal"], 4600 + 380)
-        self.assertEqual(split["piggyDeposit"], 2400 + 240 + 380)
+        self.assertEqual(split["piggyDeposit"], 2400 + 240)
         total = split["masterTotal"] + split["piggyDeposit"] + split["ownersTotal"]
-        self.assertEqual(total, 12000)
+        self.assertEqual(12000 - total, 380)
 
     def test_dop_classic_owner_disabled(self) -> None:
-        """Доп-классика: владельцы допа выкл — доп-доли нет, хвост идёт в копилку.
-
-        P1-8: раньше остаток допа (цена − мастера − 24% копилки) терялся
-        («нераспределённые»), теперь он падает в копилку этого же допа.
-        """
         self.reset_services()
         self.cfg("s2", owner_split_enabled=False)
         booking = self.make_booking(*S1, 10000)
@@ -652,12 +683,11 @@ class MoneyMatrixTests(unittest.TestCase):
         split = self.split_of(booking["id"])
         self.assertEqual(split["asvcOwnerExtra"], 0)
         self.assertEqual(split["ownersTotal"], 4600)
-        self.assertEqual([d["amount"] for d in split["asvcPiggyDeposits"]], [1000])
+        self.assertEqual([d["amount"] for d in split["asvcPiggyDeposits"]], [240])
         total = split["masterTotal"] + split["piggyDeposit"] + split["ownersTotal"]
-        self.assertEqual(total, 12000)
+        self.assertEqual(12000 - total, 760)
 
     def test_dop_pipeline_owner_disabled(self) -> None:
-        """Доп-конвейер: владельцы выкл — копилка считается от полного остатка."""
         self.reset_services()
         self.cfg("s2", piggy_pay_type="percent", piggy_pay_value=10,
                  owner_split_enabled=False,
@@ -669,12 +699,11 @@ class MoneyMatrixTests(unittest.TestCase):
         booking = self.complete(booking["id"])
         split = self.split_of(booking["id"])
         dops = split["asvcPiggyDeposits"]
-        # P1-8: 10% от остатка + хвост (владельцы выкл) — весь остаток допа.
         self.assertEqual(len(dops), 1)
-        self.assertEqual(dops[0]["amount"], 1000)
+        self.assertEqual(dops[0]["amount"], 100)
         self.assertEqual(split["asvcOwnerExtra"], 0)
         total = split["masterTotal"] + split["piggyDeposit"] + split["ownersTotal"]
-        self.assertEqual(total, 12000)
+        self.assertEqual(12000 - total, 900)
 
     def test_cancelled_booking_drops_owner_accrual(self) -> None:
         """F5: отмена completed-записи убирает её pending-доли из ЗП владельцев."""

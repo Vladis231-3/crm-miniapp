@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import { AlertCircle, Box, History, Plus, X } from 'lucide-react';
 import { useApp, type StockCategory } from '../../../context/AppContext';
-import { Button, Dialog, FormRow, Input, Money, Sheet, StatTile, Textarea, toast } from '../../atmosfera';
+import { Button, Dialog, FormRow, Input, Money, Sheet, toast } from '../../atmosfera';
 
 const STOCK_UNITS = ['шт', 'мл', 'л', 'г', 'кг', 'уп.', 'компл'];
 
@@ -109,6 +109,7 @@ export function AdminStockPage() {
   const [showCategoryManager, setShowCategoryManager] = useState(false);
   const [showWriteOff, setShowWriteOff] = useState<string | null>(null);
   const [writeOffQty, setWriteOffQty] = useState('1');
+  const [writingOff, setWritingOff] = useState(false);
   const [writeOffHistory, setWriteOffHistory] = useState<any[]>([]);
   const [showWriteOffHistory, setShowWriteOffHistory] = useState(false);
   const [stockForm, setStockForm] = useState<StockForm>(EMPTY_STOCK_FORM);
@@ -145,14 +146,24 @@ export function AdminStockPage() {
     toast({ type: 'success', title: `Товар "${stockForm.name}" добавлен на склад` });
   };
 
-  const handleWriteOff = () => {
-    if (!showWriteOff) return;
-    const item = stockItems.find((s) => s.id === showWriteOff);
-    if (!item) return;
-    writeOffStock(showWriteOff, Number(writeOffQty.replace(',', '.')));
-    setShowWriteOff(null);
-    setWriteOffQty('1');
-    toast({ type: 'success', title: `Списано: ${item.name}  -  ${writeOffQty} ${item.unit}` });
+  const handleWriteOff = async () => {
+    if (!showWriteOff || writingOff) return;
+    const qty = Number(writeOffQty.replace(',', '.'));
+    if (!Number.isFinite(qty) || qty <= 0) {
+      toast({ type: 'error', title: 'Введите количество больше нуля' });
+      return;
+    }
+    setWritingOff(true);
+    try {
+      await writeOffStock(showWriteOff, qty);
+      setShowWriteOff(null);
+      setWriteOffQty('1');
+      toast({ type: 'success', title: 'Остаток товара обновлён' });
+    } catch (error) {
+      toast({ type: 'error', title: error instanceof Error ? error.message : 'Не удалось списать товар' });
+    } finally {
+      setWritingOff(false);
+    }
   };
 
   const glass = 'border border-border bg-[var(--card)]';
@@ -615,7 +626,7 @@ export function AdminStockPage() {
             <Button variant="secondary" className="flex-1" onClick={() => setShowWriteOff(null)}>
               Отмена
             </Button>
-            <Button variant="danger" className="flex-1" onClick={handleWriteOff}>
+            <Button variant="danger" className="flex-1" onClick={handleWriteOff} disabled={writingOff}>
               Списать
             </Button>
           </>

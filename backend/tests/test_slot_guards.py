@@ -475,6 +475,22 @@ class SlotGuardTests(unittest.TestCase):
             )
         self.assertEqual(count, 1)
 
+
+    def test_manual_stock_writeoff_logs_actual_quantity(self) -> None:
+        headers = {"Authorization": self.admin_token}
+        item = self.client.post("/api/stock-items", headers=headers, json={
+            "name": "Химия", "qty": 2, "unit": "л", "unitPrice": 100, "category": "Химия",
+        })
+        self.assertEqual(item.status_code, 200, item.text)
+        item_id = item.json()["id"]
+        writeoff = self.client.post(f"/api/stock-items/{item_id}/write-off", headers=headers, json={"qty": 5})
+        self.assertEqual(writeoff.status_code, 200, writeoff.text)
+        self.assertEqual(writeoff.json()["qty"], 0)
+        history = self.client.get("/api/stock/write-off-history", headers=headers)
+        self.assertEqual(history.status_code, 200, history.text)
+        entries = [row for row in history.json() if row["stockItemId"] == item_id]
+        self.assertEqual([(row["qty"], row["totalCost"]) for row in entries], [(2, 200)])
+
     def test_stock_writeoff_clamp_preserved(self) -> None:
         from app.database import SessionLocal
         from app.models import StockItem

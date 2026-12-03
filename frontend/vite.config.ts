@@ -1,4 +1,5 @@
 import { defineConfig } from 'vite'
+import { mkdirSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import path from 'path'
 import { promisify } from 'node:util'
@@ -10,6 +11,20 @@ const gzipFile = promisify(gzip)
 
 export default defineConfig({
   plugins: [
+    {
+      name: 'windows-build-temp',
+      apply: 'build',
+      config() {
+        if (process.platform !== 'win32') return
+
+        // Large esbuild transforms pass input through a temporary file. Keep it
+        // in the workspace so esbuild can remove it under Windows integrity rules.
+        const buildTemp = path.resolve(__dirname, 'node_modules/.cache/build-temp')
+        mkdirSync(buildTemp, { recursive: true })
+        process.env.TEMP = buildTemp
+        process.env.TMP = buildTemp
+      },
+    },
     {
       name: 'precompress-frontend-assets',
       apply: 'build',

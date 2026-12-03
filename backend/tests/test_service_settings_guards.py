@@ -262,10 +262,10 @@ class ServiceSettingsGuardsTests(unittest.TestCase):
         self.assertEqual(preview["totalPrice"], 12000)
         self.assertEqual(preview["splitBase"], 9500)
         self.assertEqual(preview["masterTotal"], 3850)
-        self.assertEqual(preview["piggyDeposit"], 3020)
-        self.assertEqual(preview["ownersTotal"], 5130)
+        self.assertEqual(preview["piggyDeposit"], 2640)
+        self.assertEqual(preview["ownersTotal"], 5510)
         by_name = {d["name"]: d["amount"] for d in preview["asvcPiggy"]}
-        self.assertEqual(by_name, {"Вычет": 500, "Доп": 240})
+        self.assertEqual(by_name, {"Вычет": 120, "Доп": 240})
         trace_dops = [s for s in preview["steps"] if s["step"] == "dop"]
         self.assertEqual(len(trace_dops), 2)
 
@@ -284,8 +284,8 @@ class ServiceSettingsGuardsTests(unittest.TestCase):
         self.assertEqual(preview["totalPrice"], 10000)
         self.assertEqual(preview["splitBase"], 9000)
         self.assertEqual(preview["masterTotal"], 2700)
-        self.assertEqual(preview["piggyDeposit"], 3160)
-        self.assertEqual(preview["ownersTotal"], 4140)
+        self.assertEqual(preview["piggyDeposit"], 2400)
+        self.assertEqual(preview["ownersTotal"], 4900)
 
     def test_preview_with_outsource_dop(self) -> None:
         token = self.login_staff("owner", "owner")

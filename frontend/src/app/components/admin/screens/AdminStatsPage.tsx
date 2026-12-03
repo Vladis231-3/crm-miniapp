@@ -118,12 +118,12 @@ export function AdminStatsPage() {
     () =>
       (
         [
-          ['Наличные', true, 'cash', 'var(--status-success)'],
-          ['Перевод', true, 'transfer', 'var(--primary-600)'],
-          ['По счёту', true, 'invoice', 'var(--primary-800)'],
+          ['Наличные', 'cash', 'var(--status-success)'],
+          ['Перевод', 'transfer', 'var(--primary-600)'],
+          ['По счёту', 'invoice', 'var(--primary-800)'],
         ] as const
       )
-        .map(([name, settled, type, color]) => ({
+        .map<{ name: string; value: number; color: string }>(([name, type, color]) => ({
           name,
           value: filtered.filter((b) => b.paymentSettled && b.paymentType === type).length,
           color,

@@ -365,6 +365,60 @@ def upgrade_booking_cancel_reason() -> str:
     return "applied"
 
 
+def upgrade_deposit_month_wash_snapshot() -> str:
+    """Add nullable counts to closed months without guessing the historical plan."""
+    from sqlalchemy import inspect
+
+    from .database import engine
+
+    inspector = inspect(engine)
+    if not inspector.has_table("deposit_months"):
+        return "applied"
+    columns = {column["name"] for column in inspector.get_columns("deposit_months")}
+    with engine.begin() as connection:
+        for column in ("wash_limit", "wash_count"):
+            if column not in columns:
+                connection.exec_driver_sql(f"ALTER TABLE deposit_months ADD COLUMN {column} INTEGER")
+    return "applied"
+
+
+def upgrade_payment_accounting() -> str:
+    """Identify historical owner-share payouts and normalize deposit booking dates."""
+    from sqlalchemy import inspect, text
+
+    from .database import engine
+    from .date_utils import parse_date_param
+
+    inspector = inspect(engine)
+    with engine.begin() as connection:
+        if inspector.has_table("payroll_entries"):
+            columns = {c["name"] for c in inspector.get_columns("payroll_entries")}
+            if "is_owner_distribution" not in columns:
+                connection.exec_driver_sql(
+                    "ALTER TABLE payroll_entries ADD COLUMN is_owner_distribution BOOLEAN NOT NULL DEFAULT FALSE"
+                )
+            if inspector.has_table("expenses"):
+                connection.execute(text(
+                    "UPDATE payroll_entries SET is_owner_distribution = TRUE WHERE kind = 'payout' "
+                    "AND expense_id IN (SELECT id FROM expenses WHERE title LIKE 'ЗП владельца: %')"
+                ))
+        if inspector.has_table("deposit_transactions"):
+            rows = connection.execute(text(
+                "SELECT id, booking_id, date FROM deposit_transactions "
+                "WHERE transaction_type = 'wash_deduction' AND date LIKE '____-__-__'"
+            )).all()
+            for txn_id, booking_id, old_date in rows:
+                try:
+                    normalized = parse_date_param(old_date).strftime("%d.%m.%Y")
+                except ValueError:
+                    continue
+                connection.execute(text("UPDATE deposit_transactions SET date=:day WHERE id=:id"),
+                                   {"day": normalized, "id": txn_id})
+                connection.execute(text("UPDATE bookings SET date=:day WHERE id=:id AND date=:old"),
+                                   {"day": normalized, "id": booking_id, "old": old_date})
+    return "applied"
+
+
 EXTRA_MIGRATIONS: list[tuple[str, Callable[[], str | None]]] = [
     (SLOT_UNIQUE_ID, upgrade_slot_unique_index),
     (OPKEY_ID, upgrade_op_keys),
@@ -373,4 +427,6 @@ EXTRA_MIGRATIONS: list[tuple[str, Callable[[], str | None]]] = [
     ("2026-09-27-booking-split-snapshot-005", upgrade_booking_money_split_snapshot),
     ("2026-11-04-booking-main-outsource-006", upgrade_booking_main_outsource),
     ("2026-11-11-booking-cancel-reason-007", upgrade_booking_cancel_reason),
+    ("2026-11-29-deposit-month-wash-snapshot-008", upgrade_deposit_month_wash_snapshot),
+    ("2026-11-29-payment-accounting-009", upgrade_payment_accounting),
 ]

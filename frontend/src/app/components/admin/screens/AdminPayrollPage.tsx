@@ -399,7 +399,7 @@ export function AdminPayrollPage() {
                   return (
                   <div key={entry.id} className={`${glass} rounded-xl p-3`}>
                     <div className="flex items-center justify-between gap-3">
-                      <div className="text-sm font-medium">{payrollKindLabel(entry.kind, entry.note)}</div>
+                      <div className="text-sm font-medium">{entry.kindLabel ?? payrollKindLabel(entry.kind, entry.note)}</div>
                       <div className="text-sm font-semibold tabular-nums">{entry.amount > 0 ? '+' : ''}{entry.amount.toLocaleString('ru')} ₽</div>
                     </div>
                     <div className={`mt-1 text-[11px] ${sub}`}>

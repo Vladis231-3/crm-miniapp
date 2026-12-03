@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { apiRequest } from '../../api';
-import type { ContentData, ContentService } from '../../context/AppContext';
+import type { ContentData } from '../../context/AppContext';
 import { Navbar } from './Navbar';
 import { Hero } from './Hero';
 import { StudioInfo } from './StudioInfo';
@@ -13,7 +13,6 @@ import { Footer } from './Footer';
 export function LandingPage() {
   const [content, setContent] = useState<ContentData | null>(null);
   const [selectedService, setSelectedService] = useState<string>('');
-  const contactRef = { current: null } as React.RefObject<HTMLElement>;
 
   useEffect(() => {
     apiRequest<ContentData>('/api/content')

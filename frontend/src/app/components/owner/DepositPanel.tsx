@@ -70,7 +70,7 @@ function txnMonthOf(dateStr: string): string {
 }
 
 function formatMoney(value: number): string {
-  return `${Math.round(value).toLocaleString('ru-RU')} ₽`;
+  return `${value.toLocaleString('ru-RU', { maximumFractionDigits: 2 })} ₽`;
 }
 
 function planLabel(plan: string): string {
@@ -741,7 +741,7 @@ export function DepositPanel({ onBack }: DepositPanelProps) {
                           </div>
                           <div className={`text-xs ${sub}`}>
                             {row.washCount} моек · {formatMoney(row.washTotal)}
-                            {row.washLimit > 0 ? ` · лимит ${row.washLimit}` : ''}
+                            {(row.washLimit ?? 0) > 0 ? ` · лимит ${row.washLimit}` : ''}
                             {row.carriedWashes > 0 ? ` · перенос ${row.carriedWashes}` : ''}
                           </div>
                         </div>

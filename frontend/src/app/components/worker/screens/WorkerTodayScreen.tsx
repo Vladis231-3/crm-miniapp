@@ -112,7 +112,7 @@ export function WorkerTodayScreen({
       </section>
 
       <motion.div key="today" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="px-4 py-4">
-        <CarSearch workerId={workerId} />
+        <CarSearch workerId={workerId} onOpenTask={onOpenTask} />
         {tasks.length === 0 ? (
           <div className="rounded-2xl border border-border bg-[var(--card)] p-8 text-center">
             <Clock size={36} strokeWidth={1.75} className="mx-auto mb-3 text-[var(--fg-muted,#8A91A0)]" aria-hidden />

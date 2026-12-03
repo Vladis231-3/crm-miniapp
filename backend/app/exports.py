@@ -87,7 +87,7 @@ PAYMENT_LABELS = {
 
 PIGGY_TYPE_LABELS = {
 
-    "deposit_24percent": "Вклад 24% от заказа",
+    "deposit_24percent": "Начисление за услугу",
 
     "material_withdrawal": "Снятие на материалы",
 
@@ -452,13 +452,16 @@ def build_owner_summary_report(
 
         lines.append(f"Доп. доходы: {_format_money(total_incomes)}")
 
-    if period_expenses or period_incomes:
+    from .main import _booking_outsource_total
+
+    outsource_total = sum(_booking_outsource_total(booking) for booking in completed)
+    if period_expenses or period_incomes or outsource_total:
 
         total_exp = sum(e.amount for e in period_expenses)
 
         total_inc = sum(i.amount for i in period_incomes)
 
-        profit = revenue + total_inc - total_exp
+        profit = revenue + total_inc - total_exp - outsource_total
 
         lines.append(f"Прибыль: {_format_money(profit)}")
 
@@ -831,10 +834,10 @@ def _build_owner_summary_export_data(
     # а не «цена × процент». Ленивый импорт — exports импортируется из main.
     earned_by_booking: dict[str, dict[str, int]] = {}
     if db is not None:
-        from .main import _booking_money_split
+        from .main import _booking_split_auto
 
         for _booking in completed:
-            _split = _booking_money_split(db, _booking, complaints_by_worker)
+            _split = _booking_split_auto(db, _booking, complaints_by_worker)
             earned_by_booking[_booking.id] = _split["master_by_worker"]
 
     unique_boxes = {booking.box.strip() for booking in bookings if booking.box.strip()}
@@ -2293,7 +2296,7 @@ def _build_export_data(
 ) -> OwnerExportData:
 
     # Ленивый импорт, чтобы избежать циклического импорта с main (main импортирует exports на верхнем уровне).
-    from .main import _booking_money_split, is_fixed_master_service
+    from .main import _booking_split_auto, _booking_outsource_total, is_fixed_master_service
 
     generated_at = datetime.now().astimezone()
 
@@ -2315,9 +2318,8 @@ def _build_export_data(
 
     total_incomes = sum(i.amount for i in incomes)
 
-    # Прибыль = выручка + доп. доходы - расходы (согласовано с Telegram-отчётом)
-
-    profit = revenue + total_incomes - total_expenses
+    outsource_total = sum(_booking_outsource_total(booking) for booking in completed)
+    profit = revenue + total_incomes - total_expenses - outsource_total
 
     margin = round((profit / (revenue + total_incomes)) * 100) if (revenue + total_incomes) else 0
 
@@ -2447,7 +2449,7 @@ def _build_export_data(
     earned_by_booking: dict[str, dict[str, int]] = {}
     if db is not None:
         for _booking in completed:
-            _split = _booking_money_split(db, _booking, complaints_by_worker)
+            _split = _booking_split_auto(db, _booking, complaints_by_worker)
             earned_by_booking[_booking.id] = _split["master_by_worker"]
 
 

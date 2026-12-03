@@ -679,6 +679,41 @@ class BookingLogicTests(unittest.TestCase):
         payload = client_response.json()
         self.assertEqual(payload["box"], "Бокс 2")
 
+
+    def test_rental_quote_matches_server_booking_price(self) -> None:
+        from app.database import SessionLocal
+        from app.models import Box, Service
+        from sqlalchemy import select
+
+        with SessionLocal() as db:
+            svc = db.get(Service, "s1")
+            svc.category = "Аренда бокса"
+            svc.price = 500
+            for box in db.scalars(select(Box).where(Box.resource_group == svc.resource_group)):
+                box.price_per_hour = 800
+            db.commit()
+
+        token, client_id = self.login_client(name="Alice", phone="+7 (999) 222-33-44")
+        headers = self.auth_headers(token)
+        day = datetime.now() + timedelta(days=1)
+        if day.weekday() == 6:
+            day += timedelta(days=1)
+        date = day.strftime("%d.%m.%Y")
+        response = self.client.get("/api/bookings/availability", headers=headers,
+                                   params={"date": date, "duration": 120, "serviceId": "s1"})
+        self.assertEqual(response.status_code, 200, response.text)
+        slot = next(slot for slot in response.json()["slots"] if slot["available"])
+        self.assertEqual(slot["rentalPrice"], 1600)
+        booking = self.client.post("/api/bookings", headers=headers, json={
+            "clientId": client_id, "clientName": "Alice", "clientPhone": "+7 (999) 222-33-44",
+            "service": "Аренда бокса", "serviceId": "s1", "date": date, "time": slot["time"],
+            "duration": 120, "price": 1000, "status": "admin_review", "workers": [],
+            "box": slot["rentalBox"], "paymentType": "cash",
+        })
+        self.assertEqual(booking.status_code, 200, booking.text)
+        self.assertEqual(booking.json()["price"], slot["rentalPrice"])
+        self.assertEqual(booking.json()["box"], slot["rentalBox"])
+
     def test_client_booking_rejected_when_no_box_free(self) -> None:
         admin_token = self.login_staff("admin", "admin")
         booking_date = self.next_active_date()

@@ -103,7 +103,7 @@ class MainOutsourceTests(unittest.TestCase):
         return day.strftime("%d.%m.%Y")
 
     def create(self, price: int = 20000, *, outsource: int | None = 16000, outsourcer: str | None = None,
-               time: str = "10:00", date: str | None = None, expect: int = 200) -> dict:
+               time: str = "10:00", date: str | None = None, expect: int = 200, workers: list[dict] | None = None) -> dict:
         body: dict = {
             "clientId": "",
             "clientName": "Стекло Клиент",
@@ -115,7 +115,7 @@ class MainOutsourceTests(unittest.TestCase):
             "duration": 30,
             "price": price,
             "status": "scheduled",
-            "workers": [{"workerId": "w1", "workerName": "Иван", "percent": 30}],
+            "workers": workers if workers is not None else [{"workerId": "w1", "workerName": "Иван", "percent": 30}],
             "box": "Бокс 1",
             "paymentType": "cash",
             "car": "Lada Vesta",
@@ -159,6 +159,87 @@ class MainOutsourceTests(unittest.TestCase):
         return response.json()["id"]
 
     # ── Расчёт ──
+
+
+    def test_fixed_worker_and_service_pool_share_one_budget(self) -> None:
+        self.set_service(master_pay_type="fixed", master_pay_value=600, piggy_pay_type="rest")
+        booking = self.create(price=1000, outsource=None, workers=[
+            {"workerId": "w2", "workerName": "Пётр", "percent": 30},
+            {"workerId": "w1", "workerName": "Иван", "percent": 0, "payType": "fixed", "fixedAmount": 600},
+        ])
+        self.complete(booking["id"])
+        detail = self.client.get(f"/api/owner/bookings/{booking['id']}/money-split", headers=self.owner)
+        self.assertEqual(detail.status_code, 200, detail.text)
+        self.assertEqual(detail.json()["masterByWorker"], {"w1": 600, "w2": 400})
+        self.assertEqual(detail.json()["masterTotal"], 1000)
+
+    def test_additional_service_rounding_respects_its_total(self) -> None:
+        booking = self.create(price=2000, outsource=None)
+        response = self.client.post(f"/api/bookings/{booking['id']}/additional-services", headers=self.admin, json={
+            "name": "Доп", "price": 1001, "duration": 30, "workers": [
+                {"workerId": "w1", "workerName": "Иван", "percent": 50},
+                {"workerId": "w2", "workerName": "Пётр", "percent": 50},
+            ],
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        self.complete(booking["id"])
+        detail = self.client.get(f"/api/owner/bookings/{booking['id']}/money-split", headers=self.owner)
+        self.assertEqual(detail.status_code, 200, detail.text)
+        split = detail.json()
+        self.assertEqual(sorted(worker["earned"] for worker in split["asvcWorkers"]), [500, 501])
+        self.assertEqual(split["masterTotal"] + split["piggyDeposit"] + split["ownersTotal"], 3001)
+
+    def test_preview_uses_draft_material_cost(self) -> None:
+        response = self.client.post("/api/settings/services/split-preview", headers=self.owner, json={
+            "service": {"id": "draft", "name": "Услуга", "category": "Мойка",
+                        "materialConsumption": 300, "piggyPayType": "rest"},
+            "samplePrice": 1000, "samplePercent": 0,
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()
+        self.assertEqual((result["materialsCost"], result["splitBase"], result["piggyDeposit"]), (300, 700, 700))
+
+    def test_export_profit_excludes_outsource(self) -> None:
+        from io import BytesIO
+        from openpyxl import load_workbook
+
+        day = self.active_date()
+        booking = self.create(price=1000, outsource=900, date=day)
+        self.complete(booking["id"])
+        filters = {"date_from": day, "date_to": day}
+        wallet = self.client.get("/api/owner/wallet", headers=self.owner, params=filters)
+        self.assertEqual(wallet.json()["profit"], 100)
+        report = self.client.get("/api/owner/exports/report", headers=self.owner, params=filters)
+        self.assertEqual(report.status_code, 200, report.text if not report.is_success else "")
+        with BytesIO(report.content) as contents:
+            book = load_workbook(contents, read_only=True, data_only=True)
+            try:
+                values = [row[1] for sheet in book for row in sheet.values if row[0] == "Прибыль"]
+                self.assertEqual(values, ["100 руб."])
+            finally:
+                book.close()
+
+    def test_archive_includes_additional_revenue_and_preserves_expense_cents(self) -> None:
+        day = self.active_date()
+        booking = self.create(price=1000, outsource=None, date=day)
+        response = self.client.post(f"/api/bookings/{booking['id']}/additional-services", headers=self.admin, json={
+            "name": "Доп", "price": 500, "duration": 30,
+            "workers": [{"workerId": "w1", "workerName": "Иван", "percent": 0}],
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        self.complete(booking["id"])
+        expense = self.client.post("/api/expenses", headers=self.owner, json={
+            "amount": 10.75, "title": "Расход", "category": "Прочее", "date": day,
+        })
+        self.assertEqual(expense.status_code, 200, expense.text)
+        self.assertEqual(expense.json()["amount"], 10.75)
+        archive = self.client.get("/api/owner/archive", headers=self.owner, params={"date_from": day, "date_to": day})
+        self.assertEqual(archive.status_code, 200, archive.text)
+        data = archive.json()
+        self.assertEqual(data["summary"]["net"], 1500)
+        self.assertEqual(data["summary"]["profit"], 1489.25)
+        self.assertEqual(data["summary"]["totalExpense"], 10.75)
+        self.assertEqual(data["expenses"][0]["amount"], 10.75)
 
     def test_voice_message_example(self) -> None:
         """20 000 − 16 000 = 4 000: мастер 40 %, копилка 24 %, остальное владельцам."""

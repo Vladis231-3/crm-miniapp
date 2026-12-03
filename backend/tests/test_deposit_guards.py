@@ -280,5 +280,44 @@ class DepositGuardTests(unittest.TestCase):
         self.assertIn("2026-10-01-deposit-month-numeric-004", ids)
 
 
+def test_closed_month_snapshot_upgrade_on_existing_baseline(tmp_path):
+    from unittest.mock import patch
+
+    from sqlalchemy import create_engine
+
+    from app.migrations_extra import EXTRA_MIGRATIONS
+    from app.runtime_migrations import run_startup_migrations
+
+    engine = create_engine("sqlite:///:memory:")
+    version = "2026-11-29-deposit-month-wash-snapshot-008"
+    try:
+        with engine.begin() as connection:
+            connection.exec_driver_sql(
+                "CREATE TABLE deposit_months (id VARCHAR PRIMARY KEY, subscription NUMERIC)"
+            )
+            connection.exec_driver_sql("INSERT INTO deposit_months VALUES ('closed-nov', 4000)")
+        run_startup_migrations(lambda: None, engine=engine, lock_dir=tmp_path)
+
+        def unexpected_baseline():
+            raise AssertionError("The recorded baseline must be skipped")
+
+        extras = [(key, upgrade) for key, upgrade in EXTRA_MIGRATIONS if key == version]
+        with patch("app.database.engine", engine):
+            result = run_startup_migrations(
+                unexpected_baseline, engine=engine, lock_dir=tmp_path, extra_migrations=extras,
+            )
+            assert result["applied"] == [version]
+            replay = run_startup_migrations(
+                unexpected_baseline, engine=engine, lock_dir=tmp_path, extra_migrations=extras,
+            )
+            assert replay["status"] == "skipped"
+        with engine.connect() as connection:
+            assert connection.exec_driver_sql(
+                "SELECT subscription, wash_limit, wash_count FROM deposit_months WHERE id = 'closed-nov'"
+            ).one() == (4000, None, None)
+    finally:
+        engine.dispose()
+
+
 if __name__ == "__main__":
     unittest.main()

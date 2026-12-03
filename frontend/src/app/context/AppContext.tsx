@@ -124,6 +124,7 @@ export interface PayrollEntry {
   id: string;
   workerId: string;
   kind: PayrollEntryKind;
+  kindLabel?: string | null;
   amount: number;
   note: string;
   createdAt: Date;
@@ -139,6 +140,7 @@ export interface WorkerPayrollBooking {
   date: string;
   time: string;
   price: number;
+  earned: number;
   percent: number | '';
   car?: string;
   plate?: string;
@@ -257,6 +259,8 @@ export interface BookingSlotAvailability {
   available: boolean;
   freeBoxes: number;
   occupiedBoxes: number;
+  rentalBox?: string | null;
+  rentalPrice?: number | null;
 }
 
 export type BookingCreateInput = Omit<Booking, 'id' | 'createdAt' | 'services' | 'additionalServices' | 'materials' | 'materialsWrittenOff'> & {
@@ -506,7 +510,7 @@ export interface DepositMonthBreakdown {
   washTotal: number;
   washCount: number;
   subscription: number;
-  washLimit: number;
+  washLimit: number | null;
   carriedWashes: number;
   topUp: number;
   adjust: number;

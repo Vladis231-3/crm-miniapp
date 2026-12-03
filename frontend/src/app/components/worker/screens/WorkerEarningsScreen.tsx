@@ -5,6 +5,8 @@ import { useApp } from '../../../context/AppContext';
 import { apiRequest } from '../../../api';
 import { COMPLAINT_THRESHOLD, isComplaintActive, getComplaintPenaltyState } from '../../../utils/complaints';
 import { isFixedMasterService, formatFixedMasterAmount } from '../../ui/utils';
+import { BookingSearchField } from '../../shared/BookingSearchField';
+import { searchBookings } from '../../../utils/bookingSearch';
 import { EarningsCalendar } from '../shared/EarningsCalendar';
 import { Money, StatTile } from '../../atmosfera';
 
@@ -56,17 +58,20 @@ export function WorkerEarningsScreen({ workerId, onSelectBooking }: WorkerEarnin
   const [salaryDetail, setSalaryDetail] = useState<any>(null);
   const [earningsViewMode, setEarningsViewMode] = useState<'calendar' | 'list'>('calendar');
   const [selectedCalDate, setSelectedCalDate] = useState<string | null>(null);
+  const [bookingQuery, setBookingQuery] = useState('');
+  const [breakdownQuery, setBreakdownQuery] = useState('');
+  const searching = Boolean(bookingQuery.trim());
+  const visibleBookings = searchBookings(salaryDetail?.bookings ?? [], bookingQuery);
+
   /** Кликабельные плитки сводки: какая расшифровка открыта. */
   const [breakdown, setBreakdown] = useState<'earned' | 'paid' | 'balance' | 'shifts' | null>(null);
+  const breakdownBookings = breakdown === 'earned'
+    ? searchBookings(salaryDetail?.bookings ?? [], breakdownQuery)
+    : [];
   const [opsFilter, setOpsFilter] = useState<'all' | 'payout'>('all');
   const compositionRef = useRef<HTMLDivElement | null>(null);
   const bookingsRef = useRef<HTMLDivElement | null>(null);
   const opsRef = useRef<HTMLDivElement | null>(null);
-  const scrollToRef = (ref: React.RefObject<HTMLDivElement | null>) => {
-    requestAnimationFrame(() => {
-      ref.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    });
-  };
 
   useEffect(() => {
     if (salaryPeriod === 'custom' && (!salaryDateFrom || !salaryDateTo)) {
@@ -185,6 +190,13 @@ export function WorkerEarningsScreen({ workerId, onSelectBooking }: WorkerEarnin
             <StatTile label="Оклад" value={<Money amount={salaryDetail.salaryBase || 0} />} className="text-center" onClick={() => setBreakdown('balance')} />
           </div>
 
+          {salaryDetail.piggyDebt > 0 && (
+            <div className={`${glass} mb-3 flex items-center justify-between rounded-2xl p-4 text-sm`}>
+              <span>Долг копилки</span>
+              <Money amount={salaryDetail.piggyDebt} className="font-semibold" />
+            </div>
+          )}
+
           {/* Состав ЗП */}
           <div ref={compositionRef} className={`${glass} mb-3 scroll-mt-24 rounded-2xl p-4`}>
             <div className={`section-kicker mb-2`}>Состав ЗП</div>
@@ -236,7 +248,10 @@ export function WorkerEarningsScreen({ workerId, onSelectBooking }: WorkerEarnin
             ))}
           </div>
 
-          {earningsViewMode === 'calendar' && (
+          <div className="mb-3">
+            <BookingSearchField value={bookingQuery} onChange={setBookingQuery} placeholder="Услуга, авто, госномер или дата…" />
+          </div>
+          {earningsViewMode === 'calendar' && !searching && (
             <EarningsCalendar
               bookings={salaryDetail.bookings || []}
               selectedDate={selectedCalDate}
@@ -250,9 +265,9 @@ export function WorkerEarningsScreen({ workerId, onSelectBooking }: WorkerEarnin
             />
           )}
 
-          {earningsViewMode === 'list' && (
+          {(earningsViewMode === 'list' || searching) && (
             <div className="mb-3 space-y-3">
-              {groupBookingsByDate(salaryDetail.bookings || []).map(({ date, items }) => (
+              {groupBookingsByDate(visibleBookings).map(({ date, items }) => (
                 <div key={date}>
                   <div className={`mb-1.5 text-xs font-medium ${sub}`}>{date}</div>
                   {items.map((b: any) => (
@@ -284,10 +299,10 @@ export function WorkerEarningsScreen({ workerId, onSelectBooking }: WorkerEarnin
                   ))}
                 </div>
               ))}
-              {(salaryDetail.bookings || []).length === 0 && (
+              {visibleBookings.length === 0 && (
                 <div className={`${glass} rounded-2xl p-8 text-center`}>
                   <DollarSign size={36} strokeWidth={1.75} className={`mx-auto mb-3 ${sub}`} aria-hidden />
-                  <p className={sub}>Нет завершённых задач</p>
+                  <p className={sub}>{searching ? 'По этому запросу задач нет' : 'Нет завершённых задач'}</p>
                 </div>
               )}
             </div>
@@ -391,7 +406,7 @@ export function WorkerEarningsScreen({ workerId, onSelectBooking }: WorkerEarnin
                 {visible.slice(0, 10).map((entry: any) => (
                   <div key={entry.id} className="flex items-center justify-between gap-3 rounded-xl bg-[var(--sunken,#EEEFF3)] p-3 dark:bg-white/5">
                     <div>
-                      <div className="text-sm font-medium">{getPayrollKindLabel(entry.kind, entry.note)}</div>
+                      <div className="text-sm font-medium">{entry.kindLabel ?? getPayrollKindLabel(entry.kind, entry.note)}</div>
                       <div className={`text-xs ${sub}`}>{entry.note || entry.createdByName}</div>
                     </div>
                     <div className="text-right">
@@ -425,8 +440,13 @@ export function WorkerEarningsScreen({ workerId, onSelectBooking }: WorkerEarnin
 
             {breakdown === 'earned' && (
               <div className="space-y-1.5">
-                {(salaryDetail.bookings || []).length === 0 && <div className={`text-sm ${sub} py-4 text-center`}>Нет задач за период</div>}
-                {(salaryDetail.bookings || []).slice(0, 50).map((b: any) => (
+                <BookingSearchField value={breakdownQuery} onChange={setBreakdownQuery} placeholder="Услуга, авто, госномер или дата…" />
+                {breakdownBookings.length === 0 && (
+                  <div className={`text-sm ${sub} py-4 text-center`}>
+                    {breakdownQuery.trim() ? 'По этому запросу задач нет' : 'Нет задач за период'}
+                  </div>
+                )}
+                {breakdownBookings.slice(0, 50).map((b: any) => (
                   <button key={b.id} onClick={() => { setBreakdown(null); onSelectBooking(b); }} className="flex w-full items-center justify-between gap-3 rounded-xl bg-[var(--sunken,#EEEFF3)] p-3 text-left active:opacity-70 dark:bg-white/5">
                     <div className="min-w-0">
                       <div className="truncate text-sm font-medium tabular-nums">{b.date} {b.time} · {b.service}</div>

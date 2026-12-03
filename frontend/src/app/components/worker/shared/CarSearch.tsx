@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
-import { ChevronDown, Search, X } from 'lucide-react';
+import { ChevronDown, Search } from 'lucide-react';
 import { apiRequest } from '../../../api';
+import { useApp, type Booking } from '../../../context/AppContext';
+import { BookingSearchField } from '../../shared/BookingSearchField';
 import type { WorkerCalendarBooking } from '../WorkerCalendar';
 import { EmptyState } from '../../shared/EmptyState';
 import { SkeletonRows } from '../../shared/Skeleton';
@@ -8,8 +10,9 @@ import { SourceBadge } from '../../shared/SourceBadge';
 import { StatusBadge } from '../../atmosfera';
 import { cn } from '../../ui/utils';
 
-export interface CarSearchProps {  /** Текущий мастер  -  для плашки «Заведена на вас». */
+export interface CarSearchProps {
   workerId: string;
+  onOpenTask: (task: Booking) => void;
 }
 
 /**
@@ -19,11 +22,13 @@ export interface CarSearchProps {  /** Текущий мастер  -  для п
  * только записи мастера, клиент дополнительно отсекает чужие.
  * Пустой запрос = свои машины на сегодня. Debounce 300мс.
  */
-export function CarSearch({ workerId }: CarSearchProps) {
+export function CarSearch({ workerId, onOpenTask }: CarSearchProps) {
+  const { bookings } = useApp();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<WorkerCalendarBooking[]>([]);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(false);
 
   const isMainParticipant = (b: WorkerCalendarBooking) =>
     b.workers.some((w) => w.workerId === workerId);
@@ -45,8 +50,9 @@ export function CarSearch({ workerId }: CarSearchProps) {
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
+    setLoading(true);
+    setError(false);
     const timer = setTimeout(() => {
-      setLoading(true);
       const params = new URLSearchParams();
       if (query.trim()) params.set('q', query.trim());
       apiRequest<WorkerCalendarBooking[]>(`/api/worker/cars/search?${params.toString()}`)
@@ -55,7 +61,7 @@ export function CarSearch({ workerId }: CarSearchProps) {
         })
         .catch((e) => {
           console.error('worker car search error:', e);
-          if (!cancelled) setResults([]);
+          if (!cancelled) setError(true);
         })
         .finally(() => {
           if (!cancelled) setLoading(false);
@@ -75,7 +81,7 @@ export function CarSearch({ workerId }: CarSearchProps) {
         aria-expanded={open}
         className="flex w-full items-center justify-between gap-3 px-4 py-3 outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
       >
-        <span className="text-sm font-medium">Поиск по машинам</span>
+        <span className="text-sm font-medium">Поиск по записям</span>
         <ChevronDown
           size={16}
           strokeWidth={1.75}
@@ -86,29 +92,7 @@ export function CarSearch({ workerId }: CarSearchProps) {
 
       {open && (
         <div className="px-4 pb-4">
-          <div className="relative">
-            <Search
-              size={16}
-              strokeWidth={1.75}
-              className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--fg-muted,#8A91A0)]"
-              aria-hidden
-            />
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Госномер или марка: а123вс777, BMW"
-              className="w-full rounded-xl border border-[var(--input,var(--border))] bg-[var(--input-background,#EEEFF3)] py-2.5 pl-9 pr-9 text-sm text-foreground placeholder:text-[var(--fg-muted,#8A91A0)] outline-none focus:border-[var(--ring)]"
-            />
-            {query && (
-              <button
-                onClick={() => setQuery('')}
-                aria-label="Очистить"
-                className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-[var(--fg-muted,#8A91A0)] hover:text-foreground"
-              >
-                <X size={14} strokeWidth={1.75} />
-              </button>
-            )}
-          </div>
+          <BookingSearchField value={query} onChange={setQuery} />
           <div className="mt-2 text-xs text-[var(--fg-secondary,#5A6072)]">
             {query.trim()
               ? 'Только ваши авто — где вы основной мастер или делали доп. услуги'
@@ -118,6 +102,8 @@ export function CarSearch({ workerId }: CarSearchProps) {
           <div className="mt-3">
             {loading ? (
               <SkeletonRows count={3} />
+            ) : error ? (
+              <p className="text-sm text-[var(--status-danger)]">Не удалось загрузить записи. Откройте поиск снова или измените запрос.</p>
             ) : myResults.length === 0 ? (
               <EmptyState
                 icon={Search}
@@ -128,6 +114,7 @@ export function CarSearch({ workerId }: CarSearchProps) {
               <div className="space-y-3">
                 {myResults.map((b) => {
                   const extras = myExtras(b);
+                  const task = bookings.find((booking) => booking.id === b.id);
                   const isMain = isMainParticipant(b);
                   return (
                     <div key={b.id} className="rounded-2xl border border-border bg-[var(--card-raised,var(--card))] p-4">
@@ -169,6 +156,11 @@ export function CarSearch({ workerId }: CarSearchProps) {
                           ✓ {participationLabel(b)}
                         </span>
                       </div>
+                      {task && (
+                        <button type="button" className="mt-2 text-sm text-[var(--primary-600)]" onClick={() => onOpenTask(task)}>
+                          Открыть запись
+                        </button>
+                      )}
                     </div>
                   );
                 })}

@@ -5,8 +5,8 @@ import { motion, AnimatePresence } from 'motion/react';
 import {
   Menu, Bell, Plus, X, Phone, Edit3, Play, CheckCircle, XCircle,
   Users, Sun, Moon, Calendar, Settings, BarChart3, Check, AlertCircle,
-  User, ChevronRight, ArrowLeft, TrendingUp, Clock, Box, CreditCard,
-  Shield, Sliders, BellOff, Save, Eye, EyeOff, DollarSign, FileText, Search, History, Package,
+  User, ChevronRight, ArrowLeft, TrendingUp, Clock, Box,
+  Shield, Save, DollarSign, FileText, Search, Package,
   CalendarDays, UsersRound, ChartNoAxesColumn, Settings2, Wallet
 } from 'lucide-react';
 import { EmptyState } from '../shared/EmptyState';
@@ -18,22 +18,18 @@ import {
   ProfileSection,
   PricingSection,
   SecuritySection,
-  ContentSectionShell,
   ShiftSection,
 } from './settings-sections/AdminSettingsSections';
 import { AdminCalendarDayScreen } from './screens/AdminCalendarDayScreen';
 import { Sheet, StatusBadge } from '../atmosfera';
-import { AssignWorkersDialog } from './shared/AssignWorkersDialog';
-import { useApp, Booking, BookingStatus, type AdditionalService, type AdminShiftInspection, type EmployeeSetting, type PayrollEntryKind, type RegisteredClient, type Role, type StockWriteOff, type Worker } from '../../context/AppContext';
+import { AssignWorkersDialog, type AssignedWorkerDraft } from './shared/AssignWorkersDialog';
+import { useApp, Booking, BookingStatus, type AdditionalService, type EmployeeSetting, type PayrollEntryKind, type RegisteredClient, type Role, type Worker } from '../../context/AppContext';
 import { apiRequest } from '../../api';
 import { BookingOutsourceEditor, OutsourcerFields, useOutsourcers } from '../shared/OutsourcerFields';
-import { ContentEditor } from './ContentEditor';
 import { ServiceSearchSelect } from '../shared/ServiceSearchSelect';
-import { ServiceSearchInput } from '../shared/ServiceSearchInput';
-import { formatDate, getLastNDates, getScheduleDayIndex, isPastTimeSlot, parseFlexibleDate } from '../../utils/date';
+import { formatDate, getScheduleDayIndex, isPastTimeSlot, parseFlexibleDate } from '../../utils/date';
 import { SourceBadge } from '../shared/SourceBadge';
 import {
-  isClientCardIncomplete,
   normalizePersonName,
   normalizePlateInput,
   normalizeVehicleInput,
@@ -43,11 +39,12 @@ import {
   validateVehicleName,
   type PlateType,
 } from '../../utils/validation';
-import { FIXED_MASTER_EARNED, formatFixedMasterAmount, isFixedMasterService } from '../ui/utils';
+import { formatFixedMasterAmount, isFixedMasterService } from '../ui/utils';
 import { bookingMainOutsource, dopWorkerEarned, mainWorkerEarned } from '../../utils/moneySplit';
 import { REFERRAL_SOURCES } from '../../constants/referralSources';
 import { BookingReferralSourceSelect } from '../shared/BookingReferralSourceSelect';
-import { findBookingClient } from '../../utils/bookingClient';
+import { BookingClientNote } from '../shared/BookingClientNote';
+import { findBookingClient, resolveBookingNote, type BookingNoteEdit } from '../../utils/bookingClient';
 import { cancelReasonLabel, isRefusalStatus } from '../../constants/cancelReasons';
 import { CANCEL_ABORTED_MESSAGE, useCancelGuardedUpdate } from '../shared/CancelReasonDialog';
 
@@ -91,36 +88,6 @@ const STATUS_LABELS: Record<string, string> = {
   cancelled: 'Отменено',
   admin_review: 'На уточнении',
 };
-const STATUS_COLORS: Record<BookingStatus, string> = {
-  new: 'bg-indigo-500',
-  confirmed: 'bg-cyan-500',
-  scheduled: 'bg-blue-500',
-  in_progress: 'bg-yellow-500',
-  completed: 'bg-green-500',
-  no_show: 'bg-orange-500',
-  cancelled: 'bg-red-500',
-  admin_review: 'bg-amber-500',
-};
-const STATUS_BADGE: Record<BookingStatus, string> = {
-  new: 'bg-indigo-500/15 text-indigo-600',
-  confirmed: 'bg-cyan-500/15 text-cyan-600',
-  scheduled: 'bg-blue-500/15 text-blue-600',
-  in_progress: 'bg-yellow-500/15 text-yellow-600',
-  completed: 'bg-green-500/15 text-green-600',
-  no_show: 'bg-orange-500/15 text-orange-600',
-  cancelled: 'bg-red-500/15 text-red-500',
-  admin_review: 'bg-amber-500/15 text-amber-600',
-};
-
-const SERVICE_TYPE_OPTIONS = [
-  { value: 'Мойка', label: 'Мойка', resourceGroup: 'wash' },
-  { value: 'Детейлинг', label: 'Детейлинг', resourceGroup: 'detailing' },
-  { value: 'Аренда бокса', label: 'Аренда бокса', resourceGroup: 'wash' },
-] as const;
-
-function adminServiceResourceGroupForCategory(category: string) {
-  return SERVICE_TYPE_OPTIONS.find((option) => option.value === category)?.resourceGroup || 'wash';
-}
 
 const READY_TO_START_STATUSES: BookingStatus[] = ['new', 'confirmed', 'scheduled'];
 const STAFF_SCHEDULED_STATUSES: BookingStatus[] = ['new', 'confirmed', 'scheduled', 'in_progress'];
@@ -130,32 +97,6 @@ const NEW_BOOKING_STATUS_OPTIONS: Array<{ value: BookingStatus; label: string }>
   { value: 'scheduled', label: 'Запланирована' },
   { value: 'completed', label: 'Прошлая завершённая' },
 ];
-const DEFAULT_SHIFT_SUPPLIES = [
-  { id: 'preset-foam', name: 'Активная пена', category: 'Химия', unit: 'шт', qty: 0 },
-  { id: 'preset-shampoo', name: 'Автошампунь', category: 'Химия', unit: 'шт', qty: 0 },
-  { id: 'preset-microfiber', name: 'Микрофибра', category: 'Расходники', unit: 'шт', qty: 0 },
-  { id: 'preset-gloves', name: 'Перчатки', category: 'Расходники', unit: 'шт', qty: 0 },
-];
-const SHIFT_PHOTO_CATEGORIES = [
-  { id: 'floor', label: 'Полы' },
-  { id: 'cloths', label: 'Тряпки' },
-  { id: 'chemistry', label: 'Химия' },
-  { id: 'sinks', label: 'Раковины и зона воды' },
-  { id: 'buckets', label: 'Ведра и ёмкости' },
-  { id: 'tools', label: 'Инструменты' },
-  { id: 'machines', label: 'Аппараты и техника' },
-  { id: 'vacuum', label: 'Пылесосы' },
-  { id: 'boxes', label: 'Боксы' },
-  { id: 'detailRoom', label: 'Детейлинг зона' },
-  { id: 'warehouse', label: 'Склад' },
-  { id: 'consumables', label: 'Расходники' },
-  { id: 'uniform', label: 'Форма и экипировка' },
-  { id: 'waiting', label: 'Зона ожидания' },
-  { id: 'other', label: 'Прочее' },
-] as const;
-const SHIFT_PHOTO_MAX_DIMENSION = 1280;
-const SHIFT_PHOTO_TARGET_BYTES = 450 * 1024;
-const SHIFT_PHOTO_MIN_QUALITY = 0.45;
 const PAYROLL_KIND_LABELS: Record<PayrollEntryKind, string> = {
   advance: 'Аванс',
   deduction: 'Списание',
@@ -177,8 +118,6 @@ type AdminPage = 'calendar' | 'stats' | 'clients' | 'stock' | 'payroll' | 'emplo
 
 type SettingsSection = null | 'boxes' | 'schedule' | 'notifications' | 'profile' | 'security' | 'pricing' | 'payroll' | 'shift' | 'attendance' | 'content';
 type EditModalMode = 'edit' | 'reschedule';
-type ClientSearchMode = 'phone' | 'plate';
-type ShiftPhotoCategoryId = typeof SHIFT_PHOTO_CATEGORIES[number]['id'];
 const STOCK_UNITS = ['л', 'кг', 'шт', 'фл', 'м', 'п.м', 'уп'];
 function isDetailingService(serviceId: string, services: Array<{ id: string; category: string }>) {
   return services.some((service) => service.id === serviceId && service.category === 'Детейлинг');
@@ -241,19 +180,6 @@ function pickDefaultBookingBox(
   return candidates.find((box) => !bookings.some((booking) => bookingBlocksBox(booking, date, time, duration, box.name)))?.name || candidates[0]?.name || '';
 }
 
-function paymentLabel(paymentType: 'cash' | 'transfer' | 'invoice', paymentSettled: boolean) {
-  if (!paymentSettled) return 'Не оплачено';
-  return {
-    cash: 'Наличные',
-    transfer: 'Перевод',
-    invoice: 'По счёту',
-  }[paymentType];
-}
-
-function normalizePhoneSearchValue(value: string) {
-  return value.replace(/\D/g, '');
-}
-
 function bookingStatusRequiresScheduledSlot(status: BookingStatus) {
   return STAFF_SCHEDULED_STATUSES.includes(status);
 }
@@ -289,49 +215,6 @@ function formatSlotMinutesLabel(totalMinutes: number): string {
   return dayShift > 0 ? `${label} (+${dayShift} дн.)` : label;
 }
 
-function dataUrlApproxBytes(dataUrl: string) {
-  const [, encoded = ''] = dataUrl.split(',', 2);
-  const padding = encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0;
-  return Math.max(0, Math.floor((encoded.length * 3) / 4) - padding);
-}
-
-function loadImage(src: string) {
-  return new Promise<HTMLImageElement>((resolve, reject) => {
-    const image = new Image();
-    image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error('Не удалось обработать фото'));
-    image.src = src;
-  });
-}
-
-async function compressShiftPhoto(file: File) {
-  const objectUrl = URL.createObjectURL(file);
-  try {
-    const image = await loadImage(objectUrl);
-    const scale = Math.min(1, SHIFT_PHOTO_MAX_DIMENSION / Math.max(image.width, image.height));
-    const width = Math.max(1, Math.round(image.width * scale));
-    const height = Math.max(1, Math.round(image.height * scale));
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const context = canvas.getContext('2d');
-    if (!context) {
-      throw new Error('Не удалось подготовить фото');
-    }
-    context.drawImage(image, 0, 0, width, height);
-
-    let quality = 0.82;
-    let dataUrl = canvas.toDataURL('image/jpeg', quality);
-    while (dataUrlApproxBytes(dataUrl) > SHIFT_PHOTO_TARGET_BYTES && quality > SHIFT_PHOTO_MIN_QUALITY) {
-      quality = Math.max(SHIFT_PHOTO_MIN_QUALITY, quality - 0.08);
-      dataUrl = canvas.toDataURL('image/jpeg', quality);
-    }
-    return dataUrl;
-  } finally {
-    URL.revokeObjectURL(objectUrl);
-  }
-}
-
 export function AdminApp() {
   const {
     session,
@@ -340,10 +223,8 @@ export function AdminApp() {
     bookings,
     clients: registeredClients,
     addClient,
-    updateClientCard,
     updateBooking: rawUpdateBooking,
     addBooking,
-    addBookingService,
     addBookingAdditionalService,
     updateBookingAdditionalService,
     removeBookingAdditionalService,
@@ -355,13 +236,6 @@ export function AdminApp() {
     workers,
     stockItems,
     stockCategories,
-    addStockItem,
-    deleteStockItem,
-    writeOffStock,
-    getWriteOffHistory,
-    addStockCategory,
-    updateStockCategory,
-    deleteStockCategory,
     services: liveServices,
     boxes: liveBoxes,
     schedule: liveSchedule,
@@ -372,17 +246,13 @@ export function AdminApp() {
     saveAdminProfile,
     saveAdminNotificationSettings,
     createPayrollEntry,
-    listAdminShiftInspections,
-    submitAdminShiftInspection,
     createTelegramLinkCode,
-    deleteClient,
     changePassword,
     refreshActiveSessions,
     staffProfile,
     switchRole,
     todayLabel,
     tomorrowLabel,
-    upcomingDates,
   } = useApp();
   // Любая отмена / «не приехал» сначала спрашивает причину.
   const { updateBooking, askCancelReason, cancelReasonDialog } = useCancelGuardedUpdate(bookings, rawUpdateBooking);
@@ -400,15 +270,7 @@ export function AdminApp() {
   const [editModalMode, setEditModalMode] = useState<EditModalMode>('edit');
   const [saveSuccess, setSaveSuccess] = useState<'notify' | 'silent' | null>(null);
   const [bottomToast, setBottomToast] = useState<string | null>(null);
-  const [showAddStock, setShowAddStock] = useState(false);
-  const [showCategoryManager, setShowCategoryManager] = useState(false);
-  const [showWriteOff, setShowWriteOff] = useState<string | null>(null);
-  const [writeOffQty, setWriteOffQty] = useState('1');
-  const [writeOffHistory, setWriteOffHistory] = useState<StockWriteOff[]>([]);
-  const [showWriteOffHistory, setShowWriteOffHistory] = useState(false);
-  const parentCategories = stockCategories.filter(c => !c.parentId);
-  const [stockForm, setStockForm] = useState({ name: '', qty: '', unit: 'шт', unitPrice: '', priceMode: 'unit' as 'unit' | 'total', category: parentCategories[0]?.name || 'Химия', categoryId: '' });
-const [assignedWorkers, setAssignedWorkers] = useState<{ id: string; percent: number | ''; payType?: 'percent' | 'fixed'; fixedAmount?: number }[]>([]);
+  const [assignedWorkers, setAssignedWorkers] = useState<AssignedWorkerDraft[]>([]);
   const [newBookingWorkers, setNewBookingWorkers] = useState<{ id: string; percent: number | ''; payType?: 'percent' | 'fixed'; fixedAmount?: number }[]>([]);
   const [newBookingMaterials, setNewBookingMaterials] = useState<{ stockItemId?: string; name: string; qty: number | string; unit: string; unitPrice: number }[]>([]);
   const [showMaterialPicker, setShowMaterialPicker] = useState(false);
@@ -418,7 +280,8 @@ const [assignedWorkers, setAssignedWorkers] = useState<{ id: string; percent: nu
   const [editMaterialPickerCategory, setEditMaterialPickerCategory] = useState<string | null>(null);
   const [newBookingForm, setNewBookingForm] = useState({
     clientId: '', clientName: '', clientPhone: '', service: '', serviceId: '', date: '',
-    time: '', box: '', price: 0, duration: 30, car: '', plate: '', plateType: 'russian' as PlateType, notes: '', status: 'admin_review' as BookingStatus,
+    time: '', box: '', price: 0, duration: 30, car: '', plate: '', plateType: 'russian' as PlateType, status: 'admin_review' as BookingStatus,
+    noteEdit: undefined as BookingNoteEdit | undefined,
     paymentType: 'cash' as 'cash' | 'transfer' | 'invoice',
     paymentSettled: false,
     isOutsource: false,
@@ -469,71 +332,15 @@ const [assignedWorkers, setAssignedWorkers] = useState<{ id: string; percent: nu
   const [editBookingDraft, setEditBookingDraft] = useState({ status: 'scheduled' as BookingStatus, date: tomorrowLabel, time: '10:00', box: liveBoxes[0]?.name || 'Бокс 1', notes: '', car: '', plate: '', plateType: 'russian' as PlateType, clientName: '', clientPhone: '', serviceId: '', price: 0, duration: 30, referralSource: '' });
   const [editBookingSaving, setEditBookingSaving] = useState(false);
   const [editBookingError, setEditBookingError] = useState<string | null>(null);
-  const [clientCardDrafts, setClientCardDrafts] = useState<Record<string, { adminRating: number; adminNote: string; referralSource: string }>>({});
-  const [savingClientId, setSavingClientId] = useState<string | null>(null);
-  const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
-  const [clientSearchMode, setClientSearchMode] = useState<ClientSearchMode>('phone');
-  const [clientSearchQuery, setClientSearchQuery] = useState('');
-  const [clientHistoryServiceFilter, setClientHistoryServiceFilter] = useState<string>('');
   const [payrollSettings, setPayrollSettings] = useState<EmployeeSetting[]>([]);
-  const [shiftInspections, setShiftInspections] = useState<AdminShiftInspection[]>([]);
-  const [shiftDraft, setShiftDraft] = useState({
-    note: '',
-    masterIds: [] as string[],
-  });
-  const [shiftPhotos, setShiftPhotos] = useState<Record<string, { dataUrl: string; fileName: string }>>({});
-  const [shiftSubmitting, setShiftSubmitting] = useState(false);
-  const [shiftError, setShiftError] = useState<string | null>(null);
   const [payrollError, setPayrollError] = useState<string | null>(null);
   const [payrollPeriod, setPayrollPeriod] = useState<'day' | 'week' | 'month' | 'all' | 'custom'>('month');
   const [payrollDateFrom, setPayrollDateFrom] = useState('');
   const [payrollDateTo, setPayrollDateTo] = useState('');
   const [payrollData, setPayrollData] = useState<Worker[] | null>(null);
-  const selectableBookingDates = Array.from(new Set([
-    todayLabel,
-    tomorrowLabel,
-    ...upcomingDates.slice(0, 7),
-    ...bookings.map((booking) => booking.date).filter(Boolean),
-  ])).slice(0, 10);
   const masterWorkers = workers.filter((worker) => worker.role === 'worker' || worker.role === 'owner');
-  const selectedClient = registeredClients.find((client) => client.id === selectedClientId) ?? null;
-  const normalizedClientSearchQuery = clientSearchMode === 'phone'
-    ? normalizePhoneSearchValue(clientSearchQuery)
-    : normalizePlateInput(clientSearchQuery);
-  const filteredClients = registeredClients.filter((client) => {
-    if (!normalizedClientSearchQuery) return true;
-    if (clientSearchMode === 'phone') {
-      return normalizePhoneSearchValue(client.phone).includes(normalizedClientSearchQuery);
-    }
-    const plates = [
-      client.plate,
-      ...(client.vehicles || []).map((vehicle) => vehicle.plate),
-    ]
-      .map((plate) => normalizePlateInput(plate || ''))
-      .filter(Boolean);
-    return plates.some((plate) => plate.includes(normalizedClientSearchQuery));
-  });
-  const selectedClientBookings = selectedClient
-    ? bookings
-      .filter((booking) => booking.clientId === selectedClient.id)
-      .sort((left, right) => {
-        const leftDate = parseFlexibleDate(left.date)?.getTime() ?? 0;
-        const rightDate = parseFlexibleDate(right.date)?.getTime() ?? 0;
-        if (rightDate !== leftDate) return rightDate - leftDate;
-        return right.time.localeCompare(left.time);
-      })
-    : [];
-  const selectedClientFilteredBookings = selectedClientBookings.filter((booking) => {
-    if (!clientHistoryServiceFilter) return true;
-    const svc = services.find((s) => s.id === clientHistoryServiceFilter);
-    if (!svc) return true;
-    return booking.serviceId === svc.id || booking.service === svc.name;
-  });
-  const selectedClientVehicles = selectedClient
-    ? (selectedClient.vehicles?.length ? selectedClient.vehicles : [{ car: selectedClient.car, plate: selectedClient.plate }])
-      .filter((vehicle) => vehicle.car || vehicle.plate)
-    : [];
   const newBookingClient = findBookingClient(registeredClients, newBookingForm);
+  const newBookingNote = resolveBookingNote(newBookingClient, newBookingForm.noteEdit);
   const newBookingClientVehicles = newBookingForm.clientId
     ? (() => {
       const client = registeredClients.find((c) => c.id === newBookingForm.clientId);
@@ -542,24 +349,6 @@ const [assignedWorkers, setAssignedWorkers] = useState<{ id: string; percent: nu
         .filter((vehicle) => vehicle.car || vehicle.plate);
     })()
     : [];
-  const selectedClientSpent = selectedClientBookings
-    .filter((booking) => booking.status === 'completed')
-    .reduce((sum, booking) => sum + booking.price, 0);
-  const selectedClientCompletedCount = selectedClientBookings.filter((booking) => booking.status === 'completed').length;
-  const selectedClientUpcoming = selectedClientBookings.find((booking) => ['new', 'confirmed', 'scheduled', 'in_progress'].includes(booking.status));
-  const selectedClientLastVisit = selectedClientBookings.find((booking) => booking.status === 'completed');
-  const shiftSupplies = (
-    stockItems.filter((item) => item.category === 'Химия' || item.category === 'Расходники').length > 0
-      ? stockItems.filter((item) => item.category === 'Химия' || item.category === 'Расходники')
-      : DEFAULT_SHIFT_SUPPLIES
-  );
-  const uploadedShiftPhotos = SHIFT_PHOTO_CATEGORIES
-    .map((category) => ({
-      ...category,
-      dataUrl: shiftPhotos[category.id]?.dataUrl || '',
-      fileName: shiftPhotos[category.id]?.fileName || '',
-    }))
-    .filter((item) => item.dataUrl);
 
   useEffect(() => setBoxes(liveBoxes), [liveBoxes]);
   useEffect(() => setScheduleState(liveSchedule), [liveSchedule]);
@@ -606,19 +395,6 @@ const [assignedWorkers, setAssignedWorkers] = useState<{ id: string; percent: nu
   useEffect(() => setNotifSettings(settings.adminNotificationSettings), [settings.adminNotificationSettings]);
   useEffect(() => setProfile(settings.adminProfile), [settings.adminProfile]);
   useEffect(() => {
-    setClientCardDrafts(
-      Object.fromEntries(registeredClients.map((client) => [
-        client.id,
-        { adminRating: client.adminRating || 0, adminNote: client.adminNote || '', referralSource: client.referralSource || '' },
-      ])),
-    );
-  }, [registeredClients]);
-  useEffect(() => {
-    if (selectedClientId && !registeredClients.some((client) => client.id === selectedClientId)) {
-      setSelectedClientId(null);
-    }
-  }, [registeredClients, selectedClientId]);
-  useEffect(() => {
     setPayrollSettings(
       workers
         .filter((worker) => worker.role === 'worker' || worker.role === 'owner')
@@ -628,6 +404,7 @@ const [assignedWorkers, setAssignedWorkers] = useState<{ id: string; percent: nu
           name: worker.name,
           percent: worker.defaultPercent,
           salaryBase: worker.salaryBase,
+          salaryPerShift: worker.salaryPerShift,
           active: worker.active,
           telegramChatId: worker.telegramChatId,
         })),
@@ -648,11 +425,6 @@ const [assignedWorkers, setAssignedWorkers] = useState<{ id: string; percent: nu
       void refreshActiveSessions();
     }
   }, [page, settingsSection]);
-  useEffect(() => {
-    if (page === 'settings' && settingsSection === 'shift') {
-      void listAdminShiftInspections().then(setShiftInspections);
-    }
-  }, [page, settingsSection]);
 
   const modalMaxHeight = useVisualViewport();
 
@@ -668,12 +440,6 @@ const [assignedWorkers, setAssignedWorkers] = useState<{ id: string; percent: nu
     return () => vv.removeEventListener('resize', handler);
   }, []);
 
-  useEffect(() => {
-    if (page === 'stock' && showWriteOffHistory) {
-      getWriteOffHistory().then(setWriteOffHistory).catch(() => {});
-    }
-  }, [page, showWriteOffHistory]);
-
   const staffRoleTitle = session?.role === 'accountant' ? 'Бухгалтер' : 'Администратор';
   const staffNotificationsRole = session?.role === 'accountant' ? 'accountant' : 'admin';
   const adminNotifications = notifications.filter((notification) =>
@@ -683,8 +449,6 @@ const [assignedWorkers, setAssignedWorkers] = useState<{ id: string; percent: nu
   );
   const unreadCount = adminNotifications.filter((notification) => !notification.read).length;
   const todayBookings = bookings.filter(b => b.date === todayLabel).sort((a, b) => a.time.localeCompare(b.time));
-  const completedAll = bookings.filter(b => b.status === 'completed');
-  const totalRevenue = completedAll.reduce((s, b) => s + b.price, 0);
 
   const glass = isDark ? 'bg-white/5 backdrop-blur-md border border-white/10' : 'bg-white/70 backdrop-blur-md border border-white/50 shadow-sm';
   const bg = isDark ? 'bg-[#131316]' : 'bg-[#F7F7F8]';
@@ -704,61 +468,7 @@ const [assignedWorkers, setAssignedWorkers] = useState<{ id: string; percent: nu
     return hours * 60 + minutes;
   };
 
-  // Stats calculations
-  const byService = services.map(s => ({
-    name: s.name.split(' ')[0],
-    count: bookings.filter(b => b.serviceId === s.id).length,
-    revenue: bookings.filter(b => b.serviceId === s.id && b.status === 'completed').reduce((acc, b) => acc + b.price, 0),
-  })).filter(s => s.count > 0);
-
-  const byStatus = [
-    { name: 'Новые', value: bookings.filter(b => b.status === 'new').length, color: '#6366F1' },
-    { name: 'Подтверждены', value: bookings.filter(b => b.status === 'confirmed').length, color: '#06B6D4' },
-    { name: 'Запланировано', value: bookings.filter(b => b.status === 'scheduled').length, color: '#3B82F6' },
-    { name: 'В работе', value: bookings.filter(b => b.status === 'in_progress').length, color: '#EAB308' },
-    { name: 'Завершено', value: bookings.filter(b => b.status === 'completed').length, color: '#22C55E' },
-    { name: 'На уточнении', value: bookings.filter(b => b.status === 'admin_review').length, color: '#F59E0B' },
-    { name: 'Не приехал', value: bookings.filter(b => b.status === 'no_show').length, color: '#F97316' },
-    { name: 'Отменено', value: bookings.filter(b => b.status === 'cancelled').length, color: '#EF4444' },
-  ].filter(s => s.value > 0);
-
-  const byPayment = [
-    { name: 'Наличные', value: bookings.filter(b => b.paymentSettled && b.paymentType === 'cash').length, color: accent },
-    { name: 'Перевод', value: bookings.filter(b => b.paymentSettled && b.paymentType === 'transfer').length, color: primary },
-    { name: 'По счёту', value: bookings.filter(b => b.paymentSettled && b.paymentType === 'invoice').length, color: '#312E81' },
-    { name: 'Не оплачено', value: bookings.filter(b => !b.paymentSettled).length, color: '#EF4444' },
-  ].filter(p => p.value > 0);
-
-  const workerStats = masterWorkers.map(w => ({
-    ...w,
-    tasks: completedAll.filter(b => b.workers.some(bw => bw.workerId === w.id)).length,
-    // Оценка для дашборда: база = цена − допы(add) − работы в составе.
-    // Точная сумма — salary-detail с бэка (материалы/subtract/жалобы/master_pay_type).
-    earned: completedAll.filter(b => b.workers.some(bw => bw.workerId === w.id)).reduce((s, b) => {
-      const bw = b.workers.find(bwk => bwk.workerId === w.id);
-      if (bw?.payType === 'fixed') return s + (bw.fixedAmount || 0);
-      if (isFixedMasterService(services, b.serviceId, b.service)) return s + FIXED_MASTER_EARNED;
-      const addTotal = (b.additionalServices || []).reduce((t, as) => t + (as.priceMode === 'subtract' ? 0 : as.price), 0);
-      const legacyTotal = (b.services || []).reduce((t, svc) => t + svc.price, 0);
-      const base = Math.max(0, b.price - addTotal - legacyTotal);
-      return s + Math.round(base * (bw?.percent || 0) / 100);
-    }, 0),
-  }));
-
-  const avgCheck = completedAll.length > 0 ? Math.round(totalRevenue / completedAll.length) : 0;
-  const conversionRate = bookings.length > 0 ? Math.round((completedAll.length / bookings.length) * 100) : 0;
   const scheduleSummary = schedule.filter((day) => day.active).map((day) => `${day.day} ${day.open}-${day.close}`).join(' · ') || 'График не задан';
-  const revenueData = getLastNDates(7).map((date) => {
-    const formatted = formatDate(date);
-    return {
-      day: date.toLocaleDateString('ru-RU', { weekday: 'short' }).replace('.', ''),
-      revenue: bookings.filter((booking) => booking.date === formatted && booking.status === 'completed').reduce((sum, booking) => sum + booking.price, 0),
-    };
-  });
-  const hourData = Array.from(new Set(todayBookings.map((booking) => booking.time.slice(0, 2)))).sort().map((hour) => ({
-    hour: `${hour}:00`,
-    count: todayBookings.filter((booking) => booking.time.startsWith(hour)).length,
-  }));
   const handleStatusChange = async (id: string, status: BookingStatus) => {
     const target = bookings.find((b) => b.id === id);
     const statusNeedsSlot = ['new', 'confirmed', 'scheduled', 'in_progress'].includes(status);
@@ -779,12 +489,6 @@ const [assignedWorkers, setAssignedWorkers] = useState<{ id: string; percent: nu
       return;
     }
     if (selectedBooking?.id === id) setSelectedBooking(prev => prev ? { ...prev, status } : null);
-  };
-
-  const handleDeleteClient = async (clientId: string, clientName: string) => {
-    const confirmed = window.confirm(`Удалить клиента "${clientName}"? Профиль и доступ в Mini App будут удалены, история записей останется.`);
-    if (!confirmed) return;
-    await deleteClient(clientId);
   };
 
   const handleCreateClient = async () => {
@@ -809,7 +513,7 @@ const [assignedWorkers, setAssignedWorkers] = useState<{ id: string; percent: nu
 
     try {
       setCreateClientSaving(true);
-      const created = await addClient({
+      await addClient({
         name: normalizePersonName(createClientForm.name),
         phone: createClientForm.phone.trim(),
         car: normalizeVehicleInput(createClientForm.car),
@@ -821,78 +525,12 @@ const [assignedWorkers, setAssignedWorkers] = useState<{ id: string; percent: nu
       setCreateClientForm({ name: '', phone: '', car: '', plate: '', plateType: 'russian', notes: '', referralSource: '' });
       setCreateClientErrors({});
       setShowCreateClient(false);
-      setSelectedClientId(created.id);
     } catch (error) {
       setCreateClientErrors({
         general: error instanceof Error ? error.message : 'Не удалось создать клиента',
       });
     } finally {
       setCreateClientSaving(false);
-    }
-  };
-
-  const handleSaveClientCard = async (clientId: string) => {
-    const draft = clientCardDrafts[clientId];
-    if (!draft) return;
-    try {
-      setSavingClientId(clientId);
-      await updateClientCard(clientId, {
-        adminRating: draft.adminRating,
-        adminNote: draft.adminNote,
-        referralSource: draft.referralSource,
-      });
-    } finally {
-      setSavingClientId(null);
-    }
-  };
-
-  const handleShiftPhotoChange = async (categoryId: ShiftPhotoCategoryId, event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    try {
-      setShiftError(null);
-      const dataUrl = await compressShiftPhoto(file);
-      setShiftPhotos((current) => ({
-        ...current,
-        [categoryId]: { dataUrl, fileName: file.name },
-      }));
-    } catch (error) {
-      setShiftError(error instanceof Error ? error.message : 'Не удалось подготовить фото');
-    } finally {
-      event.target.value = '';
-    }
-  };
-
-  const handleSubmitShiftInspection = async () => {
-    setShiftError(null);
-    setShiftSubmitting(true);
-    try {
-      const primaryPhoto = uploadedShiftPhotos[0]?.dataUrl || '';
-      if (!primaryPhoto) {
-        throw new Error('Загрузите хотя бы одно фото для открытия смены');
-      }
-      if (shiftDraft.masterIds.length === 0) {
-        throw new Error('Отметьте мастеров, которые вышли в смену');
-      }
-      const uploadedCategoriesLabel = uploadedShiftPhotos.map((item) => item.label).join(', ');
-      const composedNote = [
-        shiftDraft.note.trim(),
-        uploadedCategoriesLabel ? `Фото по категориям: ${uploadedCategoriesLabel}` : '',
-      ].filter(Boolean).join('\n');
-      const saved = await submitAdminShiftInspection({
-        floorPhotoUrl: primaryPhoto,
-        clothsReady: true,
-        note: composedNote,
-        supplies: shiftSupplies.map((item) => ({ stockItemId: item.id, checked: false })),
-        masters: masterWorkers.map((worker) => ({ workerId: worker.id, checked: shiftDraft.masterIds.includes(worker.id) })),
-      });
-      setShiftInspections((current) => [saved, ...current]);
-      setShiftDraft({ note: '', masterIds: [] });
-      setShiftPhotos({});
-    } catch (error) {
-      setShiftError(error instanceof Error ? error.message : 'Не удалось отправить чек-лист смены');
-    } finally {
-      setShiftSubmitting(false);
     }
   };
 
@@ -1057,7 +695,7 @@ const [assignedWorkers, setAssignedWorkers] = useState<{ id: string; percent: nu
       car: '',
       plate: '',
       plateType: 'russian',
-      notes: '',
+      noteEdit: undefined,
       status: 'admin_review',
       paymentType: 'cash' as 'cash' | 'transfer' | 'invoice',
       paymentSettled: false,
@@ -1416,7 +1054,7 @@ const [assignedWorkers, setAssignedWorkers] = useState<{ id: string; percent: nu
         car: normalizedCar,
         plate: normalizedPlate,
         plateType: newBookingForm.plateType,
-        notes: newBookingForm.notes,
+        notes: newBookingNote,
         referralSource: newBookingForm.referralSource,
         isRepeatVisit: newBookingForm.isRepeatVisit,
         notifyWorkers: notify,
@@ -1544,30 +1182,6 @@ const [assignedWorkers, setAssignedWorkers] = useState<{ id: string; percent: nu
     }
   };
 
-  const handleAddStock = () => {
-    if (!stockForm.name || !stockForm.qty) return;
-    const parentCats = stockCategories.filter(c => !c.parentId);
-    const qty = Number(stockForm.qty.replace(',', '.'));
-    const rawPrice = Number(stockForm.unitPrice.replace(',', '.'));
-    const unitPrice = stockForm.priceMode === 'total' && qty > 0 ? rawPrice / qty : rawPrice;
-    addStockItem({ name: stockForm.name, qty, unit: stockForm.unit, unitPrice, category: stockForm.category, categoryId: stockForm.categoryId || undefined });
-    setShowAddStock(false);
-    setStockForm({ name: '', qty: '', unit: 'шт', unitPrice: '', priceMode: 'unit', category: parentCats[0]?.name || 'Химия', categoryId: '' });
-    setBottomToast(`Товар "${stockForm.name}" добавлен на склад`);
-    setTimeout(() => setBottomToast(null), 3000);
-  };
-
-  const handleWriteOff = () => {
-    if (!showWriteOff) return;
-    const item = stockItems.find(s => s.id === showWriteOff);
-    if (!item) return;
-    writeOffStock(showWriteOff, Number(writeOffQty.replace(',', '.')));
-    setShowWriteOff(null);
-    setWriteOffQty('1');
-    setBottomToast(`Списано: ${item.name}  -  ${writeOffQty} ${item.unit}`);
-    setTimeout(() => setBottomToast(null), 3000);
-  };
-
   const openCompleteModal = (booking: Booking) => {
     setSelectedBooking(booking);
     setCompleteAmount(String(booking.price));
@@ -1610,8 +1224,6 @@ const [assignedWorkers, setAssignedWorkers] = useState<{ id: string; percent: nu
 
   const totalPercent = assignedWorkers.reduce((s, w) => s + (w.percent === '' ? 0 : w.percent), 0);
   const totalNewBookingPercent = newBookingWorkers.reduce((sum, worker) => sum + (worker.percent === '' ? 0 : worker.percent), 0);
-
-  const tooltipStyle = { background: surface, border: `1px solid ${isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)'}`, borderRadius: 12, color: text };
 
   return (
     <div className={`${isDark ? 'dark' : ''} atmosfera-shell ${bg} ${text} min-h-screen flex flex-col`}>
@@ -1671,7 +1283,10 @@ const [assignedWorkers, setAssignedWorkers] = useState<{ id: string; percent: nu
 
           {/* CLIENTS */}
           {page === 'clients' && (
-            <AdminClientsPage onAddPastBooking={openNewBookingForClient} />
+            <AdminClientsPage
+              onAddPastBooking={openNewBookingForClient}
+              onOpenBooking={(booking) => { setSelectedBooking(booking); setShowSlideOver(true); }}
+            />
           )}
 
           {/* STOCK */}
@@ -1759,8 +1374,8 @@ const [assignedWorkers, setAssignedWorkers] = useState<{ id: string; percent: nu
 
           {page === 'settings' && settingsSection === 'notifications' && (
             <NotificationsSection
-              prefs={notifSettings as Record<string, boolean>}
-              onToggle={(key) => setNotifSettings((prev: any) => ({ ...prev, [key]: !prev[key] }))}
+              prefs={notifSettings}
+              onToggle={(key) => setNotifSettings((prev) => ({ ...prev, [key]: !prev[key] }))}
               onBack={() => setSettingsSection(null)}
               onSave={handleSaveSettings}
               saved={settingsSaved}
@@ -1971,7 +1586,7 @@ const [assignedWorkers, setAssignedWorkers] = useState<{ id: string; percent: nu
                           <div key={entry.id} className={`${glass} rounded-xl p-3`}>
                             <div className="flex items-center justify-between gap-3">
                               <div className="text-sm font-medium">
-                                {payrollKindLabel(entry.kind, entry.note)}
+                                {entry.kindLabel ?? payrollKindLabel(entry.kind, entry.note)}
                               </div>
                               <div className="text-sm font-semibold">{entry.amount > 0 ? '+' : ''}{entry.amount.toLocaleString('ru')} ₽</div>
                             </div>
@@ -2162,7 +1777,7 @@ const [assignedWorkers, setAssignedWorkers] = useState<{ id: string; percent: nu
                             </div>
                           ) : (
                             as.workers.map(w => {
-                              const earned = dopWorkerEarned(as.price, w);
+                              const earned = dopWorkerEarned(as.price, w, as.workers);
                               return (
                                 <div key={w.workerId} className="flex justify-between items-center mt-1">
                                   <span className={`text-xs ${sub}`}>{w.workerName} · {w.payType === 'fixed' ? `${(w.fixedAmount || 0).toLocaleString('ru')} ₽` : `${w.percent}%`}</span>
@@ -2530,7 +2145,7 @@ const [assignedWorkers, setAssignedWorkers] = useState<{ id: string; percent: nu
                       </div>
                     ) : addServiceWorkers.length > 0 && addServiceWorkers.map(item => {
                       const w = masterWorkers.find(wk => wk.id === item.id);
-                      const earned = dopWorkerEarned(addServiceDraft.price, item);
+                      const earned = dopWorkerEarned(addServiceDraft.price, item, addServiceWorkers);
                       return (
                         <div key={item.id} className="flex justify-between items-center">
                           <span className={`text-sm ${sub}`}>{w?.name || 'Мастер'} · {item.payType === 'fixed' ? `фикс ${item.fixedAmount || 0}₽` : `${item.percent === '' ? 0 : item.percent}%`}</span>
@@ -3315,11 +2930,14 @@ const [assignedWorkers, setAssignedWorkers] = useState<{ id: string; percent: nu
                     <label className={`text-xs ${sub} block mb-1`}>Авто клиента</label>
                     <div className="flex flex-wrap gap-1.5">
                       {newBookingClientVehicles.map((vehicle, index) => {
+                        const plateType = vehicle.plateType === 'motorcycle' || vehicle.plateType === 'foreign'
+                          ? vehicle.plateType
+                          : 'russian';
                         const isActive = normalizeVehicleInput(vehicle.car || '') === normalizeVehicleInput(newBookingForm.car)
-                          && normalizePlateInput(vehicle.plate || '', vehicle.plateType) === normalizePlateInput(newBookingForm.plate, newBookingForm.plateType);
+                          && normalizePlateInput(vehicle.plate || '', plateType) === normalizePlateInput(newBookingForm.plate, newBookingForm.plateType);
                         return (
                           <button key={index} type="button" onClick={() => {
-                            setNewBookingForm(p => ({ ...p, car: vehicle.car || '', plate: vehicle.plate || '', plateType: (vehicle.plateType as PlateType) || 'russian' }));
+                            setNewBookingForm(p => ({ ...p, car: vehicle.car || '', plate: vehicle.plate || '', plateType }));
                             setNewBookingErrors((current) => ({ ...current, car: undefined, plate: undefined, general: undefined }));
                           }}
                             className={`text-xs px-2.5 py-1.5 rounded-xl border transition hover:opacity-80 ${isActive ? 'text-white font-medium' : `${sub}`}`}
@@ -3647,10 +3265,12 @@ const [assignedWorkers, setAssignedWorkers] = useState<{ id: string; percent: nu
                 {newBookingErrors.general && (
                   <div className="flex items-center gap-2 text-red-500 text-xs"><AlertCircle size={14} strokeWidth={1.75} />{newBookingErrors.general}</div>
                 )}
-                <div>
-                  <label className={`text-xs ${sub} block mb-1`}>Примечание</label>
-                  <input className={inputCls} placeholder="Доп. информация..." value={newBookingForm.notes} onChange={e => setNewBookingForm(p => ({ ...p, notes: e.target.value }))} />
-                </div>
+                <BookingClientNote
+                  inputClassName={inputCls}
+                  labelClassName={`text-xs ${sub} block mb-1`}
+                  value={newBookingNote}
+                  onChange={(text) => setNewBookingForm((form) => ({ ...form, noteEdit: { clientId: newBookingClient?.id, text } }))}
+                />
                 <div>
                   <label className={`text-xs ${sub} block mb-1`}>Как узнал о нас</label>
                   <BookingReferralSourceSelect

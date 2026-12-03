@@ -525,6 +525,7 @@ class PayrollEntry(Base):
     actor_id: Mapped[str] = mapped_column(String(64), ForeignKey("staff_users.id"))
     actor_role: Mapped[str] = mapped_column(String(32))
     kind: Mapped[str] = mapped_column(String(32))
+    is_owner_distribution: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     amount: Mapped[Decimal] = mapped_column(Numeric(18, 2))
     note: Mapped[str] = mapped_column(Text, default="")
     expense_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -718,6 +719,8 @@ class DepositMonth(Base):
     wash_total: Mapped[Decimal] = mapped_column(Numeric(18, 2), default=Decimal(0))
     balance_after: Mapped[Decimal] = mapped_column(Numeric(18, 2), default=Decimal(0))
     carryover_washes: Mapped[int] = mapped_column(Integer, default=0)
+    wash_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    wash_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     closed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -832,6 +835,16 @@ class AuditLog(Base):
     object_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
     object_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     detail: Mapped[str] = mapped_column(String(500), default="")
+
+
+class PiggyDeletion(Base):
+    __tablename__ = "piggy_deletions"
+
+    audit_id: Mapped[str] = mapped_column(
+        ForeignKey("audit_log.id", ondelete="CASCADE"), primary_key=True
+    )
+    snapshot: Mapped[dict[str, Any]] = mapped_column(JSON)
+    restored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class SchemaMigration(Base):

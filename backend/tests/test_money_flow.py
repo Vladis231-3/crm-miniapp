@@ -206,6 +206,7 @@ class MoneyFlowEndpointTests(unittest.TestCase):
             entry = next(item for item in flow["entries"] if item["id"] == entry_id)
             self.assertEqual(entry["type"], "piggy_adjust")
             self.assertEqual(entry["kind"], "move")
+            self.assertEqual(entry["amount"], abs(amount))
             self.assertEqual(entry["piggyAdjustmentAmount"], amount)
             self.assertEqual(entry["counterparty"], "wash")
             self.assertEqual(entry["note"], purpose)

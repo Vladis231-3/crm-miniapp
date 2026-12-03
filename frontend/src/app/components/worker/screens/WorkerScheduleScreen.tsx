@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import { BookingSearchField } from '../../shared/BookingSearchField';
+import { searchBookings } from '../../../utils/bookingSearch';
 import { motion } from 'motion/react';
 import type { Booking, ScheduleDay, Worker } from '../../../context/AppContext';
 import { apiRequest } from '../../../api';
@@ -33,6 +35,7 @@ export function WorkerScheduleScreen({
   workers,
   schedule,
 }: WorkerScheduleScreenProps) {
+  const [bookingQuery, setBookingQuery] = useState('');
   const [view, setView] = useState<ViewMode>('list');
   const [calendarItems, setCalendarItems] = useState<WorkerCalendarBooking[] | null>(null);
   const [calendarError, setCalendarError] = useState(false);
@@ -60,6 +63,18 @@ export function WorkerScheduleScreen({
     task.workers.some((w) => w.workerId === workerId) ||
     (task.additionalServices || []).some((as) => as.workers.some((w) => w.workerId === workerId));
 
+  const searching = Boolean(bookingQuery.trim());
+  const matchingTasks = searchBookings(bookings.filter(isMyTask), bookingQuery);
+  const calendarBookings = calendarItems ?? [];
+  const matchingIds = new Set([
+    ...searchBookings(calendarBookings, bookingQuery).map((booking) => booking.id),
+    ...matchingTasks.map((task) => task.id),
+  ]);
+  const matchingCalendar = searching ? calendarBookings.filter((booking) => matchingIds.has(booking.id)) : calendarBookings;
+  const dates = searching && view === 'list'
+    ? upcomingDates.slice(0, 3).filter((date) => matchingTasks.some((task) => task.date === date))
+    : upcomingDates.slice(0, 3);
+
   return (
     <motion.div key="schedule" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="px-4 py-4">
       {/* Переключатель вида */}
@@ -79,11 +94,15 @@ export function WorkerScheduleScreen({
         ))}
       </div>
 
+      <div className="mb-4">
+        <BookingSearchField value={bookingQuery} onChange={setBookingQuery} />
+      </div>
       {view === 'list' ? (
         <>
           <h2 className="mb-4 text-[15px] font-semibold">Ближайшие дни</h2>
-          {upcomingDates.slice(0, 3).map((date) => {
-            const dayTasks = bookings.filter((b) => b.date === date && isMyTask(b));
+          {dates.length === 0 && <p className="text-sm text-[var(--fg-secondary)]">На ближайшие дни совпадений нет</p>}
+          {dates.map((date) => {
+            const dayTasks = matchingTasks.filter((booking) => booking.date === date);
             return (
               <div key={date} className="mb-4">
                 <div className="section-kicker mb-2">{date}</div>
@@ -144,13 +163,16 @@ export function WorkerScheduleScreen({
         </>
       ) : (
         <>
+          {searching && calendarItems && !calendarError && matchingCalendar.length === 0 && (
+            <p className="mb-3 text-sm text-[var(--fg-secondary)]">В календаре совпадений нет</p>
+          )}
           {calendarError && (
             <div className="mb-3 rounded-xl border border-border bg-[var(--status-danger-soft)] p-3 text-sm text-[var(--status-danger)]">
               Не удалось загрузить календарь. Нажмите «Обновить» в календаре для повтора.
             </div>
           )}
           <WorkerCalendar
-            bookings={calendarItems ?? []}
+            bookings={matchingCalendar}
             loading={view === 'calendar' && calendarItems === null && !calendarError}
             workers={workers}
             schedule={schedule}

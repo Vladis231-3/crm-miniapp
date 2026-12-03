@@ -1,3 +1,6 @@
+import { useState } from 'react';
+import { BookingSearchField } from '../../shared/BookingSearchField';
+import { searchBookings } from '../../../utils/bookingSearch';
 import { motion } from 'motion/react';
 import { CalendarDays, Trash2 } from 'lucide-react';
 import { useApp, Booking } from '../../../context/AppContext';
@@ -25,10 +28,12 @@ export interface BookingsScreenProps {
  */
 export function BookingsScreen({ onNavigateToCatalog, onRequestCancel }: BookingsScreenProps) {
   const { bookings, session } = useApp();
+  const [bookingQuery, setBookingQuery] = useState('');
 
   const clientBookings = bookings.filter((booking) => booking.clientId === session?.actorId);
-  const upcomingBookings = clientBookings.filter((booking) => UPCOMING_STATUSES.has(booking.status));
-  const pastBookings = clientBookings.filter((booking) => HISTORY_STATUSES.has(booking.status));
+  const visibleBookings = searchBookings(clientBookings, bookingQuery);
+  const upcomingBookings = visibleBookings.filter((booking) => UPCOMING_STATUSES.has(booking.status));
+  const pastBookings = visibleBookings.filter((booking) => HISTORY_STATUSES.has(booking.status));
   const completedBookings = clientBookings.filter((booking) => booking.status === 'completed');
   const totalSpent = completedBookings.reduce((sum, booking) => sum + booking.price, 0);
   const favoriteService = completedBookings.length > 0
@@ -61,6 +66,7 @@ export function BookingsScreen({ onNavigateToCatalog, onRequestCancel }: Booking
             <StatTile label="Любимая" value={favoriteService.split(' ')[0] || 'Нет'} />
           </div>
 
+          <BookingSearchField value={bookingQuery} onChange={setBookingQuery} placeholder="Услуга, авто, госномер или дата…" />
           {/* Предстоящие */}
           <div className="section-kicker mb-2">Предстоящие</div>
           {upcomingBookings.map((booking) => (
@@ -68,12 +74,17 @@ export function BookingsScreen({ onNavigateToCatalog, onRequestCancel }: Booking
           ))}
           {upcomingBookings.length === 0 && (
             <p className="py-2 text-center text-sm text-[var(--fg-secondary,#5A6072)]">
-              Нет предстоящих записей
+              {bookingQuery.trim() ? 'Предстоящих записей по запросу нет' : 'Нет предстоящих записей'}
             </p>
           )}
 
           {/* Прошедшие */}
           <div className="section-kicker mb-2 mt-4">Прошедшие</div>
+          {pastBookings.length === 0 && (
+            <p className="py-2 text-center text-sm text-[var(--fg-secondary)]">
+              {bookingQuery.trim() ? 'Прошедших записей по запросу нет' : 'Нет прошедших записей'}
+            </p>
+          )}
           {pastBookings.map((booking) => (
             <BookingCard key={booking.id} booking={booking} onCancel={() => onRequestCancel(booking.id)} />
           ))}

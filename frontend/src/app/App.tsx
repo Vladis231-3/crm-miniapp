@@ -26,7 +26,7 @@ class ErrorBoundary extends Component<{ children: React.ReactNode }, { error: Er
 import { motion, AnimatePresence } from 'motion/react';
 import {
 Sun, Moon, Shield, X, Car, User, Hash, Eye, EyeOff,
-ChevronRight, AlertCircle, Check, LogIn, Wrench, Sparkles, CarFront,
+ChevronRight, AlertCircle, LogIn, Wrench, Sparkles, CarFront,
 } from 'lucide-react';
 import { AppProvider, useApp } from './context/AppContext';
 import { useTelegramMainButton } from './hooks/useTelegramMainButton';
@@ -49,7 +49,6 @@ import {
   validateVehicleName,
 } from './utils/validation';
 
-const NOOP = () => {};
 
 function WelcomeScreen() {
   const {

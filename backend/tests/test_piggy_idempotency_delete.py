@@ -136,6 +136,10 @@ class PiggyIdempotencyDeleteTests(unittest.TestCase):
         self.assertEqual(after["balance"], before["balance"] - 1000)
 
     def test_delete_adjust_restores_balance(self) -> None:
+        from app.database import SessionLocal
+        from app.models import StaffUser
+        from sqlalchemy import select
+
         before = self._piggy_bank()
         r = self.client.post(
             "/api/owner/piggy-bank/adjust",
@@ -154,6 +158,46 @@ class PiggyIdempotencyDeleteTests(unittest.TestCase):
         after = self._piggy_bank()
         self.assertEqual(after["balance"], before["balance"])
         self.assertFalse(any(t["id"] == tx_id for t in after["transactions"]))
+        headers = self._auth_headers(self.owner_token)
+        replay = self.client.delete(f"/api/owner/piggy-bank/transactions/{tx_id}", headers=headers)
+        self.assertEqual(replay.status_code, 404, replay.text)
+        url = "/api/owner/audit-log?action=piggy.transaction.delete"
+        history = self.client.get(url, headers=headers)
+        self.assertEqual(history.status_code, 200, history.text)
+        self.assertEqual(history.json()["total"], 1)
+        deleted = history.json()["items"][0]
+        self.assertEqual(deleted["objectId"], tx_id)
+        self.assertTrue(deleted["canRestore"])
+        self.assertEqual(deleted["actorRole"], "owner")
+        self.assertTrue(deleted["actorName"])
+        self.assertIn("to-delete", deleted["detail"])
+        staff_headers = self._auth_headers(build_init_data(self.WORKER_TG_ID))
+        worker_history = self.client.get(url, headers=staff_headers)
+        self.assertEqual(worker_history.status_code, 403, worker_history.text)
+        restore_url = f"/api/owner/piggy-bank/deletions/{deleted['id']}/restore"
+        worker_restore = self.client.post(restore_url, headers=staff_headers)
+        self.assertEqual(worker_restore.status_code, 403, worker_restore.text)
+        with SessionLocal() as db:
+            worker = db.scalar(select(StaffUser).where(StaffUser.telegram_chat_id == self.WORKER_TG_ID))
+            assert worker is not None
+            worker.role = "accountant"
+            db.commit()
+        accountant_history = self.client.get(url, headers=staff_headers)
+        self.assertEqual(accountant_history.status_code, 200, accountant_history.text)
+        self.assertEqual(accountant_history.json()["items"][0]["objectId"], tx_id)
+        general_audit = self.client.get("/api/owner/audit-log", headers=staff_headers)
+        self.assertEqual(general_audit.status_code, 403, general_audit.text)
+        restored = self.client.post(restore_url, headers=staff_headers)
+        self.assertEqual(restored.status_code, 200, restored.text)
+        self.assertEqual(restored.json()["restoredId"], tx_id)
+        retry = self.client.post(restore_url, headers=headers)
+        self.assertEqual(retry.status_code, 200, retry.text)
+        after_restore = self._piggy_bank()
+        self.assertEqual(after_restore["balance"], mid["balance"])
+        self.assertEqual(sum(t["id"] == tx_id for t in after_restore["transactions"]), 1)
+        history_after_restore = self.client.get(url, headers=headers).json()["items"][0]
+        self.assertFalse(history_after_restore["canRestore"])
+        self.assertIsNotNone(history_after_restore["restoredAt"])
 
     def test_delete_withdraw_removes_expense_mirror(self) -> None:
         before = self._piggy_bank()

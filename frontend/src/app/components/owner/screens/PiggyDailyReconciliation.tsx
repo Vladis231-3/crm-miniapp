@@ -108,8 +108,17 @@ export function PiggyDailyReconciliation({
   if (piggyTab === 'general') return null;
 
   const groups = data?.groups ?? [];
-  const unexplainedTotal = groups.reduce((sum, g) => sum + (data?.unexplained[g] ?? 0), 0);
+  const unexplainedCents = groups.reduce((sum, g) => sum + Math.round((data?.unexplained[g] ?? 0) * 100), 0);
   const recordedTotal = groups.reduce((sum, g) => sum + (data?.recorded[g] ?? 0), 0);
+  const discrepancies = (error ? [] : data?.days ?? []).flatMap(day =>
+    groups.flatMap(group => {
+      const diff = day.diffs[group];
+      const fact = day.facts[group];
+      const entry = day.groups[group];
+      if (diff == null || diff === 0 || fact == null || !entry) return [];
+      return [{ date: day.date, group, fact, closing: entry.closing, diff }];
+    }),
+  );
 
   const startEdit = (day: DailyDay, group: string) => {
     setEdit({ date: day.date, group });
@@ -166,19 +175,37 @@ export function PiggyDailyReconciliation({
   };
 
   const fieldBg = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.04)';
+  const discrepancyRows = (
+    <ul className="divide-y divide-current/10">
+      {discrepancies.map(({ date, group, fact, closing, diff }) => (
+        <li key={`${group}-${date}`} className="py-2">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 text-xs font-semibold">
+            <span>{GROUPS[group]?.label ?? group} · {date}</span>
+            <span className="tabular-nums" style={{ color: 'var(--status-danger)' }}>{signed(diff)}</span>
+          </div>
+          <div className={`mt-1 flex flex-wrap gap-x-1 text-[11px] tabular-nums ${sub}`}>
+            <span>Факт {rub(fact)}</span>
+            <span>− расчёт {rub(closing)}</span>
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
 
   return (
     <div className={`${glass} rounded-2xl p-4 mb-4`}>
-      <button onClick={() => setOpen(v => !v)} className="w-full flex items-center justify-between gap-2">
-        <span className="text-xs font-medium uppercase tracking-wider flex items-center gap-1.5">
-          <CalendarCheck size={14} strokeWidth={1.75} aria-hidden />
-          Сверка по дням
-          {unexplainedTotal !== 0 && (
+      <button type="button" aria-expanded={open} onClick={() => setOpen(v => !v)} className="w-full flex items-center justify-between gap-2 text-left">
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="text-xs font-medium uppercase tracking-wider flex items-center gap-1.5">
+            <CalendarCheck size={14} strokeWidth={1.75} aria-hidden className="shrink-0" />
+            Сверка по дням
+          </span>
+          {discrepancies.length > 0 && (
             <span
-              className="normal-case text-[10px] px-1.5 py-0.5 rounded-full text-white"
-              style={{ background: 'var(--status-danger)' }}
+              className="text-[11px] font-medium px-1.5 py-0.5 rounded-lg"
+              style={{ background: 'var(--status-danger-soft)', color: 'var(--status-danger)' }}
             >
-              расхождение {signed(unexplainedTotal)}
+              {discrepancies.length === 1 ? 'Расхождение' : 'Сумма расхождений'} {signed(unexplainedCents / 100)}
             </span>
           )}
         </span>
@@ -186,7 +213,7 @@ export function PiggyDailyReconciliation({
           size={14}
           strokeWidth={1.75}
           aria-hidden
-          className={`${sub} transition-transform ${open ? 'rotate-180' : ''}`}
+          className={`${sub} shrink-0 transition-transform ${open ? 'rotate-180' : ''}`}
         />
       </button>
 
@@ -214,6 +241,20 @@ export function PiggyDailyReconciliation({
           </div>
 
           {error && <div className="text-xs mt-3" style={{ color: 'var(--status-danger)' }}>{error}</div>}
+
+          {discrepancies.length === 1 && (
+            <div className="mt-3 rounded-lg px-2.5" style={{ background: fieldBg }}>
+              {discrepancyRows}
+            </div>
+          )}
+          {discrepancies.length > 1 && (
+            <details className="mt-3 rounded-lg px-2.5" style={{ background: fieldBg }}>
+              <summary className="cursor-pointer py-2 text-xs font-medium">
+                Из каких сверок сложилась сумма ({discrepancies.length})
+              </summary>
+              {discrepancyRows}
+            </details>
+          )}
 
           {!error && data && data.days.length === 0 && (
             <div className={`text-xs ${sub} mt-3`}>За период движений нет — нечего сверять.</div>

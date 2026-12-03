@@ -177,6 +177,16 @@ class BookingMoneySplitTests(unittest.TestCase):
         ).json()
         self.assertTrue(any(item["id"] == booking["id"] for item in filtered))
 
+        for search in ("МОЙКА", "8 (999) 333-44-55", "a-123 bc", "split vesta"):
+            with self.subTest(search=search):
+                matched = self.client.get(
+                    "/api/owner/bookings-history",
+                    headers=self.auth_headers(self.owner_token),
+                    params={"q": search, "status": "completed", "limit": 1},
+                )
+                self.assertEqual(matched.status_code, 200, matched.text)
+                self.assertEqual([item["id"] for item in matched.json()], [booking["id"]])
+
         missed = self.client.get(
             "/api/owner/bookings-history?status=cancelled",
             headers=self.auth_headers(self.owner_token),
@@ -526,12 +536,12 @@ class BookingMoneySplitTests(unittest.TestCase):
         self.assertEqual(split["masterTotalAuto"], 9200, "40% от 20 000 + фикс 1 200 за подготовку")
         self.assertEqual(split["masterTotal"], 9200)
         self.assertEqual(split["asvcMasterPayTotal"], 1200)
-        self.assertEqual(split["piggyDepositAuto"], 6680, "2 880 детейлинг + 3 800 мойка")
-        self.assertEqual(split["piggyDeposit"], 6680)
-        self.assertEqual(split["ownersTotalAuto"], 9120)
-        self.assertEqual(split["ownersTotal"], 9120)
+        self.assertEqual(split["piggyDepositAuto"], 3792, "2 880 детейлинг + 24% от 3 800 мойка")
+        self.assertEqual(split["piggyDeposit"], 3792)
+        self.assertEqual(split["ownersTotalAuto"], 12008)
+        self.assertEqual(split["ownersTotal"], 12008)
 
-        deposits = [d for d in split["asvcPiggyDeposits"] if d["amount"] == 3800]
+        deposits = [d for d in split["asvcPiggyDeposits"] if d["amount"] == 912]
         self.assertEqual(len(deposits), 1)
         self.assertEqual(deposits[0]["name"], "Подготовка к полировке")
         self.assertEqual(deposits[0]["resourceGroup"], "wash")
@@ -539,9 +549,9 @@ class BookingMoneySplitTests(unittest.TestCase):
         wash_tx = [
             t
             for t in split["piggyTransactions"]
-            if t["transactionType"] == "deposit_24percent" and t["amount"] == 3800
+            if t["transactionType"] == "deposit_24percent" and t["amount"] == 912
         ]
-        self.assertEqual(len(wash_tx), 1, "депозит 3 800 должен уйти в копилку мойки")
+        self.assertEqual(len(wash_tx), 1, "депозит 912 должен уйти в копилку мойки")
 
         asvc_worker = [w for w in split["asvcWorkers"] if w["earned"] == 1200]
         self.assertEqual(len(asvc_worker), 1)
@@ -550,7 +560,7 @@ class BookingMoneySplitTests(unittest.TestCase):
 
         by_owner = {share["ownerId"]: share["amount"] for share in split["ownerShares"]}
         self.assertEqual(len(by_owner), 2)
-        self.assertTrue(all(abs(v - 4560) < 1 for v in by_owner.values()), by_owner)
+        self.assertTrue(all(abs(v - 6004) < 1 for v in by_owner.values()), by_owner)
 
     def test_money_split_subtract_other_master_paid_included_in_total(self) -> None:
         from app.database import SessionLocal
@@ -690,12 +700,12 @@ class BookingMoneySplitTests(unittest.TestCase):
         self.assertEqual(split["materialsCost"], 2400)
         self.assertEqual(split["splitBase"], 20000, "шаг materials не в конвейере — база без вычета материалов")
         self.assertEqual(split["masterTotal"], 9200)
-        self.assertEqual(split["piggyDeposit"], 6680)
-        self.assertEqual(split["ownersTotal"], 9120)
+        self.assertEqual(split["piggyDeposit"], 3792)
+        self.assertEqual(split["ownersTotal"], 12008)
 
         asvcPiggyTotal = sum(d["amount"] for d in split["asvcPiggyDeposits"])
         totalDistributed = split["masterTotal"] + split["piggyDeposit"] + split["ownersTotal"]
-        expectedTotal = split["splitBase"] + split["asvcMasterPayTotal"] + asvcPiggyTotal
+        expectedTotal = split["splitBase"] + split["asvcMasterPayTotal"] + asvcPiggyTotal + split["asvcOwnerExtra"]
         self.assertEqual(totalDistributed, expectedTotal, "сверка должна сходиться при материалах вне конвейера")
 
     def test_money_split_pipeline_materials_step_last(self) -> None:
@@ -764,12 +774,12 @@ class BookingMoneySplitTests(unittest.TestCase):
 
         self.assertEqual(split["splitBase"], 17600, "материалы до владельцев — база с вычетом")
         self.assertEqual(split["masterTotal"], 9200)
-        self.assertEqual(split["piggyDeposit"], 6680)
-        self.assertEqual(split["ownersTotal"], 6720)
+        self.assertEqual(split["piggyDeposit"], 3792)
+        self.assertEqual(split["ownersTotal"], 9608)
 
         asvcPiggyTotal = sum(d["amount"] for d in split["asvcPiggyDeposits"])
         totalDistributed = split["masterTotal"] + split["piggyDeposit"] + split["ownersTotal"]
-        expectedTotal = split["splitBase"] + split["asvcMasterPayTotal"] + asvcPiggyTotal
+        expectedTotal = split["splitBase"] + split["asvcMasterPayTotal"] + asvcPiggyTotal + split["asvcOwnerExtra"]
         self.assertEqual(totalDistributed, expectedTotal, "сверка сходится при материалах до владельцев")
 
     def test_money_split_classic_with_subtract_additional_service(self) -> None:
@@ -839,12 +849,12 @@ class BookingMoneySplitTests(unittest.TestCase):
         self.assertEqual(split["materialsCost"], 2400)
         self.assertEqual(split["splitBase"], 17600, "классика: 25 000 − 2 400 материалы − 5 000 вычет")
         self.assertEqual(split["masterTotal"], 8240, "40% от 17 600 + фикс 1 200")
-        self.assertEqual(split["piggyDeposit"], 8024, "24% от 17 600 + 3 800")
-        self.assertEqual(split["ownersTotal"], 6336, "остаток без вычета carve-out доп услуги")
+        self.assertEqual(split["piggyDeposit"], 5136, "24% от 17 600 + 24% от 3 800")
+        self.assertEqual(split["ownersTotal"], 9224, "остаток без вычета carve-out доп услуги")
 
         asvcPiggyTotal = sum(d["amount"] for d in split["asvcPiggyDeposits"])
         totalDistributed = split["masterTotal"] + split["piggyDeposit"] + split["ownersTotal"]
-        expectedTotal = split["splitBase"] + split["asvcMasterPayTotal"] + asvcPiggyTotal
+        expectedTotal = split["splitBase"] + split["asvcMasterPayTotal"] + asvcPiggyTotal + split["asvcOwnerExtra"]
         self.assertEqual(totalDistributed, expectedTotal, "сверка классики с доп услугой сходится")
 
     def test_toggling_payment_settled_does_not_duplicate_piggy_deposits(self) -> None:
@@ -874,6 +884,7 @@ class BookingMoneySplitTests(unittest.TestCase):
             json={"paymentSettled": False},
         )
         self.assertEqual(toggle_off.status_code, 200, toggle_off.text)
+        self.assertEqual(deposit_count(booking["id"]), 0)
 
         toggle_on = self.client.patch(
             f"/api/bookings/{booking['id']}",
