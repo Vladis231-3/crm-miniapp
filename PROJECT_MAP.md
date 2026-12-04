@@ -1,6 +1,6 @@
 # PROJECT_MAP — карта проекта
 
-> Автосгенерировано 2026-12-03 19:37 UTC. **НЕ РЕДАКТИРОВАТЬ ВРУЧНУЮ.**
+> Автосгенерировано 2026-12-04 06:15 UTC. **НЕ РЕДАКТИРОВАТЬ ВРУЧНУЮ.**
 
 **Обновление:**
 
@@ -13,7 +13,7 @@ python scripts/generate_project_map.py --install-hook  # git pre-commit хук (
 ## Статистика
 
 - Файлов кода: **513**
-- Строк кода: **182 160**
+- Строк кода: **182 196**
 - По расширениям: `.js`: 3, `.mjs`: 5, `.py`: 137, `.ts`: 46, `.tsx`: 322
 
 ## Архитектура
@@ -32,7 +32,7 @@ graph TD
 ## Дерево каталогов
 
 ```
-concept1.0/
+atmosfera-revenue-99731411c86c4f1fab911eceecce35da/
 ├── .github/
 │   └── workflows/
 │       └── ci.yml
@@ -568,6 +568,7 @@ concept1.0/
 │       └── vite.config.ts
 ├── .dockerignore
 ├── .editorconfig
+├── .git
 ├── .gitignore
 ├── .pre-commit-config.yaml
 ├── .python-version
@@ -4783,7 +4784,7 @@ concept1.0/
 - `totals` (стр. 145) — локальный
 - `isRealCard` (стр. 154) — локальный
 
-### frontend/src/app/components/owner/OwnerApp.tsx (14102 строк)
+### frontend/src/app/components/owner/OwnerApp.tsx (14138 строк)
 
 - `ContentEditor` (стр. 49) — локальный
 - `DepositPanel` (стр. 50) — локальный
@@ -4798,193 +4799,193 @@ concept1.0/
 - `map` (стр. 61) — локальный
 - `queue` (стр. 64) — локальный
 - `visited` (стр. 65) — локальный
-- `EXPENSE_CATEGORIES` (стр. 356) — локальный
-- `STOCK_UNITS` (стр. 367) — локальный
-- `SERVICE_TYPE_OPTIONS` (стр. 368) — локальный
-- `ownerBookingStatusRequiresScheduledSlot` (стр. 379) — локальный
-- `employeeRoleLabel` (стр. 382) — локальный
-- `ownerServiceResourceGroup` (стр. 388) — локальный
-- `ownerBookingBoxes` (стр. 392) — локальный
-- `ownerLocationLabel` (стр. 400) — локальный
-- `parseOwnerBookingMinutes` (стр. 404) — локальный
-- `match` (стр. 405) — локальный
-- `hours` (стр. 407) — локальный
-- `minutes` (стр. 408) — локальный
-- `formatSlotMinutesLabel` (стр. 413) — локальный
-- `safe` (стр. 414) — локальный
-- `dayShift` (стр. 415) — локальный
-- `minutesOfDay` (стр. 416) — локальный
-- `label` (стр. 417) — локальный
-- `OWNER_CALENDAR_WEEKDAYS` (стр. 421) — локальный
-- `OWNER_CALENDAR_MONTHS` (стр. 422) — локальный
-- `OWNER_CALENDAR_DEFAULT_OPEN` (стр. 426) — локальный
-- `OWNER_CALENDAR_DEFAULT_CLOSE` (стр. 427) — локальный
-- `ownerScheduleTimeToMinutes` (стр. 429) — локальный
-- `ownerMonthTitle` (стр. 433) — локальный
-- `ownerBuildMonthCells` (стр. 437) — локальный
-- `year` (стр. 438) — локальный
-- `month` (стр. 439) — локальный
-- `first` (стр. 440) — локальный
-- `offset` (стр. 441) — локальный
-- `daysInMonth` (стр. 442) — локальный
-- `date` (стр. 448) — локальный
-- `ownerCalendarDayHours` (стр. 457) — локальный
-- `parsedDate` (стр. 458) — локальный
-- `daySchedule` (стр. 462) — локальный
-- `open` (стр. 466) — локальный
-- `close` (стр. 467) — локальный
-- `OWNER_CALENDAR_LOAD_COLORS` (стр. 471) — локальный
-- `ownerCalendarLoadTone` (стр. 477) — локальный
-- `ratio` (стр. 479) — локальный
-- `ownerGroupBookingsByHour` (стр. 489) — локальный
-- `timed` (стр. 494) — локальный
-- `hourLabel` (стр. 497) — локальный
-- `slotEnd` (стр. 498) — локальный
-- `slotBookings` (стр. 499) — локальный
-- `start` (стр. 501) — локальный
-- `ownerOpenBookingDetail` (стр. 513) — локальный
-- `piggyDepositLabel` (стр. 524) — локальный
-- `p` (стр. 525) — локальный
-- `pct` (стр. 528) — локальный
-- `ownerBookingBlocksBox` (стр. 535) — локальный
-- `nextStart` (стр. 538) — локальный
-- `existingStart` (стр. 539) — локальный
-- `nextEnd` (стр. 541) — локальный
-- `existingEnd` (стр. 542) — локальный
-- `ownerPickDefaultBookingBox` (стр. 546) — локальный
-- `resourceGroup` (стр. 555) — локальный
-- `preferred` (стр. 556) — локальный
-- `fallback` (стр. 557) — локальный
-- `candidates` (стр. 558) — локальный
-- `serviceResourceGroupForCategory` (стр. 563) — локальный
-- `numberInputValue` (стр. 567) — локальный
-- `defaultPiggyGroup` (стр. 583) — локальный
-- `rg` (стр. 584) — локальный
-- `ORDER_STEPS` (стр. 589) — локальный
-- `serviceMoneySummary` (стр. 611) — локальный
-- `piggyTargetLabel` (стр. 612) — локальный
-- `master` (стр. 616) — локальный
-- `piggy` (стр. 621) — локальный
-- `owners` (стр. 632) — локальный
-- `previewServiceSplit` (стр. 640) — локальный
-- `materials` (стр. 645) — локальный
-- `net` (стр. 646) — локальный
-- `order` (стр. 647) — локальный
-- `pipeline` (стр. 648) — локальный
-- `piggyType` (стр. 649) — локальный
-- `computeMaster` (стр. 656) — локальный
-- `cap` (стр. 658) — локальный
-- `computePiggy` (стр. 667) — локальный
-- `grp` (стр. 672) — локальный
-- `m` (стр. 677) — локальный
-- `p` (стр. 679) — локальный
-- `afterMasterPiggy` (стр. 684) — локальный
-- `m` (стр. 703) — локальный
-- `p` (стр. 707) — локальный
-- `claimed` (стр. 712) — локальный
-- `numberFromInput` (стр. 738) — локальный
-- `parseDecimalInput` (стр. 743) — локальный
-- `normalized` (стр. 744) — локальный
-- `parsed` (стр. 745) — локальный
-- `isValidAmountInput` (стр. 749) — локальный
-- `n` (стр. 750) — локальный
-- `toISODate` (стр. 754) — локальный
-- `parsed` (стр. 755) — локальный
-- `y` (стр. 757) — локальный
-- `m` (стр. 758) — локальный
-- `d` (стр. 759) — локальный
-- `TIME_SLOTS` (стр. 763) — локальный
-- `h` (стр. 764) — локальный
-- `m` (стр. 765) — локальный
-- `OwnerPayoutWeightsEditor` (стр. 772) — локальный
-- `total` (стр. 790) — локальный
-- `save` (стр. 791) — локальный
-- `body` (стр. 795) — локальный
-- `saved` (стр. 800) — локальный
-- `w` (стр. 824) — локальный
-- `share` (стр. 825) — локальный
-- `OwnerApp` (стр. 857)
-- `isAccountant` (стр. 927) — локальный
-- `modalMaxHeight` (стр. 928) — локальный
-- `financeRoleTitle` (стр. 929) — локальный
-- `financeNotificationRole` (стр. 930) — локальный
-- `visibleKpiBookings` (стр. 954) — локальный
-- `piggyAdjustDateValid` (стр. 1012) — локальный
-- `piggyAdjustBalance` (стр. 1013) — локальный
-- `piggyAdjustBalanceLabel` (стр. 1014) — локальный
-- `piggyAdjustNewBalance` (стр. 1015) — локальный
-- `piggyAdjustPurpose` (стр. 1016) — локальный
-- `__nowRpt` (стр. 1023) — локальный
-- `__dowRpt` (стр. 1024) — локальный
-- `__monRpt` (стр. 1025) — локальный
-- `__sunRpt` (стр. 1026) — локальный
-- `newPayRequestId` (стр. 1041) — локальный
-- `piggyWithdrawRequestIdRef` (стр. 1050) — локальный
-- `piggyAdjustRequestIdRef` (стр. 1052) — локальный
-- `piggyDepositRequestIdRef` (стр. 1053) — локальный
-- `visibleSalaryBookings` (стр. 1096) — локальный
-- `entryRequestIdRef` (стр. 1109) — локальный
-- `salaryBookingsRef` (стр. 1126) — локальный
-- `salaryPayoutRef` (стр. 1127) — локальный
-- `salaryHistoryRef` (стр. 1128) — локальный
-- `flashSalaryForm` (стр. 1130) — локальный
-- `el` (стр. 1133) — локальный
-- `input` (стр. 1136) — локальный
-- `outsourcersApi` (стр. 1147) — локальный
-- `historyRequestId` (стр. 1189) — локальный
-- `today` (стр. 1286) — локальный
-- `previewDraftRef` (стр. 1315) — локальный
-- `simDraftRef` (стр. 1316) — локальный
-- `addSimDop` (стр. 1329) — локальный
-- `patchSimDop` (стр. 1334) — локальный
-- `removeSimDop` (стр. 1336) — локальный
-- `pd` (стр. 1339) — локальный
-- `sd` (стр. 1344) — локальный
-- `t` (стр. 1350) — локальный
-- `clearOwnerResetFlow` (стр. 1465) — локальный
-- `nextBoxes` (стр. 1488) — локальный
-- `params` (стр. 1526) — локальный
-- `ownerPayrollOpen` (стр. 1539) — локальный
-- `params` (стр. 1544) — локальный
-- `handlePayOwnerSalary` (стр. 1556) — локальный
-- `amount` (стр. 1557) — локальный
-- `updated` (стр. 1576) — локальный
-- `handleToggleOwnerMasterRole` (стр. 1584) — локальный
-- `params` (стр. 1589) — локальный
-- `updated` (стр. 1594) — локальный
-- `loadPiggyBank` (стр. 1605) — локальный
-- `params` (стр. 1609) — локальный
-- `qs` (стр. 1612) — локальный
-- `data` (стр. 1614) — локальный
-- `loadWallet` (стр. 1622) — локальный
-- `params` (стр. 1626) — локальный
-- `qs` (стр. 1629) — локальный
-- `data` (стр. 1631) — локальный
-- `handlePiggyWithdraw` (стр. 1637) — локальный
-- `f` (стр. 1638) — локальный
-- `amount` (стр. 1641) — локальный
-- `buyerLabel` (стр. 1672) — локальный
-- `segmentLabel` (стр. 1675) — локальный
-- `toastMsg` (стр. 1676) — локальный
-- `openPiggyWithdraw` (стр. 1691) — локальный
-- `handlePiggyBankExport` (стр. 1698) — локальный
-- `params` (стр. 1712) — локальный
-- `balances` (стр. 1715) — локальный
-- `openPiggyAdjust` (стр. 1727) — локальный
-- `handlePiggyAdjust` (стр. 1735) — локальный
-- `newBalance` (стр. 1736) — локальный
-- `delta` (стр. 1739) — локальный
-- `openPiggyDeposit` (стр. 1775) — локальный
-- `handlePiggyDeposit` (стр. 1781) — локальный
-- `amount` (стр. 1782) — локальный
-- `target` (стр. 1785) — локальный
-- `handlePiggyDeleteTx` (стр. 1813) — локальный
-- `handlePiggyRestoreTx` (стр. 1833) — локальный
-- `piggyVisible` (стр. 1843) — локальный
-- `walletOpen` (стр. 1848) — локальный
-- `syncCountdown` (стр. 1889) — локальный
-- `diffMs` (стр. 1890) — локальный
-- `intervalId` (стр. 1895) — локальный
+- `sumDayRevenue` (стр. 80) — локальный
+- `amounts` (стр. 81) — локальный
+- `RevenuePaymentBreakdown` (стр. 92) — локальный
+- `EXPENSE_CATEGORIES` (стр. 383) — локальный
+- `STOCK_UNITS` (стр. 394) — локальный
+- `SERVICE_TYPE_OPTIONS` (стр. 395) — локальный
+- `ownerBookingStatusRequiresScheduledSlot` (стр. 406) — локальный
+- `employeeRoleLabel` (стр. 409) — локальный
+- `ownerServiceResourceGroup` (стр. 415) — локальный
+- `ownerBookingBoxes` (стр. 419) — локальный
+- `ownerLocationLabel` (стр. 427) — локальный
+- `parseOwnerBookingMinutes` (стр. 431) — локальный
+- `match` (стр. 432) — локальный
+- `hours` (стр. 434) — локальный
+- `minutes` (стр. 435) — локальный
+- `formatSlotMinutesLabel` (стр. 440) — локальный
+- `safe` (стр. 441) — локальный
+- `dayShift` (стр. 442) — локальный
+- `minutesOfDay` (стр. 443) — локальный
+- `label` (стр. 444) — локальный
+- `OWNER_CALENDAR_WEEKDAYS` (стр. 448) — локальный
+- `OWNER_CALENDAR_MONTHS` (стр. 449) — локальный
+- `OWNER_CALENDAR_DEFAULT_OPEN` (стр. 453) — локальный
+- `OWNER_CALENDAR_DEFAULT_CLOSE` (стр. 454) — локальный
+- `ownerScheduleTimeToMinutes` (стр. 456) — локальный
+- `ownerMonthTitle` (стр. 460) — локальный
+- `ownerBuildMonthCells` (стр. 464) — локальный
+- `year` (стр. 465) — локальный
+- `month` (стр. 466) — локальный
+- `first` (стр. 467) — локальный
+- `offset` (стр. 468) — локальный
+- `daysInMonth` (стр. 469) — локальный
+- `date` (стр. 475) — локальный
+- `ownerCalendarDayHours` (стр. 484) — локальный
+- `parsedDate` (стр. 485) — локальный
+- `daySchedule` (стр. 489) — локальный
+- `open` (стр. 493) — локальный
+- `close` (стр. 494) — локальный
+- `OWNER_CALENDAR_LOAD_COLORS` (стр. 498) — локальный
+- `ownerCalendarLoadTone` (стр. 504) — локальный
+- `ratio` (стр. 506) — локальный
+- `ownerGroupBookingsByHour` (стр. 516) — локальный
+- `timed` (стр. 521) — локальный
+- `hourLabel` (стр. 524) — локальный
+- `slotEnd` (стр. 525) — локальный
+- `slotBookings` (стр. 526) — локальный
+- `start` (стр. 528) — локальный
+- `ownerOpenBookingDetail` (стр. 540) — локальный
+- `piggyDepositLabel` (стр. 551) — локальный
+- `p` (стр. 552) — локальный
+- `pct` (стр. 555) — локальный
+- `ownerBookingBlocksBox` (стр. 562) — локальный
+- `nextStart` (стр. 565) — локальный
+- `existingStart` (стр. 566) — локальный
+- `nextEnd` (стр. 568) — локальный
+- `existingEnd` (стр. 569) — локальный
+- `ownerPickDefaultBookingBox` (стр. 573) — локальный
+- `resourceGroup` (стр. 582) — локальный
+- `preferred` (стр. 583) — локальный
+- `fallback` (стр. 584) — локальный
+- `candidates` (стр. 585) — локальный
+- `serviceResourceGroupForCategory` (стр. 590) — локальный
+- `numberInputValue` (стр. 594) — локальный
+- `defaultPiggyGroup` (стр. 610) — локальный
+- `rg` (стр. 611) — локальный
+- `ORDER_STEPS` (стр. 616) — локальный
+- `serviceMoneySummary` (стр. 638) — локальный
+- `piggyTargetLabel` (стр. 639) — локальный
+- `master` (стр. 643) — локальный
+- `piggy` (стр. 648) — локальный
+- `owners` (стр. 659) — локальный
+- `previewServiceSplit` (стр. 667) — локальный
+- `materials` (стр. 672) — локальный
+- `net` (стр. 673) — локальный
+- `order` (стр. 674) — локальный
+- `pipeline` (стр. 675) — локальный
+- `piggyType` (стр. 676) — локальный
+- `computeMaster` (стр. 683) — локальный
+- `cap` (стр. 685) — локальный
+- `computePiggy` (стр. 694) — локальный
+- `grp` (стр. 699) — локальный
+- `m` (стр. 704) — локальный
+- `p` (стр. 706) — локальный
+- `afterMasterPiggy` (стр. 711) — локальный
+- `m` (стр. 730) — локальный
+- `p` (стр. 734) — локальный
+- `claimed` (стр. 739) — локальный
+- `numberFromInput` (стр. 765) — локальный
+- `parseDecimalInput` (стр. 770) — локальный
+- `normalized` (стр. 771) — локальный
+- `parsed` (стр. 772) — локальный
+- `isValidAmountInput` (стр. 776) — локальный
+- `n` (стр. 777) — локальный
+- `toISODate` (стр. 781) — локальный
+- `parsed` (стр. 782) — локальный
+- `y` (стр. 784) — локальный
+- `m` (стр. 785) — локальный
+- `d` (стр. 786) — локальный
+- `TIME_SLOTS` (стр. 790) — локальный
+- `h` (стр. 791) — локальный
+- `m` (стр. 792) — локальный
+- `OwnerPayoutWeightsEditor` (стр. 799) — локальный
+- `total` (стр. 817) — локальный
+- `save` (стр. 818) — локальный
+- `body` (стр. 822) — локальный
+- `saved` (стр. 827) — локальный
+- `w` (стр. 851) — локальный
+- `share` (стр. 852) — локальный
+- `OwnerApp` (стр. 884)
+- `isAccountant` (стр. 954) — локальный
+- `modalMaxHeight` (стр. 955) — локальный
+- `financeRoleTitle` (стр. 956) — локальный
+- `financeNotificationRole` (стр. 957) — локальный
+- `visibleKpiBookings` (стр. 981) — локальный
+- `piggyAdjustDateValid` (стр. 1039) — локальный
+- `piggyAdjustBalance` (стр. 1040) — локальный
+- `piggyAdjustBalanceLabel` (стр. 1041) — локальный
+- `piggyAdjustNewBalance` (стр. 1042) — локальный
+- `piggyAdjustPurpose` (стр. 1043) — локальный
+- `__nowRpt` (стр. 1050) — локальный
+- `__dowRpt` (стр. 1051) — локальный
+- `__monRpt` (стр. 1052) — локальный
+- `__sunRpt` (стр. 1053) — локальный
+- `newPayRequestId` (стр. 1068) — локальный
+- `piggyWithdrawRequestIdRef` (стр. 1077) — локальный
+- `piggyAdjustRequestIdRef` (стр. 1079) — локальный
+- `piggyDepositRequestIdRef` (стр. 1080) — локальный
+- `visibleSalaryBookings` (стр. 1123) — локальный
+- `entryRequestIdRef` (стр. 1136) — локальный
+- `salaryBookingsRef` (стр. 1153) — локальный
+- `salaryPayoutRef` (стр. 1154) — локальный
+- `salaryHistoryRef` (стр. 1155) — локальный
+- `flashSalaryForm` (стр. 1157) — локальный
+- `el` (стр. 1160) — локальный
+- `input` (стр. 1163) — локальный
+- `outsourcersApi` (стр. 1174) — локальный
+- `historyRequestId` (стр. 1216) — локальный
+- `today` (стр. 1313) — локальный
+- `previewDraftRef` (стр. 1342) — локальный
+- `simDraftRef` (стр. 1343) — локальный
+- `addSimDop` (стр. 1356) — локальный
+- `patchSimDop` (стр. 1361) — локальный
+- `removeSimDop` (стр. 1363) — локальный
+- `pd` (стр. 1366) — локальный
+- `sd` (стр. 1371) — локальный
+- `t` (стр. 1377) — локальный
+- `clearOwnerResetFlow` (стр. 1492) — локальный
+- `nextBoxes` (стр. 1515) — локальный
+- `params` (стр. 1553) — локальный
+- `ownerPayrollOpen` (стр. 1566) — локальный
+- `params` (стр. 1571) — локальный
+- `handlePayOwnerSalary` (стр. 1583) — локальный
+- `amount` (стр. 1584) — локальный
+- `updated` (стр. 1603) — локальный
+- `handleToggleOwnerMasterRole` (стр. 1611) — локальный
+- `params` (стр. 1616) — локальный
+- `updated` (стр. 1621) — локальный
+- `loadPiggyBank` (стр. 1632) — локальный
+- `params` (стр. 1636) — локальный
+- `qs` (стр. 1639) — локальный
+- `data` (стр. 1641) — локальный
+- `loadWallet` (стр. 1649) — локальный
+- `params` (стр. 1653) — локальный
+- `qs` (стр. 1656) — локальный
+- `data` (стр. 1658) — локальный
+- `handlePiggyWithdraw` (стр. 1664) — локальный
+- `f` (стр. 1665) — локальный
+- `amount` (стр. 1668) — локальный
+- `buyerLabel` (стр. 1699) — локальный
+- `segmentLabel` (стр. 1702) — локальный
+- `toastMsg` (стр. 1703) — локальный
+- `openPiggyWithdraw` (стр. 1718) — локальный
+- `handlePiggyBankExport` (стр. 1725) — локальный
+- `params` (стр. 1739) — локальный
+- `balances` (стр. 1742) — локальный
+- `openPiggyAdjust` (стр. 1754) — локальный
+- `handlePiggyAdjust` (стр. 1762) — локальный
+- `newBalance` (стр. 1763) — локальный
+- `delta` (стр. 1766) — локальный
+- `openPiggyDeposit` (стр. 1802) — локальный
+- `handlePiggyDeposit` (стр. 1808) — локальный
+- `amount` (стр. 1809) — локальный
+- `target` (стр. 1812) — локальный
+- `handlePiggyDeleteTx` (стр. 1840) — локальный
+- `handlePiggyRestoreTx` (стр. 1860) — локальный
+- `piggyVisible` (стр. 1870) — локальный
+- `walletOpen` (стр. 1875) — локальный
 
 ### frontend/src/app/components/owner/OwnerCleanupSection.tsx (498 строк)
 
@@ -6216,12 +6217,13 @@ concept1.0/
 
 ## Недавно изменённые файлы
 
+- `.git` (2026-12-04 09:15)
+- `frontend/src/app/components/owner/OwnerApp.tsx` (2026-12-04 09:10)
 - `backend/piggy_review.py` (2026-12-03 22:17)
 - `backend/tests/test_money_matrix.py` (2026-12-03 22:17)
 - `backend/app/main.py` (2026-12-03 22:17)
 - `backend/app/piggy_rules.py` (2026-12-03 22:17)
 - `backend/app/exports.py` (2026-12-03 22:16)
-- `frontend/src/app/components/owner/OwnerApp.tsx` (2026-12-03 22:15)
 - `backend/tests/test_booking_money_split.py` (2026-12-03 22:12)
 - `backend/tests/test_service_settings_guards.py` (2026-12-03 22:12)
 - `frontend/src/app/components/owner/screens/OwnerPiggyBankScreen.tsx` (2026-12-03 22:08)
@@ -6230,4 +6232,3 @@ concept1.0/
 - `backend/tests/test_piggy_idempotency_delete.py` (2026-12-03 22:02)
 - `backend/app/models.py` (2026-12-03 22:01)
 - `frontend/src/app/components/owner/screens/PiggyDailyReconciliation.tsx` (2026-12-03 22:01)
-- `frontend/src/app/components/worker/screens/WorkerEarningsScreen.tsx` (2026-12-03 21:53)

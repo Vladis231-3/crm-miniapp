@@ -77,6 +77,33 @@ type KpiModalData =
   | { kind: 'services'; title: string; color: string; services: KpiServiceItem[] }
   | { kind: 'finance'; title: string; color: string; revenue: number; incomes: number; expenses: number; outsource: number; profit: number };
 
+function sumDayRevenue(bookings: Booking[]) {
+  const amounts = { total: 0, cash: 0, cardOrTransfer: 0 };
+  for (const booking of bookings) {
+    if (booking.status !== 'completed') continue;
+    amounts.total += booking.price;
+    if (!booking.paymentSettled) continue;
+    if (booking.paymentType === 'cash') amounts.cash += booking.price;
+    if (booking.paymentType === 'transfer') amounts.cardOrTransfer += booking.price;
+  }
+  return amounts;
+}
+
+function RevenuePaymentBreakdown({ cash, cardOrTransfer }: { cash: number; cardOrTransfer: number }) {
+  return (
+    <dl className="space-y-1">
+      <div className="flex flex-wrap justify-between gap-x-2">
+        <dt>Наличными</dt>
+        <dd className="font-semibold tabular-nums">{cash.toLocaleString('ru')} ₽</dd>
+      </div>
+      <div className="flex flex-wrap justify-between gap-x-2">
+        <dt>Карта / перевод</dt>
+        <dd className="font-semibold tabular-nums">{cardOrTransfer.toLocaleString('ru')} ₽</dd>
+      </div>
+    </dl>
+  );
+}
+
 interface GoogleSetupStatus {
   configured: boolean;
   source: 'env' | 'db' | null;
@@ -1988,7 +2015,7 @@ export function OwnerApp() {
   const bookingFormBoxes = ownerBookingBoxes(bookingForm.service, services, boxes);
   const bookingFormLocationLabel = ownerLocationLabel(bookingForm.service, services);
   const editBookingLocationLabel = selectedBooking ? ownerLocationLabel(selectedBooking.serviceId, services) : 'Помещение';
-  const todayRevenue = todayBookings.filter(b => b.status === 'completed').reduce((s, b) => s + b.price, 0);
+  const todayRevenue = sumDayRevenue(todayBookings);
 
   // Current week bounds (Saturday - Friday) for weekly KPI filtering
   const now = new Date();
@@ -4432,7 +4459,8 @@ paymentSettled: false,
   const kpiCards = [
     {
       label: 'Выручка сегодня',
-      value: `${todayRevenue.toLocaleString('ru')} ₽`,
+      value: `${todayRevenue.total.toLocaleString('ru')} ₽`,
+      paymentBreakdown: todayRevenue,
       icon: TrendingUp,
       color: primary,
       action: () => openRevenueDay(todayLabel),
@@ -5008,7 +5036,9 @@ paymentSettled: false,
                       </span>
                     </div>
                     <div className="font-bold" style={{ color: card.color }}>{card.value}</div>
-                    <div className={`text-[10px] ${sub} mt-1`}>Подробнее</div>
+                    <div className={`text-[10px] ${sub} mt-1`}>
+                      {card.paymentBreakdown ? <RevenuePaymentBreakdown {...card.paymentBreakdown} /> : 'Подробнее'}
+                    </div>
                   </motion.button>
                 ))}
               </div>
@@ -11698,6 +11728,12 @@ paymentSettled: false,
                   </div>
                 );
               })()}
+
+              {kpiModal.kind === 'bookings' && kpiModal.revenueDate && (
+                <div className={`${glass} rounded-xl px-3 py-2.5 mb-3 text-sm`}>
+                  <RevenuePaymentBreakdown {...sumDayRevenue(kpiModal.bookings)} />
+                </div>
+              )}
 
               {kpiModal.kind === 'bookings' && (
                 <div className="mb-3">
