@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { AlertCircle, DollarSign } from 'lucide-react';
 import { useApp } from '../../../context/AppContext';
-import { apiRequest } from '../../../api';
+import { financePath, useFinanceQuery } from '../../../hooks/useFinanceQuery';
 import { COMPLAINT_THRESHOLD, isComplaintActive, getComplaintPenaltyState } from '../../../utils/complaints';
 import { isFixedMasterService, formatFixedMasterAmount } from '../../ui/utils';
 import { BookingSearchField } from '../../shared/BookingSearchField';
@@ -53,9 +53,9 @@ export function WorkerEarningsScreen({ workerId, onSelectBooking }: WorkerEarnin
   const [salarySegment, setSalarySegment] = useState<'all' | 'wash' | 'detailing'>('all');
   const [salaryDateFrom, setSalaryDateFrom] = useState('');
   const [salaryDateTo, setSalaryDateTo] = useState('');
-  const [salaryLoading, setSalaryLoading] = useState(false);
-  const [salaryError, setSalaryError] = useState<string | null>(null);
-  const [salaryDetail, setSalaryDetail] = useState<any>(null);
+  const { data: salaryDetail, loading: salaryLoading, error: salaryError } = useFinanceQuery<any>(
+    financePath('/api/worker/salary-detail', salaryDateFrom, salaryDateTo, salaryPeriod, salarySegment),
+  );
   const [earningsViewMode, setEarningsViewMode] = useState<'calendar' | 'list'>('calendar');
   const [selectedCalDate, setSelectedCalDate] = useState<string | null>(null);
   const [bookingQuery, setBookingQuery] = useState('');
@@ -72,29 +72,6 @@ export function WorkerEarningsScreen({ workerId, onSelectBooking }: WorkerEarnin
   const compositionRef = useRef<HTMLDivElement | null>(null);
   const bookingsRef = useRef<HTMLDivElement | null>(null);
   const opsRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (salaryPeriod === 'custom' && (!salaryDateFrom || !salaryDateTo)) {
-      setSalaryDetail(null);
-      setSalaryLoading(false);
-      return;
-    }
-    setSalaryLoading(true);
-    setSalaryError(null);
-    const params = new URLSearchParams({ period: salaryPeriod, segment: salarySegment });
-    if (salaryPeriod === 'custom') {
-      params.set('date_from', salaryDateFrom);
-      params.set('date_to', salaryDateTo);
-    }
-    apiRequest<any>(`/api/worker/salary-detail?${params.toString()}`)
-      .then(setSalaryDetail)
-      .catch((e) => {
-        console.error('worker salary-detail error:', e);
-        setSalaryError(e?.message || 'Ошибка загрузки данных');
-        setSalaryDetail(null);
-      })
-      .finally(() => setSalaryLoading(false));
-  }, [salaryPeriod, salarySegment, salaryDateFrom, salaryDateTo]);
 
   // 1-в-1 из родителя: активные жалобы текущего мастера + состояние процента
   const myPenalties = (penalties || []).filter((penalty) => penalty.workerId === workerId && isComplaintActive(penalty));
@@ -219,7 +196,7 @@ export function WorkerEarningsScreen({ workerId, onSelectBooking }: WorkerEarnin
                   {advances > 0 && <div className="flex justify-between"><span className={sub}>Авансы</span><span style={{ color: WARNING }}>-<Money amount={advances} /></span></div>}
                   {deductions > 0 && <div className="flex justify-between"><span className={sub}>Списания</span><span style={{ color: DANGER }}>-<Money amount={deductions} /></span></div>}
                   {fines > 0 && <div className="flex justify-between"><span className={sub}>Штрафы</span><span style={{ color: DANGER }}>-<Money amount={fines} /></span></div>}
-                  {adjustments !== 0 && <div className="flex justify-between"><span className={sub}>Корректировки</span><span style={{ color: adjustments > 0 ? SUCCESS : DANGER }}>{adjustments > 0 ? '+' : ''}<Money amount={Math.abs(adjustments)} /></span></div>}
+                  {adjustments !== 0 && <div className="flex justify-between"><span className={sub}>Корректировки</span><span style={{ color: adjustments > 0 ? SUCCESS : DANGER }}>{adjustments > 0 ? '+' : ''}<Money amount={adjustments} /></span></div>}
                   <div className="mt-1.5 flex justify-between border-t border-border pt-1.5 font-semibold">
                     <span>Итого начислено</span><span className="text-[var(--primary-600)]"><Money amount={totalAccrued} /></span>
                   </div>

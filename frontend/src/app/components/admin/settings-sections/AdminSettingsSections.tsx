@@ -335,7 +335,7 @@ const MASTER_PAY_OPTIONS = [
 const PIGGY_PAY_OPTIONS = [
   { value: '', label: 'По умолчанию (24% · мойка/детейлинг)' },
   { value: 'fixed', label: 'Фикс в копилку (₽)' },
-  { value: 'percent', label: 'Процент от базы (%)' },
+  { value: 'percent', label: 'Задать процент вручную' },
   { value: 'rest', label: 'Остаток после мастеров' },
   { value: 'none', label: 'Не начислять' },
 ] as const;
@@ -537,11 +537,15 @@ export function PricingSection({
                     >
                       {PIGGY_PAY_OPTIONS.map((o) => (<option key={o.value} value={o.value}>{o.label}</option>))}
                     </select>
+                    <p className={`text-xs ${subCls} mt-1`}>
+                      В детейлинге стандартные 24% считаются от базы до выплаты мастеру для основной услуги и допуслуг.
+                      При изменении порядка заданный вручную процент считается от текущего остатка.
+                    </p>
                   </div>
                   {(svc.piggyPayType === 'fixed' || svc.piggyPayType === 'percent') && (
                     <div>
                       <label className={`mb-1 block text-xs ${subCls}`}>
-                        {svc.piggyPayType === 'fixed' ? 'Фикс в копилку (₽)' : 'Процент в копилку (% от базы)'}
+                        {svc.piggyPayType === 'fixed' ? 'Фикс в копилку (₽)' : 'Процент в копилку (%)'}
                       </label>
                       <input
                         className={inputCls} type="number" min={0} {...(svc.piggyPayType === 'percent' ? { max: 100 } : {})}

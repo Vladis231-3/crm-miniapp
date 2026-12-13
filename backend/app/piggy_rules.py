@@ -10,15 +10,22 @@ class PiggyRule:
     mode: str
     value: int
     bank: str
+    before_wages: bool = False
 
     @classmethod
     def from_service(cls, service, group: str):
         mode = getattr(service, "piggy_pay_type", "") or ""
         value = int(getattr(service, "piggy_pay_value", 0) or 0)
+        # Стандарт детейлинга всегда считается от базы услуги до зарплаты.
+        # Явный процент следует порядку шагов, даже если вручную выбрано 24%.
+        before_wages = not mode and group == "detailing"
         if not mode:
             mode, value = "percent", 24 if group in ("wash", "detailing") else 0
         bank = getattr(service, "piggy_target", "") or group
-        return cls(mode, value, bank if bank in ("wash", "detailing", "general") else group)
+        return cls(mode, value, bank if bank in ("wash", "detailing", "general") else group, before_wages)
+
+    def calculation_base(self, net_price: int, remaining: int) -> int:
+        return net_price if self.before_wages else remaining
 
     def amount(self, base: int, available: int) -> int:
         if self.mode == "percent":
@@ -47,14 +54,15 @@ def additional_shares(service, rule: PiggyRule, price: int, paid: int, *, outsou
     if outsourced:
         pool -= reserved
         reserved = 0
+    net_price = pool
     piggy = owners = piggy_base = 0
     for step in order:
         if step == "master":
             pool -= reserved
             reserved = 0
         elif step == "piggy":
-            piggy_base = pool
-            piggy = rule.amount(pool, pool - reserved)
+            piggy_base = rule.calculation_base(net_price, pool)
+            piggy = rule.amount(piggy_base, pool - reserved)
             pool -= piggy
         elif step == "owners" and getattr(service, "owner_split_enabled", True) is not False:
             percent = getattr(service, "owner_pay_value", 0) or 0

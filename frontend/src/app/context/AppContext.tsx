@@ -379,6 +379,7 @@ export interface AdminShiftInspection {
 }
 
 export interface Expense {
+  isDebtRepayment?: boolean;
   id: string;
   title: string;
   amount: number;
@@ -856,6 +857,7 @@ interface BootstrapPayload {
   stockItems: StockItem[];
   stockCategories: StockCategory[];
   expenses: Expense[];
+  incomes?: Income[];
   penalties: Array<Omit<Penalty, 'createdAt' | 'activeUntil' | 'revokedAt'> & { createdAt: string; activeUntil: string; revokedAt?: string | null }>;
   workers: Worker[];
   services: Service[];
@@ -942,8 +944,8 @@ interface AppContextType {
   addStockCategory: (category: Omit<StockCategory, 'id'>) => Promise<void>;
   updateStockCategory: (id: string, updates: Partial<StockCategory>) => Promise<void>;
   deleteStockCategory: (id: string) => Promise<void>;
-  addExpense: (expense: Omit<Expense, 'id'>) => Promise<void>;
-  addIncome: (income: { amount: number; source: string; note?: string; date: string; serviceCategory?: string; resourceGroup?: string }) => Promise<void>;
+  addExpense: (expense: Omit<Expense, 'id'> & { clientRequestId?: string }) => Promise<void>;
+  addIncome: (income: { amount: number; source: string; note?: string; date: string; serviceCategory?: string; resourceGroup?: string; clientRequestId?: string }) => Promise<void>;
   updateExpense: (id: string, patch: { title?: string; amount?: number; category?: string; date?: string; note?: string | null; resourceGroup?: string }) => Promise<void>;
   updateIncome: (id: string, patch: { amount?: number; source?: string; note?: string | null; date?: string; resourceGroup?: string }) => Promise<void>;
   addPenalty: (penalty: Omit<Penalty, 'id' | 'createdAt' | 'activeUntil' | 'revokedAt' | 'workerName' | 'ownerId'>) => Promise<void>;
@@ -1163,6 +1165,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setStockItems(normalized.stockItems);
     setStockCategories(normalized.stockCategories || []);
     setExpenses(normalized.expenses);
+    setIncomes(normalized.incomes ?? []);
     setPenalties(normalized.penalties);
     setWorkers(normalized.workers);
     setServices(normalized.services);
@@ -1289,6 +1292,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setNotifications([]);
     setStockItems([]);
     setExpenses([]);
+    setIncomes([]);
     setPenalties([]);
     setWorkers([]);
     setServices([]);
@@ -1753,12 +1757,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   async function addExpense(expense: Omit<Expense, 'id'>) {
     const created = await apiRequest<Expense>('/api/expenses', { method: 'POST', body: expense });
-    setExpenses((current) => [created, ...current]);
+    setExpenses((current) => [created, ...current.filter(row => row.id !== created.id)]);
   }
 
   async function addIncome(income: { amount: number; source: string; note?: string; date: string; resourceGroup?: string }) {
     const created = await apiRequest<Income>('/api/owner/incomes', { method: 'POST', body: income });
-    setIncomes((current) => [created, ...current]);
+    setIncomes((current) => [created, ...current.filter(row => row.id !== created.id)]);
   }
 
   async function updateExpense(id: string, patch: { title?: string; amount?: number; category?: string; date?: string; note?: string | null; resourceGroup?: string }) {

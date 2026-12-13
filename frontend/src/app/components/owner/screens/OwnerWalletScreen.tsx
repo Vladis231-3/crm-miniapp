@@ -1,5 +1,6 @@
 import { motion } from 'motion/react';
 import { ArrowLeft, Edit3, RefreshCw } from 'lucide-react';
+import { DEBT_REPAYMENT_NOTE } from '../financeLabels';
 import { useApp, type Expense, type Income } from '../../../context/AppContext';
 import { EditAmountPencil } from '../../atmosfera';
 
@@ -188,7 +189,8 @@ export function OwnerWalletScreen({
                      style={{ borderColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)', ...(archiveHighlight?.target === 'expense' && archiveHighlight.expenseId === e.id ? { boxShadow: '0 0 0 2px var(--status-danger)', borderRadius: 8 } : {}) }}>
                      <div className="flex-1 min-w-0">
                        <div className="text-sm font-medium truncate">{e.title}</div>
-                       <div className={`text-xs ${sub}`}>{e.category} · {e.date}{e.resourceGroup ? ` · ${e.resourceGroup === 'wash' ? '🚗 Мойка' : '✨ Детейлинг'}` : ''}</div>
+                       <div className={`text-xs ${sub}`}>{e.category} · {e.date}{e.resourceGroup ? ` · ${e.resourceGroup === 'wash' ? '🚗 Мойка' : e.resourceGroup === 'general' ? '📦 Общая' : '✨ Детейлинг'}` : ''}</div>
+                       {e.isDebtRepayment && <div className={`text-xs ${sub}`}>{DEBT_REPAYMENT_NOTE}</div>}
                      </div>
                     <div className="flex items-center gap-2 ml-2 flex-shrink-0">
                       <div className="font-semibold text-sm tabular-nums" style={{ color: 'var(--status-danger)' }}>-{e.amount.toLocaleString('ru')} ₽</div>

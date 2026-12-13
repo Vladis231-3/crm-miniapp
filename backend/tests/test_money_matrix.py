@@ -642,8 +642,66 @@ class MoneyMatrixTests(unittest.TestCase):
         self.assertEqual(split["piggyDeposit"], 2400)
         self.assertEqual(split["ownersTotal"], 4600 + 1000)
 
-    def test_dop_classic_unchanged_without_custom_order(self) -> None:
-        """H8: доп без своего порядка — классика как раньше (24% + остаток владельцам)."""
+    def test_detailing_default_same_price_as_main_and_additional(self) -> None:
+        """Из 1000 ₽ мастер получает 400, копилка 240, владельцы 360 на каждой строке."""
+        self.reset_services()
+        self.cfg("s2", master_pay_type="percent", master_pay_value=40)
+        bid = self.make_booking(*S2, 1000)["id"]
+        self.add_dop(bid, serviceId="s2", price=1000,
+                     workers=[{"workerId": "w1", "workerName": "Иван", "percent": 40}])
+        self.complete(bid)
+        split = self.split_of(bid)
+        self.assertEqual(split["asvcPiggyDeposits"][0]["amount"], 240)
+        self.assertEqual(split["asvcOwnerExtra"], 360)
+        self.assertEqual((split["masterTotal"], split["piggyDeposit"], split["ownersTotal"]),
+                         (800, 480, 720))
+        self.assertEqual(sorted(t["amount"] for t in self.deposits_of(bid)), [240, 240])
+        self.assertEqual(self.piggy_bank()["detailing"]["additionalPiggy"], 240)
+        self.cfg("s2", piggy_pay_type="fixed", piggy_pay_value=25)
+        self.restart_app()
+        self.owner_token = self.login_staff("owner", "owner")
+        self.assertEqual(self.split_of(bid)["piggyDepositAuto"], 480)
+
+    def test_detailing_default_pipeline_keeps_pre_wage_base(self) -> None:
+        self.reset_services()
+        self.cfg("s2", master_pay_type="percent", master_pay_value=40,
+                 split_order=["master", "piggy", "materials", "owners"])
+        bid = self.make_booking(*S2, 8000)["id"]
+        self.complete(bid)
+        split = self.split_of(bid)
+        self.assertEqual((split["masterTotal"], split["piggyDeposit"], split["ownersTotal"]),
+                         (3200, 1920, 2880))
+        self.assertEqual(self.deposits_of(bid)[0]["amount"], 1920)
+
+    def test_detailing_glass_outsource_and_training_routing(self) -> None:
+        """Отдельная формула стекла и направление вклада обучения не меняют стандарт."""
+        self.reset_services()
+        base = {"id": "s2", "category": "Детейлинг", "resourceGroup": "detailing"}
+        service = {
+            **base, "name": "Замена стекла", "piggyPayType": "rest",
+            "ownerPayType": "percent", "ownerPayValue": 60,
+            "splitOrder": ["materials", "master", "owners", "piggy"],
+        }
+        training = {**base, "name": "Обучение", "piggyTarget": "wash"}
+        cases = [
+            (service, 22000, 15500, 0, (0, 2600, 3900, "detailing")),
+            (service, 6500, 0, 0, (0, 2600, 3900, "detailing")),
+            (service, 6500, 0, 40, (2600, 1560, 2340, "detailing")),
+            (training, 10000, 0, 40, (4000, 2400, 3600, "wash")),
+        ]
+        for draft, price, contractor, rate, expected in cases:
+            with self.subTest(service=draft["name"], price=price, rate=rate):
+                response = self.client.post(
+                    "/api/settings/services/split-preview", headers=self.auth_headers(self.owner_token),
+                    json={"service": draft, "samplePrice": price, "samplePercent": rate,
+                          "outsourceAmount": contractor},
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+                split = response.json()
+                self.assertEqual((split["masterTotal"], split["piggyDeposit"],
+                                  split["ownersTotal"], split["piggyBank"]), expected)
+
+    def test_dop_classic_detailing_uses_price_before_master(self) -> None:
         self.reset_services()
         booking = self.make_booking(*S1, 10000)
         self.add_dop(booking["id"], serviceId="s2", name="Доп", price=2000,
@@ -653,9 +711,9 @@ class MoneyMatrixTests(unittest.TestCase):
         split = self.split_of(booking["id"])
         dops = split["asvcPiggyDeposits"]
         self.assertEqual(len(dops), 1)
-        self.assertEqual(dops[0]["amount"], 240)
+        self.assertEqual(dops[0]["amount"], 480)
         self.assertEqual(dops[0]["resourceGroup"], "detailing")
-        self.assertEqual(split["asvcOwnerExtra"], 760)
+        self.assertEqual(split["asvcOwnerExtra"], 520)
 
     def test_dop_classic_owner_percent(self) -> None:
         self.reset_services()
@@ -666,11 +724,11 @@ class MoneyMatrixTests(unittest.TestCase):
                      workers=[{"workerId": "w1", "workerName": "Иван", "percent": 50}])
         booking = self.complete(booking["id"])
         split = self.split_of(booking["id"])
-        self.assertEqual(split["asvcOwnerExtra"], 380)
-        self.assertEqual(split["ownersTotal"], 4600 + 380)
-        self.assertEqual(split["piggyDeposit"], 2400 + 240)
+        self.assertEqual(split["asvcOwnerExtra"], 260)
+        self.assertEqual(split["ownersTotal"], 4600 + 260)
+        self.assertEqual(split["piggyDeposit"], 2400 + 480)
         total = split["masterTotal"] + split["piggyDeposit"] + split["ownersTotal"]
-        self.assertEqual(12000 - total, 380)
+        self.assertEqual(12000 - total, 260)
 
     def test_dop_classic_owner_disabled(self) -> None:
         self.reset_services()
@@ -683,9 +741,9 @@ class MoneyMatrixTests(unittest.TestCase):
         split = self.split_of(booking["id"])
         self.assertEqual(split["asvcOwnerExtra"], 0)
         self.assertEqual(split["ownersTotal"], 4600)
-        self.assertEqual([d["amount"] for d in split["asvcPiggyDeposits"]], [240])
+        self.assertEqual([d["amount"] for d in split["asvcPiggyDeposits"]], [480])
         total = split["masterTotal"] + split["piggyDeposit"] + split["ownersTotal"]
-        self.assertEqual(12000 - total, 760)
+        self.assertEqual(12000 - total, 520)
 
     def test_dop_pipeline_owner_disabled(self) -> None:
         self.reset_services()

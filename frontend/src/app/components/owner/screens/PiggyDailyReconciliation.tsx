@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
+import { useFinanceQuery } from '../../../hooks/useFinanceQuery';
 import { CalendarCheck, Check, ChevronDown, Trash2, X } from 'lucide-react';
 import { apiRequest } from '../../../api';
 import { toast } from '../../atmosfera';
@@ -58,12 +59,14 @@ const signed = (value: number) => `${value > 0 ? '+' : value < 0 ? '−' : ''}${
 
 export function PiggyDailyReconciliation({
   piggyTab,
+  ledger,
   glass,
   sub,
   isDark,
   primary,
 }: {
   piggyTab: 'all' | 'wash' | 'detailing' | 'general';
+  ledger: object;
   glass: string;
   sub: string;
   isDark: boolean;
@@ -71,45 +74,24 @@ export function PiggyDailyReconciliation({
 }) {
   const [period, setPeriod] = useState<number>(14);
   const [open, setOpen] = useState(true);
-  const [data, setData] = useState<DailyPayload | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [edit, setEdit] = useState<{ date: string; group: string } | null>(null);
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const load = useCallback(async () => {
-    if (piggyTab === 'general') return;
-    setLoading(true);
-    setError(null);
-    try {
-      const to = new Date();
-      const from = new Date();
-      from.setDate(from.getDate() - (period - 1));
-      const qs = new URLSearchParams({
-        date_from: dmy(from),
-        date_to: dmy(to),
-        resource_group: piggyTab,
-      });
-      const payload = await apiRequest<DailyPayload>(`/api/owner/piggy-bank/daily?${qs.toString()}`);
-      setData(payload);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Не удалось загрузить сверку');
-    } finally {
-      setLoading(false);
-    }
-  }, [piggyTab, period]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const to = new Date();
+  const from = new Date(to);
+  from.setDate(from.getDate() - (period - 1));
+  const qs = new URLSearchParams({ date_from: dmy(from), date_to: dmy(to), resource_group: piggyTab });
+  const { data, loading, error, reload: load } = useFinanceQuery<DailyPayload>(
+    piggyTab === 'general' ? null : `/api/owner/piggy-bank/daily?${qs}`, ledger,
+  );
 
   if (piggyTab === 'general') return null;
 
   const groups = data?.groups ?? [];
   const unexplainedCents = groups.reduce((sum, g) => sum + Math.round((data?.unexplained[g] ?? 0) * 100), 0);
-  const recordedTotal = groups.reduce((sum, g) => sum + (data?.recorded[g] ?? 0), 0);
+  const recordedTotal = data?.days.filter(day => groups.some(group => day.facts[group] != null)).length ?? 0;
   const discrepancies = (error ? [] : data?.days ?? []).flatMap(day =>
     groups.flatMap(group => {
       const diff = day.diffs[group];
@@ -136,7 +118,7 @@ export function PiggyDailyReconciliation({
   const save = async () => {
     if (!edit) return;
     const value = Number(amount.replace(',', '.').replace(/\s/g, ''));
-    if (!Number.isFinite(value) || value < 0) {
+    if (!amount.trim() || !Number.isFinite(value) || value < 0 || Number(value.toFixed(2)) !== value) {
       toast({ type: 'error', title: 'Введите сумму факта (0 или больше)' });
       return;
     }
@@ -148,7 +130,7 @@ export function PiggyDailyReconciliation({
       });
       toast({ type: 'success', title: `Факт кассы на ${edit.date}: ${rub(value)}` });
       cancelEdit();
-      await load();
+      load();
     } catch (e) {
       toast({ type: 'error', title: e instanceof Error ? e.message : 'Не удалось сохранить факт' });
     } finally {
@@ -166,7 +148,7 @@ export function PiggyDailyReconciliation({
       );
       toast({ type: 'success', title: 'Факт кассы удалён' });
       cancelEdit();
-      await load();
+      load();
     } catch (e) {
       toast({ type: 'error', title: e instanceof Error ? e.message : 'Не удалось удалить факт' });
     } finally {

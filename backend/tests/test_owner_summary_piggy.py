@@ -9,11 +9,38 @@ from __future__ import annotations
 from datetime import datetime
 
 from app.exports import build_owner_summary_report
-from app.models import Booking, PiggyBankTransaction, Service
+from app.models import Booking, Expense, PiggyBankTransaction, Service
+
+
+def test_weekly_report_starts_on_saturday_and_scopes_all_money_to_selected_group():
+    day = datetime(2026, 12, 11, 18).astimezone()
+    booking = _booking_today()
+    booking.date = "11.12.2026"
+    wash = _tx("wash", "other_withdrawal", -12.75)
+    wash.date = booking.date
+    other = _tx("det", "manual_deposit", 500)
+    other.date, other.resource_group = booking.date, "detailing"
+    report = build_owner_summary_report(
+        company_name="CRM", bookings=[booking], services=[_service()],
+        expenses=[Expense(date=booking.date, amount=400, resource_group="detailing")],
+        piggy_transactions=[wash, other], period="weekly", segment="wash", now=day,
+    )
+    assert "05.12.2026 - 11.12.2026" in report.message
+    assert "Расходы: 400" not in report.message
+    assert "Баланс: -12.75 руб." in report.message
+
+
+def test_cash_movement_without_bookings_is_visible_in_summary():
+    report = build_owner_summary_report(
+        company_name="CRM", bookings=[], services=[],
+        piggy_transactions=[_tx("cash", "adjust", 250)], period="daily",
+        segment="wash", now=datetime.now().astimezone(),
+    )
+    assert "Баланс: 250 руб." in report.message
 
 
 def _booking_today() -> Booking:
-    today = datetime.now().strftime("%d.%m.%Y")
+    today = datetime.now().astimezone().strftime("%d.%m.%Y")
     return Booking(
         id="b-tg-1",
         service_id="s1",
@@ -31,7 +58,7 @@ def _service() -> Service:
 
 
 def _tx(tx_id: str, kind: str, amount: float) -> PiggyBankTransaction:
-    today = datetime.now().strftime("%d.%m.%Y")
+    today = datetime.now().astimezone().strftime("%d.%m.%Y")
     return PiggyBankTransaction(
         id=tx_id,
         amount=amount,

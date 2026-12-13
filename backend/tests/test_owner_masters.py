@@ -171,6 +171,36 @@ class OwnerMasterTests(unittest.TestCase):
         self.assertEqual(owner_1["role"], "owner")
         self.assertIsNotNone(owner_1.get("payrollSummary"), "у owner-мастера должна быть зарплатная сводка")
 
+    def test_legacy_text_roles_agree_in_salary_and_worker_list(self) -> None:
+        from app.database import SessionLocal
+        from app.models import StaffUser
+
+        # На старом PostgreSQL столбец TEXT возвращает строку JSON.
+        # В SQLite сохраняем её как строку внутри JSON для такого же чтения.
+        with SessionLocal.begin() as db:
+            db.get(StaffUser, "owner-tg-1").extra_roles = json.dumps(["worker"])
+            db.get(StaffUser, "owner-tg-2").extra_roles = json.dumps([])
+
+        headers = self.auth_headers(build_init_data(self.OWNER_TG_1))
+        detail = self.client.get("/api/owner/owners/salary-detail?period=all", headers=headers)
+        self.assertEqual(detail.status_code, 200, detail.text)
+        flags = {o["ownerId"]: o["worksAsMaster"] for o in detail.json()["owners"]}
+        with self.subTest("salary"):
+            self.assertTrue(flags["owner-tg-1"])
+            self.assertFalse(flags["owner-tg-2"])
+        with self.subTest("workers"):
+            response = self.client.get("/api/auth/session", headers=self.auth_headers(self.admin_token))
+            self.assertEqual(response.status_code, 200, response.text)
+            workers = {w["id"]: w["extraRoles"] for w in response.json()["workers"]}
+            self.assertEqual(workers.get("owner-tg-1"), ["worker"])
+            self.assertNotIn("owner-tg-2", workers)
+        with self.subTest("payroll"):
+            pay = self.client.post(
+                "/api/owner/workers/owner-tg-2/pay-salary", headers=headers,
+                json={"period": "month", "segment": "all", "amount": 500},
+            )
+            self.assertEqual(pay.status_code, 404, pay.text)
+
     def test_owner_master_assignable_to_booking(self) -> None:
         booking_date = self._next_active_date()
         response = self.client.post(

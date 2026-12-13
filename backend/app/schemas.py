@@ -483,22 +483,22 @@ class AdditionalServicePayload(BaseModel):
 class AddAdditionalServiceRequest(BaseModel):
     serviceId: str | None = None
     name: str
-    price: int
+    price: int = Field(ge=0)
     duration: int
-    priceMode: str = "add"
+    priceMode: Literal["add", "subtract"] = "add"
     isOutsource: bool = False
-    outsourceAmount: int | None = None
+    outsourceAmount: int | None = Field(default=None, ge=0)
     outsourcerId: str | None = None
     workers: list[AdditionalServiceWorkerPayload] = Field(default_factory=list)
 
 
 class UpdateAdditionalServiceRequest(BaseModel):
     name: str | None = None
-    price: int | None = None
+    price: int | None = Field(default=None, ge=0)
     duration: int | None = None
-    priceMode: str | None = None
+    priceMode: Literal["add", "subtract"] | None = None
     isOutsource: bool | None = None
-    outsourceAmount: int | None = None
+    outsourceAmount: int | None = Field(default=None, ge=0)
     outsourcerId: str | None = None
     workers: list[AdditionalServiceWorkerPayload] | None = None
 
@@ -746,6 +746,7 @@ class ExpensePayload(BaseModel):
     date: str
     note: str | None = None
     resourceGroup: str = "wash"
+    isDebtRepayment: bool = False
 
 
 class PenaltyPayload(BaseModel):
@@ -1146,6 +1147,17 @@ class SessionPayload(BaseModel):
     realDisplayName: str | None = None
 
 
+class IncomePayload(BaseModel):
+    id: str
+    amount: float
+    source: str
+    note: str | None
+    createdById: str
+    date: str
+    resourceGroup: str = "wash"
+    createdAt: datetime
+
+
 class BootstrapPayload(BaseModel):
     session: SessionPayload
     clientProfile: ClientProfilePayload | None = None
@@ -1156,6 +1168,7 @@ class BootstrapPayload(BaseModel):
     stockItems: list[StockItemPayload]
     stockCategories: list[StockCategoryPayload]
     expenses: list[ExpensePayload]
+    incomes: list[IncomePayload] = Field(default_factory=list)
     penalties: list[PenaltyPayload]
     workers: list[WorkerPayload]
     services: list[ServicePayload]
@@ -1569,11 +1582,11 @@ class StockWriteOffPayload(BaseModel):
 
 
 class IncomeCreateRequest(BaseModel):
-    amount: int = Field(ge=1, le=10_000_000)
+    amount: Decimal = Field(ge=1, le=10_000_000, decimal_places=2)
     source: str = Field(min_length=1, max_length=255)
     note: str | None = None
     date: str  # DD.MM.YYYY
-    resourceGroup: str = "wash"
+    resourceGroup: str = Field(default="wash", pattern=r"^(wash|detailing|general)?$")
     # T3: ключ идемпотентности, см. BookingCreateRequest.clientRequestId.
     clientRequestId: str | None = Field(default=None, max_length=64)
 
@@ -1588,25 +1601,13 @@ class IncomeCreateRequest(BaseModel):
     @field_validator("date")
     @classmethod
     def validate_date(cls, value: str) -> str:
-        if not re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", value.strip()):
-            raise ValueError("Дата должна быть в формате ДД.ММ.ГГГГ")
+        parse_dmy(value)
         return value.strip()
-
-
-class IncomePayload(BaseModel):
-    id: str
-    amount: float
-    source: str
-    note: str | None
-    createdById: str
-    date: str
-    resourceGroup: str = "wash"
-    createdAt: datetime
 
 
 class ExpenseCreateRequest(BaseModel):
     title: str
-    amount: Decimal = Field(ge=1, le=10_000_000)
+    amount: Decimal = Field(ge=1, le=10_000_000, decimal_places=2)
     category: str
     date: str
     note: str | None = None
@@ -1810,7 +1811,7 @@ JsonDict = dict[str, Any]
 
 class ExpenseUpdateRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=255)
-    amount: Decimal | None = Field(default=None, ge=1, le=10_000_000)
+    amount: Decimal | None = Field(default=None, ge=1, le=10_000_000, decimal_places=2)
     category: str | None = Field(default=None, max_length=100)
     date: str | None = None  # DD.MM.YYYY
     note: str | None = Field(default=None, max_length=1000)
@@ -1842,11 +1843,11 @@ class ExpenseUpdateRequest(BaseModel):
 
 
 class IncomeUpdateRequest(BaseModel):
-    amount: Decimal | None = Field(default=None, ge=1, le=10_000_000)
+    amount: Decimal | None = Field(default=None, ge=1, le=10_000_000, decimal_places=2)
     source: str | None = Field(default=None, min_length=1, max_length=255)
     note: str | None = Field(default=None, max_length=1000)  # явный null очищает поле
     date: str | None = None  # DD.MM.YYYY
-    resourceGroup: str | None = None
+    resourceGroup: str | None = Field(default=None, pattern=r"^(wash|detailing|general)?$")
 
     @field_validator("source")
     @classmethod
@@ -1863,9 +1864,8 @@ class IncomeUpdateRequest(BaseModel):
     def validate_date(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        if not re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", value):
-            raise ValueError("date должна быть в формате DD.MM.YYYY")
-        return value
+        parse_dmy(value)
+        return value.strip()
 
     @model_validator(mode="after")
     def require_at_least_one_field(self) -> IncomeUpdateRequest:
@@ -1917,13 +1917,23 @@ class PiggyBankTransactionPayload(BaseModel):
     weeklyWithdrawn: float | None = None
 
 
-class PiggyBankWithdrawRequest(BaseModel):
+class _PiggyOperationRequest(BaseModel):
+    # Один ключ на форму. Пустое поле не должно попадать в уникальный индекс.
+    clientRequestId: str | None = Field(default=None, max_length=64)
+
+    @field_validator("clientRequestId")
+    @classmethod
+    def normalize_request_key(cls, value: str | None) -> str | None:
+        return (value or "").strip() or None
+
+
+class PiggyBankWithdrawRequest(_PiggyOperationRequest):
     # bookingId опционален: снятие можно делать без привязки к записи,
     # указав копилку напрямую (resourceGroup).
     bookingId: str | None = None
     resourceGroup: str = Field(default="", pattern=r"^(wash|detailing|general)?$")
     materialName: str = Field(min_length=1, max_length=255)
-    materialCost: float = Field(ge=1, le=10_000_000)
+    materialCost: Decimal = Field(ge=1, le=10_000_000, decimal_places=2)
     purpose: str = ""
     date: str
     # Откуда деньги: piggy — из копилки (списание баланса, с ЗП не связано),
@@ -1940,15 +1950,11 @@ class PiggyBankWithdrawRequest(BaseModel):
     # для source=piggy — просто «кто взял» для истории (на зарплату не влияет).
     spentById: str | None = None
     spentByName: str | None = Field(default=None, max_length=120)
-    # Идемпотентность: один ключ на форму. Повторный POST с тем же ключом
-    # (дабл-клик, ретрай при плохом интернете) возвращает первую транзакцию.
-    clientRequestId: str | None = Field(default=None, max_length=64)
 
     @field_validator("date")
     @classmethod
     def validate_date(cls, value: str) -> str:
-        if not re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", value.strip()):
-            raise ValueError("Дата должна быть в формате ДД.ММ.ГГГГ")
+        parse_dmy(value)
         return value.strip()
 
     @field_validator("spentByName")
@@ -1960,24 +1966,22 @@ class PiggyBankWithdrawRequest(BaseModel):
         return stripped or None
 
 
-class PiggyBankAdjustRequest(BaseModel):
+class PiggyBankAdjustRequest(_PiggyOperationRequest):
     resourceGroup: str = Field(pattern=r"^(wash|detailing|general)$")
-    amount: float = Field(ge=-10_000_000, le=10_000_000)
+    amount: Decimal = Field(ge=-10_000_000, le=10_000_000, decimal_places=2)
     purpose: str = ""
     date: str = ""
-    # Идемпотентность против дабл-клика (см. PiggyBankWithdrawRequest).
-    clientRequestId: str | None = Field(default=None, max_length=64)
 
     @field_validator("date")
     @classmethod
     def validate_date(cls, value: str) -> str:
         stripped = value.strip()
-        if stripped and not re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", stripped):
-            raise ValueError("Дата должна быть в формате ДД.ММ.ГГГГ")
+        if stripped:
+            parse_dmy(stripped)
         return stripped
 
 
-class PiggyBankDepositRequest(BaseModel):
+class PiggyBankDepositRequest(_PiggyOperationRequest):
     """Ручное внесение денег в копилку (владелец доложил наличные/перевод).
 
     Отдельная операция в истории (не корректировка): увеличивает баланс
@@ -1986,22 +1990,20 @@ class PiggyBankDepositRequest(BaseModel):
 
     # Мойка или детейлинг — общая копилка пополняется через «Изменить сумму».
     resourceGroup: str = Field(pattern=r"^(wash|detailing)$")
-    amount: float = Field(gt=0, le=10_000_000)
+    amount: Decimal = Field(gt=0, le=10_000_000, decimal_places=2)
     purpose: str = ""
     date: str = ""
-    # Идемпотентность против дабл-клика (см. PiggyBankAdjustRequest).
-    clientRequestId: str | None = Field(default=None, max_length=64)
 
     @field_validator("date")
     @classmethod
     def validate_date(cls, value: str) -> str:
         stripped = value.strip()
-        if stripped and not re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", stripped):
-            raise ValueError("Дата должна быть в формате ДД.ММ.ГГГГ")
+        if stripped:
+            parse_dmy(stripped)
         return stripped
 
 
-class PiggyBankRepayRequest(BaseModel):
+class PiggyBankRepayRequest(_PiggyOperationRequest):
     # Возврат долга копилки человеку (копилка возвращает долг за покупку
     # на свои деньги): деньги УХОДЯТ из копилки наружу к человеку.
     # Создаёт: PiggyBankTransaction debt_repayment (−) + Expense +
@@ -2013,7 +2015,6 @@ class PiggyBankRepayRequest(BaseModel):
     date: str = ""
     note: str = ""
     resourceGroup: str = Field(default="", pattern=r"^(wash|detailing|general)?$")
-    clientRequestId: str | None = Field(default=None, max_length=64)
 
     @field_validator("date")
     @classmethod
@@ -2098,6 +2099,7 @@ class PiggyBankResponse(BaseModel):
     serviceAccruals: dict[str, int] = Field(default_factory=dict)
     balance: float = 0
     transactions: list[PiggyBankTransactionPayload] = Field(default_factory=list)
+    budgetMovements: list[PiggyBankTransactionPayload] = Field(default_factory=list)
     wash: PiggyBankWashBreakdown | None = None
     detailing: PiggyBankDetailingBreakdown | None = None
     masterDailyOutputs: float = 0
@@ -2217,6 +2219,10 @@ class PayOwnerSalaryRequest(BaseModel):
     ownerId: str
     amount: Decimal = Field(ge=Decimal("0.01"), le=10_000_000, decimal_places=2)
     note: str = ""
+    # Без выбора периода выплачиваются старейшие доли за всё время.
+    period: SalaryPeriod = "all"
+    dateFrom: str | None = None
+    dateTo: str | None = None
     # Ключ идемпотентности выплаты владельцу: повторная отправка с тем же
     # ключом не создаёт вторую выплату, а возвращает результат первой.
     clientRequestId: str | None = Field(default=None, max_length=64)
@@ -2380,7 +2386,8 @@ class BookingMoneySplitDetail(BaseModel):
     asvcWorkers: list[BookingAsvcWorkerItem] = Field(default_factory=list)
     piggyDeposit: int = 0
     piggyDepositAuto: int = 0
-    ownersTotal: int = 0
+    # Автоматические доли в целых рублях. Ручная сумма может содержать копейки.
+    ownersTotal: int | float = Field(default=0, union_mode="left_to_right")
     ownersTotalAuto: int = 0
     ownerByOwner: dict[str, float] = Field(default_factory=dict)
     ownerByOwnerAuto: dict[str, int] = Field(default_factory=dict)
@@ -2403,7 +2410,7 @@ class BookingWorkerEarnedUpdate(BaseModel):
 
 class BookingMoneySplitOwnerUpdate(BaseModel):
     ownerId: str
-    amount: float = Field(ge=0, le=10_000_000)
+    amount: Decimal = Field(ge=0, le=10_000_000, decimal_places=2)
 
 
 class BookingMoneySplitUpdateRequest(BaseModel):
@@ -2453,7 +2460,7 @@ class ArchiveBookingItem(BaseModel):
     resourceGroup: str = ""
     masterTotal: int = 0
     piggyDeposit: int = 0
-    ownersTotal: int = 0
+    ownersTotal: float = 0
     materialsCost: int = 0
     workers: list[ArchiveBookingWorkerItem] = Field(default_factory=list)
     asvcWorkers: list[ArchiveBookingWorkerItem] = Field(default_factory=list)
@@ -2496,8 +2503,8 @@ class ArchiveSummary(BaseModel):
     profit: float = 0
     masterTotal: int = 0
     piggyDeposit: int = 0
-    ownersAccrued: int = 0
-    ownersPaid: int = 0
+    ownersAccrued: float = 0
+    ownersPaid: float = 0
     bookingCount: int = 0
     incomeCount: int = 0
     expenseCount: int = 0
@@ -2539,7 +2546,7 @@ class MoneyFlowDistribution(BaseModel):
     materialsCost: int = 0
     masterTotal: int = 0
     piggyDeposit: int = 0
-    ownersTotal: int = 0
+    ownersTotal: float = 0
     outsourceTotal: int = 0
     workers: list[MoneyFlowDistributionWorkerItem] = Field(default_factory=list)
     owners: list[MoneyFlowDistributionOwnerItem] = Field(default_factory=list)
@@ -2582,7 +2589,7 @@ class MoneyFlowSummary(BaseModel):
     # Куда распределилась выручка по записям периода
     allocatedWorkers: int = 0
     allocatedPiggy: int = 0
-    allocatedOwners: int = 0
+    allocatedOwners: float = 0
     allocatedMaterials: int = 0
     allocatedOutsource: int = 0
     bookingCount: int = 0

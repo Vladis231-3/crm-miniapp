@@ -3,7 +3,9 @@ import { motion, AnimatePresence } from 'motion/react';
 import { ChevronRight, Download, Edit3, Minus, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { useApp, type Booking } from '../../../context/AppContext';
 import { apiRequest } from '../../../api';
+import { formatDate, parseFlexibleDate } from '../../../utils/date';
 import { toast, EditAmountPencil } from '../../atmosfera';
+import { piggyTransactionLabel } from '../financeLabels';
 import { PiggyNotCountedCard, type PiggyNotCountedItem } from './PiggyNotCountedCard';
 import { PiggyDailyReconciliation } from './PiggyDailyReconciliation';
 
@@ -17,19 +19,6 @@ interface PiggyBankTx {
   spentById?: string | null; spentByName?: string | null;
   weekStart?: string | null; weekStartBalance?: number | null; weeklyBalance?: number | null;
   weeklyWithdrawn?: number | null;
-}
-/** Подпись вклада в копилку по тексту purpose с бэка (не хардкод 24%).
- * Бэк уже кладёт точный текст: "40% от заказа...", "Фикс ...", "Остаток...",
- * "Доп. услуга: ...". Сумма считается верно, врала только надпись. */
-function piggyDepositLabel(purpose: string | null | undefined): string {
-  const p = (purpose || '').trim();
-  if (!p) return 'Вклад в копилку';
-  if (p.startsWith('Доп. услуга:')) return 'Доп. услуга';
-  const pct = p.match(/(\d+(?:[.,]\d+)?)\s*%/);
-  if (pct) return `${pct[1].replace('.', ',')}% по настройкам услуги`;
-  if (p.startsWith('Фикс')) return 'Фикс в копилку';
-  if (p.startsWith('Остаток')) return 'Остаток в копилку';
-  return 'Вклад в копилку';
 }
 interface PiggyWashBreakdown {
   selfServiceRevenue: number; selfServiceMaster: number; selfServicePiggy: number;
@@ -74,8 +63,20 @@ interface PiggyBankScreenData {
   detailingWeekStartBalance?: number | null;
   detailingWeeklyWithdrawn?: number | null;
   detailingWeeklyBalance?: number | null;
+  generalWeekStartBalance?: number | null;
   generalWeeklyBalance?: number | null;
   combinedWeeklyBalance?: number | null;
+}
+
+function weekOpening(bank: PiggyBankScreenData, tab: PiggyTab) {
+  const amounts = {
+    wash: bank.washWeekStartBalance,
+    detailing: bank.detailingWeekStartBalance,
+    general: bank.generalWeekStartBalance,
+  };
+  if (tab !== 'all') return amounts[tab];
+  if (amounts.wash == null || amounts.detailing == null || amounts.general == null) return null;
+  return Math.round((amounts.wash + amounts.detailing + amounts.general) * 100) / 100;
 }
 
 interface ArchiveHighlightShape {
@@ -211,6 +212,7 @@ export function OwnerPiggyBankScreen({
   piggyTxExpanded,
   setPiggyTxExpanded,
   dateFrom,
+  dateTo,
   onClearDates,
   onReload,
   onExport,
@@ -240,6 +242,7 @@ export function OwnerPiggyBankScreen({
   piggyTxExpanded: boolean;
   setPiggyTxExpanded: React.Dispatch<React.SetStateAction<boolean>>;
   dateFrom: string;
+  dateTo: string;
   onClearDates: () => void;
   onReload: () => void;
   onExport: () => void;
@@ -265,6 +268,8 @@ export function OwnerPiggyBankScreen({
   const [selectedDebtorId, setSelectedDebtorId] = useState<string | null>(null);
   const [repayAmount, setRepayAmount] = useState('');
   const [repaying, setRepaying] = useState(false);
+  const byPeriod = Boolean(dateFrom || dateTo);
+  const filteredTxs = piggyTab === 'all' ? piggyBankTxs : piggyBankTxs.filter(tx => tx.resourceGroup === piggyTab);
   const selectedDebt = selectedDebtorId
     ? piggyBank?.spenderDebts?.find(debt => debt.spentById === selectedDebtorId)
     : undefined;
@@ -289,7 +294,7 @@ export function OwnerPiggyBankScreen({
       <div className="flex items-center justify-between gap-2 mb-3">
         <div className="flex items-center gap-2">
           <h2 className="font-semibold">Копилка</h2>
-          {dateFrom && (
+          {byPeriod && (
             <button onClick={onClearDates}
               className="text-xs font-medium px-2.5 py-1 rounded-xl shrink-0" style={{ background: `${primary}20`, color: primary }}>
               За весь период
@@ -336,14 +341,16 @@ export function OwnerPiggyBankScreen({
           : piggyTab === 'wash' ? (piggyBank?.washWeeklyBalance ?? null)
           : piggyTab === 'general' ? (piggyBank?.generalWeeklyBalance ?? null)
           : (piggyBank?.detailingWeeklyBalance ?? null);
-        const weeklyStart = piggyTab === 'all' ? (piggyBank?.currentWeekStart ?? null)
-          : piggyTab === 'wash' ? (piggyBank?.washWeekStart ?? piggyBank?.currentWeekStart ?? null)
-          : piggyTab === 'general' ? null
-          : (piggyBank?.detailingWeekStart ?? piggyBank?.currentWeekStart ?? null);
+        // Закрытие пятницы равно остатку до первой операции субботы.
+        // weeklyNow уже включает списания новой недели и для этой строки не подходит.
+        const opening = weekOpening(piggyBank, piggyTab);
+        const friday = parseFlexibleDate(piggyBank.currentWeekStart ?? '');
+        if (friday) friday.setDate(friday.getDate() - 1);
+        const change = opening == null ? null : Math.round((tabBalance - opening) * 100) / 100;
         return (
-        <div className={`${glass} rounded-2xl p-5 mb-4 text-center`}>
+        <section aria-label="Баланс копилки" className={`${glass} rounded-2xl p-5 mb-4 text-center`}>
           <div className={`text-xs ${sub} mb-1 flex items-center justify-center gap-2`}>
-            {tabLabel}
+            {byPeriod ? 'Изменение за период' : tabLabel}
             {piggyTab !== 'all' ? (
               <button onClick={() => onOpenAdjust(piggyTab)} className="p-1 rounded-lg hover:brightness-125 transition active:scale-95"
                 style={{ background: `${primary}20`, color: primary }} title="Изменить сумму">
@@ -357,21 +364,33 @@ export function OwnerPiggyBankScreen({
             )}
           </div>
           <div className="font-bold text-3xl tabular-nums" style={{ color: tabBalance >= 0 ? 'var(--status-success)' : 'var(--status-danger)' }}>
+            {!byPeriod && <span className={`text-xs font-medium ${sub}`}>Сейчас </span>}
             {tabBalance.toLocaleString('ru')} ₽
           </div>
-          {weeklyNow !== null && weeklyNow !== undefined && (
-            <>
-              <div className={`text-xs ${sub} mt-2 tabular-nums`} title="Считается так: остаток своей копилки на утро субботы минус все расходы с субботы по сегодня. Заработок этой недели не учитывается. Поэтому после крупных закупок строка может быть отрицательной — это не баланс копилки, он считается отдельно.">
-                Без заработка недели{weeklyStart ? ` · остаток на утро ${weeklyStart}` : ''}: <span className="font-semibold" style={{ color: weeklyNow >= 0 ? 'var(--status-success)' : 'var(--status-danger)' }}>{weeklyNow.toLocaleString('ru')} ₽</span>
-              </div>
-              {weeklyNow < 0 && (
-                <div className={`text-[11px] ${sub} mt-1 leading-snug`}>
-                  Это не минус на балансе: расходы недели превысили остаток на утро субботы на {Math.abs(weeklyNow).toLocaleString('ru')} ₽. Заработок недели в этой строке не учтён.
+          {byPeriod ? (
+            <div className={`text-xs ${sub} mt-2`}>{[dateFrom, dateTo].filter(Boolean).join(' — ')}</div>
+          ) : (
+            <div className="mt-3 space-y-2 border-t border-current/10 pt-3 text-left text-xs tabular-nums">
+              {friday && opening != null && change != null && <>
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className={sub}>На конец пятницы, {formatDate(friday)}</span>{' '}
+                  <span className="shrink-0 font-semibold">{opening.toLocaleString('ru')} ₽</span>
                 </div>
-              )}
-            </>
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className={sub}>Изменение с {piggyBank.currentWeekStart}</span>{' '}
+                  <span className="shrink-0 font-semibold">{change > 0 ? '+' : ''}{change.toLocaleString('ru')} ₽</span>
+                </div>
+              </>}
+              {weeklyNow != null && <>
+                <div className="flex items-baseline justify-between gap-2" title="Остаток на конец пятницы за вычетом расходов с субботы">
+                  <span className={sub}>Без поступлений недели</span>{' '}
+                  <span className="shrink-0 font-semibold">{weeklyNow.toLocaleString('ru')} ₽</span>
+                </div>
+                {weeklyNow < 0 && <p className={sub}>Расходы с субботы превысили остаток пятницы на {Math.abs(weeklyNow).toLocaleString('ru')} ₽.</p>}
+              </>}
+            </div>
           )}
-        </div>
+        </section>
         );
       })()}
 
@@ -400,7 +419,7 @@ export function OwnerPiggyBankScreen({
               <thead className={`text-xs ${sub}`}>
                 <tr><th scope="col" className="pb-2 text-left">Копилка</th>
                   <th scope="col" className="pb-2 text-right">За услуги, ₽</th>
-                  <th scope="col" className="pb-2 text-right">Остаток</th></tr>
+                  <th scope="col" className="pb-2 text-right">{byPeriod ? 'Изменение' : 'Сейчас'}</th></tr>
               </thead>
               <tbody>
                 {([
@@ -486,13 +505,13 @@ export function OwnerPiggyBankScreen({
           <div className="flex justify-between py-2 text-sm">
             <span className={sub}>Доп. доходы</span><span className="font-semibold tabular-nums" style={{ color: primary }}>+{(piggyBank.washIncomes ?? 0).toLocaleString('ru')} ₽</span>
           </div>
-          {(piggyBank.washWeekStartBalance !== null && piggyBank.washWeekStartBalance !== undefined) && (
+          {!byPeriod && piggyBank.washWeekStartBalance != null && (
             <div className="flex justify-between py-2 text-sm border-b" style={{ borderColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }}>
               <span className={sub}>На начало недели{(piggyBank.washWeekStart ?? piggyBank.currentWeekStart) ? ` (с ${piggyBank.washWeekStart ?? piggyBank.currentWeekStart})` : ''}</span><span className="font-semibold tabular-nums">{(piggyBank.washWeekStartBalance ?? 0).toLocaleString('ru')} ₽</span>
             </div>
           )}
           <div className="flex justify-between py-3 text-base font-bold border-t mt-2" style={{ borderColor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)' }}>
-            <span className="flex items-center gap-1.5">🏦 Остаток в копилке
+            <span className="flex items-center gap-1.5">🏦 {byPeriod ? 'Изменение за период' : 'Остаток в копилке'}
               <EditAmountPencil primary={primary} title="Изменить сумму · 🚗 Мойка" onClick={() => onOpenAdjust('wash')} />
             </span>
             <span className="tabular-nums" style={{ color: (piggyBank.remainingInPiggyBank ?? 0) >= 0 ? 'var(--status-success)' : 'var(--status-danger)' }}>
@@ -502,6 +521,9 @@ export function OwnerPiggyBankScreen({
           <div className="grid grid-cols-1 gap-2 mt-4">
             <button onClick={() => onOpenDeposit('wash')} className="w-full py-3 rounded-xl text-white font-medium text-sm" style={{ background: primary }}>
               <Plus size={16} strokeWidth={2} className="inline mr-1" aria-hidden />Внести в копилку
+            </button>
+            <button onClick={onOpenWithdraw} className="w-full py-3 rounded-xl text-white font-medium text-sm" style={{ background: 'var(--status-success)' }}>
+              <Minus size={16} strokeWidth={1.75} className="inline mr-1" aria-hidden />Снять на расходы
             </button>
           </div>
         </div>
@@ -550,13 +572,13 @@ export function OwnerPiggyBankScreen({
           <div className="flex justify-between py-2 text-sm border-b" style={{ borderColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }}>
             <span className={sub}>Доп. доходы</span><span className="font-semibold tabular-nums" style={{ color: primary }}>+{(piggyBank.detailingIncomes ?? 0).toLocaleString('ru')} ₽</span>
           </div>
-          {(piggyBank.detailingWeekStartBalance !== null && piggyBank.detailingWeekStartBalance !== undefined) && (
+          {!byPeriod && piggyBank.detailingWeekStartBalance != null && (
             <div className="flex justify-between py-2 text-sm border-b" style={{ borderColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }}>
               <span className={sub}>На начало недели{(piggyBank.detailingWeekStart ?? piggyBank.currentWeekStart) ? ` (с ${piggyBank.detailingWeekStart ?? piggyBank.currentWeekStart})` : ''}</span><span className="font-semibold tabular-nums">{(piggyBank.detailingWeekStartBalance ?? 0).toLocaleString('ru')} ₽</span>
             </div>
           )}
           <div className="flex justify-between py-3 text-base font-bold border-t mt-2" style={{ borderColor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)' }}>
-            <span className="flex items-center gap-1.5">🏦 Нетто в копилке
+            <span className="flex items-center gap-1.5">🏦 {byPeriod ? 'Изменение за период' : 'Остаток в копилке'}
               <EditAmountPencil primary={primary} title="Изменить сумму · ✨ Детейлинг" onClick={() => onOpenAdjust('detailing')} />
             </span>
             <span className="tabular-nums" style={{ color: (piggyBank.detailing.netPiggy ?? 0) >= 0 ? 'var(--status-success)' : 'var(--status-danger)' }}>
@@ -581,7 +603,7 @@ export function OwnerPiggyBankScreen({
             <span className={sub}>За услуги</span><span className="tabular-nums">{piggyBank.serviceAccruals?.general?.toLocaleString('ru') ?? '—'} ₽</span>
           </div>
           <div className="flex justify-between py-3 text-base font-bold border-t mt-2" style={{ borderColor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)' }}>
-            <span className="flex items-center gap-1.5">🏦 Нетто в копилке
+            <span className="flex items-center gap-1.5">🏦 {byPeriod ? 'Изменение за период' : 'Остаток в копилке'}
               <EditAmountPencil primary={primary} title="Изменить сумму · 📦 Общая" onClick={() => onOpenAdjust('general')} />
             </span>
             <span className="tabular-nums" style={{ color: (piggyBank?.generalNetPiggy ?? 0) >= 0 ? 'var(--status-success)' : 'var(--status-danger)' }}>
@@ -599,6 +621,7 @@ export function OwnerPiggyBankScreen({
       {/* Сверка по дням: расчётный остаток vs факт кассы */}
       <PiggyDailyReconciliation
         piggyTab={piggyTab}
+        ledger={piggyBank}
         glass={glass}
         sub={sub}
         isDark={isDark}
@@ -699,21 +722,20 @@ export function OwnerPiggyBankScreen({
         <h3 className={`text-xs font-medium ${sub} uppercase tracking-wider`}>История операций{piggyBank?.weeklyFormula ? ` · ${piggyBank.weeklyFormula}` : ''}</h3>
         <div className="flex items-center gap-2">
           {!piggyTxExpanded && (
-            <span className={`text-[11px] ${sub}`}>{piggyBankTxs.length} операций</span>
+            <span className={`text-[11px] ${sub}`}>{filteredTxs.length} операций</span>
           )}
           <ChevronRight size={14} strokeWidth={1.75} aria-hidden className={`${sub} transition-transform ${piggyTxExpanded ? 'rotate-90' : ''}`} />
         </div>
       </button>
       {piggyTxExpanded && (() => {
-        const filteredTxs = piggyTab === 'all' ? piggyBankTxs
-          : piggyTab === 'wash' ? piggyBankTxs.filter(tx => tx.resourceGroup === 'wash')
-          : piggyTab === 'general' ? piggyBankTxs.filter(tx => tx.resourceGroup === 'general')
-          : piggyBankTxs.filter(tx => tx.resourceGroup === 'detailing');
         if (filteredTxs.length === 0) {
           return <div className={`text-center py-8 text-sm ${sub}`}>Пока нет операций</div>;
         }
         // Legacy fallback (если бэк ещё не отдал weeklyBalance, например фильтр по заказу).
-        let legacyRunning = piggyBankBalance;
+        let legacyRunning = piggyTab === 'wash' ? piggyBank.remainingInPiggyBank
+          : piggyTab === 'detailing' ? (piggyBank.detailing?.netPiggy ?? 0)
+          : piggyTab === 'general' ? (piggyBank.generalNetPiggy ?? 0)
+          : (piggyBank.combinedBalance ?? piggyBankBalance);
         const legacyById = new Map<string, number>();
         for (const t of filteredTxs) {
           legacyById.set(t.id, legacyRunning);
@@ -723,14 +745,7 @@ export function OwnerPiggyBankScreen({
           <div className="space-y-2">
             {filteredTxs.map(tx => {
               const isDeposit = tx.amount > 0;
-              const txLabel = tx.transactionType === 'deposit_24percent' ? piggyDepositLabel((tx as { purpose?: string }).purpose)
-                : tx.transactionType === 'material_repayment' ? 'Возврат материалов'
-                : tx.transactionType === 'manual_deposit' ? 'Внесение в копилку'
-                : tx.transactionType === 'debt_repayment' ? 'Возврат долга человеку'
-                : tx.transactionType === 'material_withdrawal' ? 'Снятие на материалы'
-                : tx.transactionType === 'other_withdrawal' ? 'Снятие · прочие расходы'
-                : tx.transactionType === 'expense' ? 'Расход из копилки'
-                : 'Корректировка';
+              const txLabel = piggyTransactionLabel(tx);
               const booking = tx.bookingId ? bookings.find(b => b.id === tx.bookingId) : null;
               const handleClick = () => {
                 if (booking) {
@@ -825,8 +840,8 @@ export function OwnerPiggyBankScreen({
                           {booking.price.toLocaleString('ru')} ₽
                         </div>
                       )}
-                      <div className={`text-[10px] mt-1 tabular-nums ${sub}`} title={tx.weekStart ? `Неделя с ${tx.weekStart} · начало ${(tx.weekStartBalance ?? 0).toLocaleString('ru')} · расходы ${(tx.weeklyWithdrawn ?? 0).toLocaleString('ru')}` : 'Остаток без дохода недели'}>
-                        = {txRunningBalance.toLocaleString('ru')} ₽
+                      <div className={`text-[10px] mt-1 tabular-nums ${sub}`} title={tx.weekStart ? `Неделя с ${tx.weekStart} · начало ${(tx.weekStartBalance ?? 0).toLocaleString('ru')} · расходы ${(tx.weeklyWithdrawn ?? 0).toLocaleString('ru')}` : 'Остаток по операциям выбранного периода'}>
+                        {tx.weeklyBalance == null ? 'После операции' : 'Без дохода недели'} {txRunningBalance.toLocaleString('ru')} ₽
                       </div>
                       {tx.weekStart && (
                         <div className={`text-[9px] tabular-nums ${sub} opacity-70`}>

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -19,6 +20,7 @@ from sqlalchemy import (
     UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.types import TypeDecorator
 
 from .database import Base
 
@@ -75,6 +77,22 @@ class Client(Base):
 DEFAULT_SHIFT_PAY = 1000
 
 
+class _StaffRoles(TypeDecorator[list[str]]):
+    """Старые PostgreSQL-базы хранят массив ролей в столбце TEXT."""
+
+    impl = JSON
+    cache_ok = True
+
+    def process_result_value(self, value, dialect) -> list[str]:
+        if isinstance(value, str):
+            value = json.loads(value)
+        if value is None:
+            return []
+        if not isinstance(value, list) or not all(isinstance(role, str) for role in value):
+            raise ValueError("Некорректный список дополнительных ролей сотрудника")
+        return value
+
+
 class StaffUser(Base):
     __tablename__ = "staff_users"
     __table_args__ = (Index("ix_staff_users_telegram_chat_id", "telegram_chat_id"),)
@@ -100,7 +118,7 @@ class StaffUser(Base):
     login_locked_until: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    extra_roles: Mapped[list[str]] = mapped_column(JSON, default=list)
+    extra_roles: Mapped[list[str]] = mapped_column(_StaffRoles(), default=list)
     default_percent: Mapped[float] = mapped_column(Numeric(7, 5), default=0)
     salary_base: Mapped[int] = mapped_column(Integer, default=0)
     salary_per_shift: Mapped[int] = mapped_column(Integer, default=DEFAULT_SHIFT_PAY)

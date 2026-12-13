@@ -14,6 +14,8 @@ import {
   PieChart, Pie, Cell, CartesianGrid
 } from 'recharts';
 import { apiRequest } from '../../api';
+import { DEBT_REPAYMENT_NOTE, piggyDepositLabel, piggyTransactionLabel } from './financeLabels';
+import { financePath, useFinanceQuery } from '../../hooks/useFinanceQuery';
 import { useApp, type AdditionalService, type AdminShiftInspection, type Booking, type BookingStatus, type EmployeeSetting, type Expense, type Income, type OwnerDatabaseResetPreview, type OwnerExportParams, type PayrollEntry, type RegisteredClient, type Role, type ScheduleDay, type Service, type ShiftChecklist, type Worker } from '../../context/AppContext';
 import { BookingSearchField } from '../shared/BookingSearchField';
 import { searchBookings } from '../../utils/bookingSearch';
@@ -186,7 +188,10 @@ interface MoneySplitDetail {
   materialsCost: number; materialsCostAuto: number; materialsCostOverride?: number | null;
   net: number; masterTotal: number; masterTotalAuto: number;
   masterByWorker: Record<string, number>;
+  mainByWorker: Record<string, number>;
+  asvcByWorker: Record<string, number>;
   asvcMasterPayTotal: number;
+  asvcOwnerExtra: number;
   asvcPiggyDeposits: AsvcPiggyItem[];
   asvcWorkers: AsvcWorkerItem[];
   piggyDeposit: number; piggyDepositAuto: number;
@@ -197,6 +202,33 @@ interface MoneySplitDetail {
   piggyTarget: string; hasCustom: boolean;
   workers: MoneySplitWorkerItem[]; piggyTransactions: PiggyTxItem[];
   ownerShares: MoneySplitOwnerItem[]; canEdit: boolean;
+}
+
+// В старых ответах earned включает оплату допов. Они показаны отдельными строками.
+function mainServicePay(detail: MoneySplitDetail, worker: MoneySplitWorkerItem) {
+  const extra = detail.asvcByWorker?.[worker.workerId] ?? detail.asvcWorkers
+    .filter(row => row.workerId === worker.workerId).reduce((sum, row) => sum + row.earned, 0);
+  return detail.mainByWorker?.[worker.workerId] ?? worker.earned - extra;
+}
+
+function piggyDepositDraft(detail: MoneySplitDetail) {
+  // Пустое поле при сохранении означает автоматический перерасчёт.
+  // Фактический нулевой вклад оплаченной записи также нужно сохранять.
+  return detail.piggyDeposit > 0 || (detail.paymentSettled && detail.paymentType !== 'credit')
+    ? String(detail.piggyDeposit) : '';
+}
+
+function editableOwnerShares(shares: MoneySplitOwnerItem[]) {
+  // При частичной выплате для владельца есть и paid, и pending. Обе строки
+  // остаются в истории, но менять распределение этого владельца уже нельзя.
+  const paid = new Set(shares.filter(s => s.status === 'paid').map(s => s.ownerId));
+  const pending = new Map<string, MoneySplitOwnerItem>();
+  for (const share of shares) {
+    if (share.status !== 'pending' || paid.has(share.ownerId)) continue;
+    const previous = pending.get(share.ownerId);
+    pending.set(share.ownerId, { ...share, amount: share.amount + (previous?.amount ?? 0) });
+  }
+  return [...pending.values()].map(share => ({ ...share, amount: String(share.amount) }));
 }
 
 interface ArchiveBookingWorkerItem {
@@ -325,6 +357,7 @@ interface PiggySpenderDebt { spentById: string | null; spentByName: string; tota
 interface PiggyBankData {
   balance: number;
   transactions: PiggyBankTxGlobal[];
+  budgetMovements?: PiggyBankTxGlobal[];
   wash?: PiggyBankWashBreakdown;
   detailing?: PiggyBankDetailingBreakdown;
   masterDailyOutputs: number;
@@ -347,6 +380,7 @@ interface PiggyBankData {
   detailingWeekStartBalance?: number | null;
   detailingWeeklyWithdrawn?: number | null;
   detailingWeeklyBalance?: number | null;
+  generalWeekStartBalance?: number | null;
   generalWeeklyBalance?: number | null;
   combinedWeeklyBalance?: number | null;
   /** Архивы недель. Приходят с бэка (GET /api/owner/piggy-bank → archives). */
@@ -546,19 +580,6 @@ function ownerOpenBookingDetail(
   setShowBookingDetail(true);
 }
 
-/** Подпись вклада в копилку по purpose (как в OwnerPiggyBankScreen): не хардкодим 24%,
- * Бэк уже отдаёт точный процент/фикс/доп. услугу в purpose. */
-function piggyDepositLabel(purpose: string | null | undefined): string {
-  const p = (purpose || '').trim();
-  if (!p) return 'Вклад в копилку';
-  if (p.startsWith('Доп. услуга:')) return 'Доп. услуга';
-  const pct = p.match(/(\d+(?:[.,]\d+)?)\s*%/);
-  if (pct) return `${pct[1].replace('.', ',')}% по настройкам услуги`;
-  if (p.startsWith('Фикс')) return 'Фикс в копилку';
-  if (p.startsWith('Остаток')) return 'Остаток в копилку';
-  return 'Вклад в копилку';
-}
-
 function ownerBookingBlocksBox(booking: Booking, date: string, time: string, duration: number, boxName: string) {
   if (!['new', 'confirmed', 'scheduled', 'in_progress'].includes(booking.status)) return false;
   if (booking.date !== date || booking.box !== boxName) return false;
@@ -655,7 +676,7 @@ function serviceMoneySummary(service: MoneyServiceDraft) {
           ? 'копилка: нет'
           : (defaultPiggyGroup(service) === 'general' || defaultPiggyGroup(service) === ''
             ? `копилка: нет (стандарт 24% только для мойки/детейлинга)${piggyTargetLabel}`
-            : `копилка: 24%${piggyTargetLabel}`);
+            : `копилка: стандартные 24%${piggyTargetLabel}`);
   const owners = service.ownerSplitEnabled === false
     ? 'владельцы: нет'
     : service.ownerPayType === 'percent'
@@ -697,7 +718,10 @@ function previewServiceSplit(
     if (piggyType === 'rest') return { total: base, label: 'весь остаток' };
     if (piggyType === 'none') return { total: 0, label: 'нет' };
     const grp = defaultPiggyGroup(service);
-    if (grp === 'wash' || grp === 'detailing') return { total: Math.round(base * 24 / 100), label: '24%' };
+    // У стандартного детейлинга перестановка шагов меняет доступный остаток,
+    // но не базу 24%. Направление вклада не меняет группу самой услуги.
+    if (grp === 'detailing') return { total: Math.round(net * 24 / 100), label: '24% от базы до выплаты мастеру' };
+    if (grp === 'wash') return { total: Math.round(base * 24 / 100), label: '24%' };
     return { total: 0, label: 'нет (general без %)' };
   };
   if (!pipeline) {
@@ -796,25 +820,34 @@ const TIME_SLOTS = Array.from({ length: 48 }, (_, i) => {
 type PercentValue = number | '';
 
 
-function OwnerPayoutWeightsEditor({ owners, glass, inputCls, sub, primary }: {
-  owners: Array<{ ownerId: string; ownerName: string }>;
+type OwnerPayoutSettings = { weights: Array<{ ownerId: string; weight: number }> };
+
+function OwnerPayoutSection({ owners, glass, inputCls, sub, primary, controls, children, highlightId }: {
+  owners: OwnerProfitSummary[];
   glass: string; inputCls: string; sub: string; primary: string;
+  controls: React.ReactNode;
+  children: (owner: OwnerProfitSummary) => React.ReactNode;
+  highlightId?: string;
 }) {
-  const [weights, setWeights] = useState<Record<string, string>>({});
-  const [loaded, setLoaded] = useState(false);
+  const { data, error, loading, reload } = useFinanceQuery<OwnerPayoutSettings>('/api/settings/owner/payout');
+  const [saved, setSaved] = useState<OwnerPayoutSettings | null>(null);
+  const [draft, setDraft] = useState<Record<string, string> | null>(null);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState('');
+  const [expanded, setExpanded] = useState<boolean | null>(null);
+  const confirmed = saved ?? data;
+  // Карточки зависят только от подтверждённых весов. Черновик меняет лишь предпросмотр.
+  const selected = new Set(confirmed?.weights.filter(w => w.weight > 0).map(w => w.ownerId));
+  const recipients = owners.filter(o => !selected.size || selected.has(o.ownerId));
+  const others = owners.filter(o => selected.size && !selected.has(o.ownerId));
+  const showOthers = expanded ?? others.some(o => o.ownerId === highlightId);
+  const weights = draft ?? Object.fromEntries((confirmed?.weights ?? []).map(w => [w.ownerId, String(w.weight)]));
   useEffect(() => {
-    apiRequest<{ weights: Array<{ ownerId: string; weight: number }> }>('/api/settings/owner/payout')
-      .then(d => {
-        const m: Record<string, string> = {};
-        (d.weights ?? []).forEach(w => { m[w.ownerId] = String(w.weight); });
-        setWeights(m);
-        setLoaded(true);
-      })
-      .catch(() => setLoaded(true));
-  }, []);
-  const total = owners.reduce((s, o) => s + (Number(weights[o.ownerId]) || 0), 0);
+    if (highlightId && !loading && owners.length) {
+      document.getElementById(`archive-hl-owner-${highlightId}`)?.scrollIntoView({ block: 'center' });
+    }
+  }, [highlightId, loading, owners]);
+  const total = owners.reduce((s, o) => s + Math.max(0, Number(weights[o.ownerId]) || 0), 0);
   const save = async () => {
     setSaving(true);
     setMsg('');
@@ -824,12 +857,11 @@ function OwnerPayoutWeightsEditor({ owners, glass, inputCls, sub, primary }: {
           .map(o => ({ ownerId: o.ownerId, weight: Number(weights[o.ownerId]) || 0 }))
           .filter(w => w.weight > 0),
       };
-      const saved = await apiRequest<{ weights: Array<{ ownerId: string; weight: number }> }>(
-        '/api/settings/owner/payout', { method: 'PUT', body });
-      const m: Record<string, string> = {};
-      saved.weights.forEach(w => { m[w.ownerId] = String(w.weight); });
-      setWeights(m);
-      setMsg(saved.weights.length > 0 ? 'Сохранено: доли делятся по весам' : 'Сохранено: веса сброшены, делёж 50/50');
+      const result = await apiRequest<OwnerPayoutSettings>('/api/settings/owner/payout', { method: 'PUT', body });
+      setSaved(result);
+      setDraft(null);
+      setExpanded(null);
+      setMsg(result.weights.length > 0 ? 'Веса сохранены' : 'Веса сброшены. Новые доли делятся поровну.');
     } catch {
       setMsg('Не сохранилось — проверьте соединение');
     } finally {
@@ -837,38 +869,48 @@ function OwnerPayoutWeightsEditor({ owners, glass, inputCls, sub, primary }: {
     }
   };
   return (
+    <>
     <div className={`${glass} rounded-2xl p-4 mb-3`}>
       <div className="font-semibold text-sm mb-1">Делёж долей владельцев</div>
       <div className={`text-xs ${sub} mb-3`}>
-        Веса делят каждую долю пропорционально (остаток копеек — по наибольшему остатку).
-        Все веса пустые/нули = как раньше 50/50. Действует на новые записи.
+        Новые доли распределяются пропорционально положительным весам.
+        Если все веса пустые или нулевые, доли делятся поровну. Старые начисления сохраняются.
       </div>
-      {!loaded && <div className={`text-xs ${sub} py-2 text-center`}>Загрузка весов...</div>}
-      {loaded && owners.length === 0 && (
+      {loading && <div className={`text-xs ${sub} py-2 text-center`}>Загрузка весов...</div>}
+      {error && <div role="alert" className="text-sm">
+        Веса не загружены. Показаны все владельцы.
+        <button type="button" className="block underline mt-2" onClick={reload}>Повторить загрузку весов</button>
+      </div>}
+      {confirmed && owners.length === 0 && (
         <div className={`text-xs ${sub}`}>Нет владельцев в ведомости за период — веса появятся здесь.</div>
       )}
-      {loaded && owners.map(o => {
-        const w = Number(weights[o.ownerId]) || 0;
+      {confirmed && owners.map(o => {
+        const w = Math.max(0, Number(weights[o.ownerId]) || 0);
         const share = total > 0 ? Math.round((w / total) * 100) : null;
         return (
           <div key={o.ownerId} className="flex items-center gap-2 mb-2">
             <div className="flex-1 min-w-0">
-              <div className="text-sm font-medium truncate">{o.ownerName}</div>
-              <div className={`text-[11px] ${sub}`}>{share === null ? '50/50' : `${share}% доли`}</div>
+              <div className="text-sm font-medium truncate">{o.ownerName || 'Владелец'}</div>
+              <div className={`text-[11px] ${sub}`}>{share === null ? 'Поровну' : `${share}% доли`}</div>
             </div>
             <div className="w-24 shrink-0">
               <input
                 type="number" inputMode="decimal" min={0}
                 placeholder="0"
+                aria-label={`Вес доли: ${o.ownerName || 'Владелец'}`}
+                disabled={saving}
                 value={weights[o.ownerId] ?? ''}
-                onChange={e => setWeights(p => ({ ...p, [o.ownerId]: e.target.value }))}
+                onChange={e => {
+                  setMsg('');
+                  setDraft({ ...weights, [o.ownerId]: e.target.value });
+                }}
                 className={`${inputCls} text-right rounded-xl text-sm`}
               />
             </div>
           </div>
         );
       })}
-      {loaded && owners.length > 0 && (
+      {confirmed && owners.length > 0 && (
         <button onClick={() => void save()} disabled={saving}
           className="w-full py-2.5 rounded-xl text-sm font-semibold text-white disabled:opacity-50"
           style={{ background: primary }}>
@@ -877,6 +919,19 @@ function OwnerPayoutWeightsEditor({ owners, glass, inputCls, sub, primary }: {
       )}
       {msg && <div className={`text-xs mt-2 ${sub}`}>{msg}</div>}
     </div>
+    {controls}
+    {!loading && recipients.map(children)}
+    {!loading && others.length > 0 && (
+      <>
+        <button type="button" aria-expanded={showOthers} onClick={() => setExpanded(!showOthers)}
+          className={`flex items-center gap-2 text-sm font-medium mb-3 ${sub}`}>
+          <ChevronRight size={14} className={showOthers ? 'rotate-90' : ''} />
+          Другие владельцы ({others.length})
+        </button>
+        {showOthers && others.map(children)}
+      </>
+    )}
+    </>
   );
 }
 
@@ -1003,23 +1058,6 @@ export function OwnerApp() {
   const [resetError, setResetError] = useState<string | null>(null);
   const [resetInfo, setResetInfo] = useState<string | null>(null);
 
-  // Piggy bank state
-  interface PiggyBankTx {
-    id: string; bookingId: string | null; amount: number; transactionType: string;
-    purpose: string; materialName: string | null; materialCost: number | null;
-    date: string; resourceGroup: string; createdAt: string; bookingInfo: string | null;
-    bookingClientName?: string | null; bookingService?: string | null;
-    bookingDate?: string | null; bookingTime?: string | null;
-    bookingCar?: string | null; bookingPlate?: string | null;
-    bookingPrice?: number | null; bookingStatus?: string | null;
-    spentById?: string | null; spentByName?: string | null;
-    weekStart?: string | null; weekStartBalance?: number | null; weeklyBalance?: number | null;
-    weeklyWithdrawn?: number | null;
-  }
-  const [piggyBankBalance, setPiggyBankBalance] = useState(0);
-  const [piggyBankTxs, setPiggyBankTxs] = useState<PiggyBankTx[]>([]);
-  const [piggyBankLoading, setPiggyBankLoading] = useState(false);
-  const [piggyBank, setPiggyBank] = useState<PiggyBankData | null>(null);
   const [piggyTxExpanded, setPiggyTxExpanded] = useState(false);
   const [piggyTab, setPiggyTab] = useState<'all' | 'wash' | 'detailing' | 'general'>('all');
   const [piggyDateFrom, setPiggyDateFrom] = useState('');
@@ -1046,13 +1084,20 @@ export function OwnerApp() {
   const [showArchivesModal, setShowArchivesModal] = useState(false);
   const [selectedArchive, setSelectedArchive] = useState<WeeklyArchiveInfo | null>(null);
 
-  // Report date range state (defaults to current week)
-  const __nowRpt = new Date();
-  const __dowRpt = __nowRpt.getDay();
-  const __monRpt = new Date(__nowRpt); __monRpt.setDate(__nowRpt.getDate() - (__dowRpt === 0 ? 6 : __dowRpt - 1));
-  const __sunRpt = new Date(__monRpt); __sunRpt.setDate(__monRpt.getDate() + 6);
-  const [reportDateFrom] = useState(formatDate(__monRpt));
-  const [reportDateTo] = useState(formatDate(__sunRpt));
+  // Current week bounds (Saturday - Friday) for weekly KPI filtering
+  const now = new Date();
+  const dayOfWeek = now.getDay();
+  const diffToSaturday = (dayOfWeek + 1) % 7;
+  const weekSaturday = new Date(now);
+  weekSaturday.setDate(now.getDate() - diffToSaturday);
+  weekSaturday.setHours(0, 0, 0, 0);
+  const weekFriday = new Date(weekSaturday);
+  weekFriday.setDate(weekSaturday.getDate() + 6);
+  weekFriday.setHours(23, 59, 59, 999);
+  const weekStart = weekSaturday.getTime();
+  const weekEnd = weekFriday.getTime();
+  const reportDateFrom = formatDate(weekSaturday);
+  const reportDateTo = formatDate(weekFriday);
 
   // Export wizard state
   const [showExportModal, setShowExportModal] = useState(false);
@@ -1070,7 +1115,7 @@ export function OwnerApp() {
   // own — покупка за свои деньги с возвратом из копилки.
   const [piggyWithdrawSource, setPiggyWithdrawSource] = useState<'piggy' | 'own'>('piggy');
   const [piggyWithdrawCategory, setPiggyWithdrawCategory] = useState('');
-  const [piggyWithdrawForm, setPiggyWithdrawForm] = useState<{ target: 'detailing' | 'wash'; name: string; amount: string; purpose: string; date: string; spentById: string; spentByName: string }>({ target: 'detailing', name: '', amount: '', purpose: '', date: todayLabel, spentById: '', spentByName: '' });
+  const [piggyWithdrawForm, setPiggyWithdrawForm] = useState<{ target: 'detailing' | 'wash' | 'general'; name: string; amount: string; purpose: string; date: string; spentById: string; spentByName: string }>({ target: 'detailing', name: '', amount: '', purpose: '', date: todayLabel, spentById: '', spentByName: '' });
   // Защита от дабл-клика при плохом интернете: кнопка дизейблится на время
   // запроса + идемпотентный ключ (бэкенд вернёт первую операцию при повторе).
   const [piggyWithdrawSubmitting, setPiggyWithdrawSubmitting] = useState(false);
@@ -1082,11 +1127,12 @@ export function OwnerApp() {
   const [piggyDeleting, setPiggyDeleting] = useState(false);
 
   // Wallet state
-  const [walletData, setWalletData] = useState<WalletData | null>(null);
-  const [walletLoading, setWalletLoading] = useState(false);
+  const [budgetSaving, setBudgetSaving] = useState(false);
+  const expenseRequestId = useRef(newPayRequestId());
+  const incomeRequestId = useRef(newPayRequestId());
 
-  const [expenseForm, setExpenseForm] = useState({ title: '', amount: '', category: EXPENSE_CATEGORIES[0], resourceGroup: '' as '' | 'wash' | 'detailing', note: '', date: todayLabel });
-  const [incomeForm, setIncomeForm] = useState({ amount: '', source: '', note: '', date: todayLabel, resourceGroup: '' as '' | 'wash' | 'detailing' });
+  const [expenseForm, setExpenseForm] = useState({ title: '', amount: '', category: EXPENSE_CATEGORIES[0], resourceGroup: '' as '' | 'wash' | 'detailing' | 'general', note: '', date: todayLabel });
+  const [incomeForm, setIncomeForm] = useState({ amount: '', source: '', note: '', date: todayLabel, resourceGroup: '' as '' | 'wash' | 'detailing' | 'general' });
   const [bookingForm, setBookingForm] = useState({
     clientId: '',
     clientName: '',
@@ -1118,9 +1164,7 @@ export function OwnerApp() {
   const [selectedSalaryWorkerId, setSelectedSalaryWorkerId] = useState<string | null>(null);
   const [salaryWorkerSearch, setSalaryWorkerSearch] = useState('');
   const [salarySegment, setSalarySegment] = useState<'all' | 'wash' | 'detailing'>('all');
-  const [salaryDetail, setSalaryDetail] = useState<SalaryDetailResponse | null>(null);
   const [salaryBookingQuery, setSalaryBookingQuery] = useState('');
-  const visibleSalaryBookings = useMemo(() => searchBookings(salaryDetail?.bookings ?? [], salaryBookingQuery), [salaryDetail, salaryBookingQuery]);
   const [salaryBookingDetail, setSalaryBookingDetail] = useState<SalaryBookingItem | null>(null);
   /** Кликабельные плитки сводки в salary-detail: какая расшифровка открыта. */
   const [salaryBreakdown, setSalaryBreakdown] = useState<'earned' | 'paid' | 'balance' | null>(null);
@@ -1131,13 +1175,13 @@ export function OwnerApp() {
   // бэкенд вернёт результат первой выплаты вместо создания дубликата.
   // (сам хелпер newPayRequestId объявлен выше, перед piggy-формой).
   const [salaryPayRequestId, setSalaryPayRequestId] = useState(newPayRequestId);
-  // Идемпотентность остальных зарплатных операций (премии/штрафы/списания,
-  // погашение долга копилки): ключ живёт до успешного проведения операции.
-  const entryRequestIdRef = useRef(newPayRequestId());
+  const bonusRequestId = useRef(newPayRequestId());
+  const fineRequestId = useRef(newPayRequestId());
+  const deductionRequestId = useRef(newPayRequestId());
+  const repayRequestId = useRef(newPayRequestId());
   // Идемпотентность выплаты владельцу: ключ меняется после успешной выплаты.
   const [ownerPayRequestId, setOwnerPayRequestId] = useState(newPayRequestId);
-  const [salaryLoading, setSalaryLoading] = useState(false);
-  const [salaryError, setSalaryError] = useState<string | null>(null);
+  const [salaryPaying, setSalaryPaying] = useState(false);
   const [editingOverrideLinkId, setEditingOverrideLinkId] = useState<number | null>(null);
   const [editingOverrideValue, setEditingOverrideValue] = useState('');
   const [bonusAmount, setBonusAmount] = useState('');
@@ -1170,15 +1214,30 @@ export function OwnerApp() {
   const [payrollPeriod, setPayrollPeriod] = useState<'day' | 'week' | 'month' | 'all' | 'custom'>('month');
   const [payrollDateFrom, setPayrollDateFrom] = useState('');
   const [payrollDateTo, setPayrollDateTo] = useState('');
-  const [outsourcePayroll, setOutsourcePayroll] = useState<OutsourcePayrollData | null>(null);
   const outsourcersApi = useOutsourcers();
   const [outsourcersBackPage, setOutsourcersBackPage] = useState<OwnerPage>('payroll');
-  const [payrollData, setPayrollData] = useState<Worker[] | null>(null);
-  const [ownerSalaryData, setOwnerSalaryData] = useState<OwnerSalaryData | null>(null);
   const [ownerSalaryPeriod, setOwnerSalaryPeriod] = useState<'day' | 'week' | 'month' | 'all' | 'custom'>('month');
   const [ownerSalaryDateFrom, setOwnerSalaryDateFrom] = useState('');
   const [ownerSalaryDateTo, setOwnerSalaryDateTo] = useState('');
-  const [ownerSalaryLoading, setOwnerSalaryLoading] = useState(false);
+  const [ownerPaying, setOwnerPaying] = useState(false);
+  const payrollPath = (endpoint: string, segment?: string) =>
+    financePath(endpoint, payrollDateFrom, payrollDateTo, payrollPeriod, segment);
+  const { data: payrollData, loading: payrollLoading, error: payrollError, reload: loadPayrollData } =
+    useFinanceQuery<Worker[]>(page === 'payroll' ? payrollPath('/api/admin/workers/payroll') : null);
+  const { data: outsourcePayroll, error: outsourceError } = useFinanceQuery<OutsourcePayrollData>(
+    page === 'payroll' ? payrollPath('/api/owner/outsource/payroll') : null,
+  );
+  const { data: ownerSalaryData, loading: ownerSalaryFetching, error: ownerSalaryError, reload: reloadOwnerSalary } =
+    useFinanceQuery<OwnerSalaryData>(page === 'payroll' && !isAccountant
+      ? financePath('/api/owner/owners/salary-detail', ownerSalaryDateFrom, ownerSalaryDateTo, ownerSalaryPeriod)
+      : null);
+  const ownerSalaryLoading = ownerSalaryFetching || ownerPaying;
+  const { data: salaryDetail, loading: salaryFetching, error: salaryError, reload: refreshSalaryDetail } =
+    useFinanceQuery<SalaryDetailResponse>(page === 'salary-detail' && selectedSalaryWorkerId
+      ? payrollPath(`/api/owner/workers/${selectedSalaryWorkerId}/salary-detail`, salarySegment)
+      : null);
+  const salaryLoading = salaryFetching || salaryPaying;
+  const visibleSalaryBookings = useMemo(() => searchBookings(salaryDetail?.bookings ?? [], salaryBookingQuery), [salaryDetail, salaryBookingQuery]);
   const [masterRoleLoading, setMasterRoleLoading] = useState<string | null>(null);
   const [ownerPayTarget, setOwnerPayTarget] = useState<string | null>(null);
   const [ownerPayAmount, setOwnerPayAmount] = useState('');
@@ -1221,7 +1280,7 @@ export function OwnerApp() {
   const [splitWorkersDraft, setSplitWorkersDraft] = useState<MoneySplitWorkerItem[]>([]);
   const [splitMaterialsDraft, setSplitMaterialsDraft] = useState('');
   const [splitPiggyDraft, setSplitPiggyDraft] = useState('');
-  const [splitOwnersDraft, setSplitOwnersDraft] = useState<MoneySplitOwnerItem[]>([]);
+  const [splitOwnersDraft, setSplitOwnersDraft] = useState<ReturnType<typeof editableOwnerShares>>([]);
 
   // Archive state
   const [archiveBookingQuery, setArchiveBookingQuery] = useState('');
@@ -1481,11 +1540,11 @@ export function OwnerApp() {
 
   // Edit expense state (tasks 5.1 - 5.3)
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
-  const [editExpenseForm, setEditExpenseForm] = useState({ title: '', amount: '', category: '', date: '', note: '', resourceGroup: '' as '' | 'wash' | 'detailing' });
+  const [editExpenseForm, setEditExpenseForm] = useState({ title: '', amount: '', category: '', date: '', note: '', resourceGroup: '' as '' | 'wash' | 'detailing' | 'general' });
 
   // Edit income state (tasks 6.1 - 6.3)
   const [editingIncome, setEditingIncome] = useState<Income | null>(null);
-  const [editIncomeForm, setEditIncomeForm] = useState({ amount: '', source: '', note: '', date: '', resourceGroup: '' as '' | 'wash' | 'detailing' });
+  const [editIncomeForm, setEditIncomeForm] = useState({ amount: '', source: '', note: '', date: '', resourceGroup: '' as '' | 'wash' | 'detailing' | 'general' });
   const [editFinanceLoading, setEditFinanceLoading] = useState(false);
   const [editFinanceError, setEditFinanceError] = useState<string | null>(null);
 
@@ -1538,58 +1597,34 @@ export function OwnerApp() {
     }));
   }, [workers]);
   useEffect(() => {
-    if (!selectedSalaryWorkerId) { setSalaryDetail(null); setSalaryError(null); setSalaryHistoryFilter('all'); return; }
-    if (payrollPeriod === 'custom' && (!payrollDateFrom || !payrollDateTo)) {
-      setSalaryDetail(null);
-      setSalaryLoading(false);
-      return;
-    }
-    setSalaryLoading(true);
-    setSalaryError(null);
-    // Close any open override-earned editor whenever salary data is (re)loaded,
-    // so the detail view never stays in edit mode after period/segment changes.
+    if (!selectedSalaryWorkerId) setSalaryHistoryFilter('all');
     setEditingOverrideLinkId(null);
     setEditingOverrideValue('');
-    const params = new URLSearchParams({ period: payrollPeriod, segment: salarySegment });
-    if (payrollPeriod === 'custom') {
-      params.set('date_from', payrollDateFrom);
-      params.set('date_to', payrollDateTo);
-    }
-    apiRequest<SalaryDetailResponse>(`/api/owner/workers/${selectedSalaryWorkerId}/salary-detail?${params.toString()}`)
-      .then(setSalaryDetail)
-      .catch(e => { console.error('salary-detail error:', e); setSalaryError(e?.message || 'Ошибка загрузки данных'); setSalaryDetail(null); })
-      .finally(() => setSalaryLoading(false));
   }, [selectedSalaryWorkerId, payrollPeriod, salarySegment, payrollDateFrom, payrollDateTo]);
+  useEffect(() => {
+    setOwnerPayAmount('');
+    setOwnerPayNote('');
+    setOwnerPayTarget(null);
+  }, [ownerSalaryPeriod, ownerSalaryDateFrom, ownerSalaryDateTo]);
   useEffect(() => setNotifSettings(settings.ownerNotificationSettings), [settings.ownerNotificationSettings]);
   useEffect(() => setIntegrations(settings.ownerIntegrations), [settings.ownerIntegrations]);
   useEffect(() => setTwoFactor(settings.ownerSecurity.twoFactor), [settings.ownerSecurity.twoFactor]);
-  const ownerPayrollOpen = page === 'payroll' && !isAccountant;
-  useEffect(() => {
-    if (!ownerPayrollOpen) return;
-    let active = true;
-    setOwnerSalaryLoading(true);
-    const params = new URLSearchParams({ period: ownerSalaryPeriod });
-    if (ownerSalaryPeriod === 'custom') {
-      params.set('date_from', ownerSalaryDateFrom);
-      params.set('date_to', ownerSalaryDateTo);
-    }
-    apiRequest<OwnerSalaryData>(`/api/owner/owners/salary-detail?${params.toString()}`)
-      .then(data => { if (active) setOwnerSalaryData(data); })
-      .catch(() => { if (active) setOwnerSalaryData(null); })
-      .finally(() => { if (active) setOwnerSalaryLoading(false); });
-    return () => { active = false; };
-  }, [ownerPayrollOpen, ownerSalaryPeriod, ownerSalaryDateFrom, ownerSalaryDateTo]);
-
   const handlePayOwnerSalary = async (ownerId: string) => {
-    const amount = parseFloat(ownerPayAmount.replace(',', '.'));
-    if (!amount || amount < 1) return;
+    const amount = Number(ownerPayAmount.replace(',', '.'));
+    if (ownerSalaryLoading || !Number.isFinite(amount) || amount < 0.01 || Number(amount.toFixed(2)) !== amount) {
+      setBottomToast('Введите сумму выплаты с точностью до копейки');
+      setTimeout(() => setBottomToast(null), 3000);
+      return;
+    }
     try {
-      setOwnerSalaryLoading(true);
+      setOwnerPaying(true);
       await apiRequest<{ newBalance: number }>('/api/owner/owners/pay-salary', {
         method: 'POST',
         body: {
           ownerId,
           amount,
+          period: ownerSalaryPeriod,
+          ...(ownerSalaryPeriod === 'custom' ? { dateFrom: ownerSalaryDateFrom, dateTo: ownerSalaryDateTo } : {}),
           note: ownerPayNote.trim() || 'Выплата дохода владельцу',
           clientRequestId: ownerPayRequestId,
         },
@@ -1600,12 +1635,12 @@ export function OwnerApp() {
       setOwnerPayTarget(null);
       setBottomToast(`Выплата ${amount.toLocaleString('ru')} ₽ владельцу проведена`);
       setTimeout(() => setBottomToast(null), 3000);
-      const updated = await apiRequest<OwnerSalaryData>(`/api/owner/owners/salary-detail?period=${ownerSalaryPeriod}`);
-      setOwnerSalaryData(updated);
+      reloadOwnerSalary();
+      reloadBudgetAfterTransaction();
     } catch (e) {
       setBottomToast(e instanceof Error ? e.message : 'Ошибка выплаты');
       setTimeout(() => setBottomToast(null), 4000);
-    } finally { setOwnerSalaryLoading(false); }
+    } finally { setOwnerPaying(false); }
   };
 
   const handleToggleOwnerMasterRole = async (ownerId: string, ownerName: string, next: boolean) => {
@@ -1613,13 +1648,7 @@ export function OwnerApp() {
       setMasterRoleLoading(ownerId);
       await setOwnerMasterRole(ownerId, next);
       await refreshBootstrap();
-      const params = new URLSearchParams({ period: ownerSalaryPeriod });
-      if (ownerSalaryPeriod === 'custom') {
-        params.set('date_from', ownerSalaryDateFrom);
-        params.set('date_to', ownerSalaryDateTo);
-      }
-      const updated = await apiRequest<OwnerSalaryData>(`/api/owner/owners/salary-detail?${params.toString()}`);
-      setOwnerSalaryData(updated);
+      reloadOwnerSalary();
       loadPayrollData();
       setBottomToast(next ? `${ownerName}: теперь работает как мастер` : `${ownerName}: роль мастера снята`);
       setTimeout(() => setBottomToast(null), 3000);
@@ -1629,37 +1658,36 @@ export function OwnerApp() {
     } finally { setMasterRoleLoading(null); }
   };
 
-  const loadPiggyBank = useCallback(async (dateFrom?: string, dateTo?: string) => {
-    setPiggyBankLoading(true);
-    try {
-      let path = '/api/owner/piggy-bank';
-      const params = new URLSearchParams();
-      if (dateFrom) params.set('date_from', dateFrom);
-      if (dateTo) params.set('date_to', dateTo);
-      const qs = params.toString();
-      if (qs) path += '?' + qs;
-      const data = await apiRequest<PiggyBankData>(path);
-      setPiggyBankBalance(data.balance);
-      setPiggyBankTxs(data.transactions);
-      setPiggyBank(data);
-    } catch { /* ignore */ }
-    finally { setPiggyBankLoading(false); }
-  }, []);
+  const piggyVisible = page === 'piggy-bank' || page === 'payroll' || page === 'salary-detail'
+    || page === 'reports' || showFinancePanel || showArchivesModal
+    || (page === 'settings' && (settingsSection === 'finance' || settingsSection === 'archive'));
+  const piggyFrom = page === 'piggy-bank' ? piggyDateFrom : page === 'reports' ? reportDateFrom : '';
+  const piggyTo = page === 'piggy-bank' ? piggyDateTo : page === 'reports' ? reportDateTo : '';
+  const { data: piggyBank, loading: piggyBankLoading, error: piggyError, reload: loadPiggyBank } =
+    useFinanceQuery<PiggyBankData>(piggyVisible ? financePath('/api/owner/piggy-bank', piggyFrom, piggyTo) : null);
+  const piggyBankBalance = piggyBank?.balance ?? 0;
+  const piggyBankTxs = useMemo(() => [
+    ...(piggyBank?.transactions ?? []), ...(piggyBank?.budgetMovements ?? []),
+  ].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)), [piggyBank]);
 
-  const loadWallet = useCallback(async (dateFrom?: string, dateTo?: string) => {
-    setWalletLoading(true);
-    try {
-      let path = '/api/owner/wallet';
-      const params = new URLSearchParams();
-      if (dateFrom) params.set('date_from', dateFrom);
-      if (dateTo) params.set('date_to', dateTo);
-      const qs = params.toString();
-      if (qs) path += '?' + qs;
-      const data = await apiRequest<WalletData>(path);
-      setWalletData(data);
-    } catch { /* ignore */ }
-    finally { setWalletLoading(false); }
-  }, []);
+  const walletOpen = page === 'wallet' || (page === 'settings' && settingsSection === 'wallet');
+  const { data: walletData, loading: walletLoading, error: walletError, reload: loadWallet } =
+    useFinanceQuery<WalletData>(walletOpen ? financePath('/api/owner/wallet', walletDateFrom, walletDateTo) : null);
+
+  // Все три экрана используют текущие фильтры, включая переходы из архива.
+  function reloadFinance() {
+    loadPiggyBank();
+    loadWallet();
+    if (page === 'settings' && settingsSection === 'money-flow') void fetchMoneyFlow();
+  }
+
+  function reloadBudgetAfterTransaction() {
+    reloadFinance();
+    void refreshBootstrap().catch(error => {
+      setBottomToast(`Операция проведена. Обновите сводку. ${error.message}`);
+      setTimeout(() => setBottomToast(null), 5000);
+    });
+  }
 
   async function handlePiggyWithdraw() {
     const f = piggyWithdrawForm;
@@ -1699,14 +1727,13 @@ export function OwnerApp() {
       const buyerLabel = f.spentById && f.spentById !== '__custom'
         ? (workers.find(w => w.id === f.spentById)?.name || f.spentByName || '')
         : (f.spentByName.trim() || '');
-      const segmentLabel = f.target === 'wash' ? 'Мойка' : 'Детейлинг';
+      const segmentLabel = { wash: 'Мойка', detailing: 'Детейлинг', general: 'Общая' }[f.target];
       const toastMsg = piggyWithdrawSource === 'own'
         ? `Расход ${amount.toLocaleString('ru')} ₽ (${segmentLabel}) проведён${buyerLabel ? ` · к возврату: ${buyerLabel}` : ''}`
         : `Снято ${amount.toLocaleString('ru')} ₽ из копилки «${segmentLabel}»`;
       setBottomToast(toastMsg);
       setTimeout(() => setBottomToast(null), 3000);
-      await loadPiggyBank();
-      await loadWallet(walletDateFrom || undefined, walletDateTo || undefined);
+      reloadBudgetAfterTransaction();
     } catch (e: unknown) {
       setBottomToast(e instanceof Error ? e.message : 'Ошибка');
       setTimeout(() => setBottomToast(null), 4000);
@@ -1717,6 +1744,9 @@ export function OwnerApp() {
 
   const openPiggyWithdraw = () => {
     setPiggyWithdrawSource('piggy');
+    setPiggyWithdrawForm(previous => ({
+      ...previous, target: piggyTab === 'all' ? previous.target : piggyTab, date: todayLabel,
+    }));
     setPiggyWithdrawCategory('');
     piggyWithdrawRequestIdRef.current = newPayRequestId();
     setShowPiggyWithdraw(true);
@@ -1726,10 +1756,10 @@ export function OwnerApp() {
     // Экспорт копилки: выбор копилки и периода в модалке (как у отчётов).
     openExportModal('piggy-bank');
     // Если на экране копилки стоит фильтр по датам — подставляем его в «Свой график».
-    if (piggyDateFrom || piggyDateTo) {
+    if (piggyFrom || piggyTo) {
       setExportModalPeriod('custom');
-      setExportModalDateFrom(piggyDateFrom);
-      setExportModalDateTo(piggyDateTo);
+      setExportModalDateFrom(piggyFrom);
+      setExportModalDateTo(piggyTo);
     }
   };
 
@@ -1784,8 +1814,7 @@ export function OwnerApp() {
       });
       setShowPiggyAdjust(false);
       piggyAdjustRequestIdRef.current = newPayRequestId();
-      await loadPiggyBank(piggyDateFrom || undefined, piggyDateTo || undefined);
-      await loadWallet(walletDateFrom || undefined, walletDateTo || undefined);
+      reloadFinance();
       setBottomToast('Сумма копилки обновлена');
       setTimeout(() => setBottomToast(null), 3000);
     } catch (e: unknown) {
@@ -1825,8 +1854,7 @@ export function OwnerApp() {
       setShowPiggyDeposit(false);
       setPiggyDepositForm({ target, amount: '', purpose: '', date: todayLabel });
       piggyDepositRequestIdRef.current = newPayRequestId();
-      await loadPiggyBank(piggyDateFrom || undefined, piggyDateTo || undefined);
-      await loadWallet(walletDateFrom || undefined, walletDateTo || undefined);
+      reloadFinance();
       setBottomToast(`Внесено ${amount.toLocaleString('ru')} ₽ в копилку «${target === 'wash' ? 'Мойка' : 'Детейлинг'}»`);
       setTimeout(() => setBottomToast(null), 3000);
     } catch (e: unknown) {
@@ -1847,8 +1875,7 @@ export function OwnerApp() {
       setPendingPiggyDelete(null);
       setBottomToast('Операция удалена из копилки');
       setTimeout(() => setBottomToast(null), 3000);
-      await loadPiggyBank(piggyDateFrom || undefined, piggyDateTo || undefined);
-      await loadWallet(walletDateFrom || undefined, walletDateTo || undefined);
+      reloadBudgetAfterTransaction();
     } catch (e: unknown) {
       setBottomToast(e instanceof Error ? e.message : 'Не удалось удалить');
       setTimeout(() => setBottomToast(null), 4000);
@@ -1861,21 +1888,9 @@ export function OwnerApp() {
     await apiRequest(`/api/owner/piggy-bank/deletions/${encodeURIComponent(deletionId)}/restore`, {
       method: 'POST',
     });
-    await Promise.all([
-      loadPiggyBank(piggyDateFrom || undefined, piggyDateTo || undefined),
-      loadWallet(walletDateFrom || undefined, walletDateTo || undefined),
-    ]);
+    reloadBudgetAfterTransaction();
   }
 
-  const piggyVisible = page === 'piggy-bank' || page === 'payroll' || page === 'salary-detail' || page === 'reports'
-    || (page === 'settings' && (settingsSection === 'finance' || settingsSection === 'archive'));
-  useEffect(() => {
-    if (piggyVisible) void loadPiggyBank(piggyDateFrom || undefined, piggyDateTo || undefined);
-  }, [page, settingsSection, piggyVisible, piggyDateFrom, piggyDateTo, loadPiggyBank]);
-  const walletOpen = page === 'wallet' || (page === 'settings' && settingsSection === 'wallet');
-  useEffect(() => {
-    if (walletOpen) void loadWallet(walletDateFrom || undefined, walletDateTo || undefined);
-  }, [walletOpen, walletDateFrom, walletDateTo, loadWallet]);
   useEffect(() => {
     setClientCardDrafts(
       Object.fromEntries(
@@ -2017,25 +2032,15 @@ export function OwnerApp() {
   const editBookingLocationLabel = selectedBooking ? ownerLocationLabel(selectedBooking.serviceId, services) : 'Помещение';
   const todayRevenue = sumDayRevenue(todayBookings);
 
-  // Current week bounds (Saturday - Friday) for weekly KPI filtering
-  const now = new Date();
-  const dayOfWeek = now.getDay();
-  const diffToSaturday = (dayOfWeek + 1) % 7;
-  const weekSaturday = new Date(now);
-  weekSaturday.setDate(now.getDate() - diffToSaturday);
-  weekSaturday.setHours(0, 0, 0, 0);
-  const weekFriday = new Date(weekSaturday);
-  weekFriday.setDate(weekSaturday.getDate() + 6);
-  weekFriday.setHours(23, 59, 59, 999);
-  const weekStart = weekSaturday.getTime();
-  const weekEnd = weekFriday.getTime();
   const isDateInWeek = useCallback((dateStr: string) => {
     const d = parseFlexibleDate(dateStr);
     return d !== null && d.getTime() >= weekStart && d.getTime() <= weekEnd;
   }, [weekStart, weekEnd]);
   const weeklyBookings = useMemo(() => bookings.filter((b) => isDateInWeek(b.date)), [bookings, isDateInWeek]);
   const weeklyCompletedBookings = useMemo(() => weeklyBookings.filter((b) => b.status === 'completed'), [weeklyBookings]);
-  const weeklyExpenses = useMemo(() => expenses.filter((e) => isDateInWeek(e.date)), [expenses, isDateInWeek]);
+  // Возврат долга влияет на остаток копилки. В бюджете учтена сама покупка.
+  const budgetExpenses = useMemo(() => expenses.filter(e => !e.isDebtRepayment), [expenses]);
+  const weeklyExpenses = useMemo(() => budgetExpenses.filter((e) => isDateInWeek(e.date)), [budgetExpenses, isDateInWeek]);
   const weeklyIncomes = useMemo(() => incomes.filter((i) => isDateInWeek(i.date)), [incomes, isDateInWeek]);
   const totalRevenue = weeklyCompletedBookings.reduce((s, b) => s + b.price, 0);
   const totalExpenses = weeklyExpenses.reduce((s, e) => s + e.amount, 0);
@@ -2061,9 +2066,9 @@ export function OwnerApp() {
   const resourceGroupLabel = (cat?: string) => {
     if (cat === 'wash') return 'Автомойка';
     if (cat === 'detailing') return 'Детейлинг';
-    return 'Общее';
+    return cat === 'general' ? 'Общая копилка' : 'Без копилки';
   };
-  const payrollRows = (payrollData ?? workers).map(worker => {
+  const payrollRows = (payrollData ?? []).map(worker => {
     const workerPenalties = penalties.filter((penalty) => penalty.workerId === worker.id && isComplaintActive(penalty));
     const complaintState = getComplaintPenaltyState(worker.defaultPercent || 0, workerPenalties);
     return {
@@ -2767,7 +2772,6 @@ export function OwnerApp() {
     setPage('payroll');
     setSettingsSection(null);
     setSelectedSalaryWorkerId(null);
-    setSalaryDetail(null);
     setOwnerSalaryPeriod(dateFrom ? 'custom' : 'all');
     setOwnerSalaryDateFrom(dateFrom);
     setOwnerSalaryDateTo(dateTo);
@@ -2842,8 +2846,8 @@ export function OwnerApp() {
       setSplitMaterialsDraft(detail.materialsCostOverride !== null && detail.materialsCostOverride !== undefined
         ? String(detail.materialsCostOverride)
         : '');
-      setSplitPiggyDraft(detail.piggyDeposit > 0 ? String(detail.piggyDeposit) : '');
-      setSplitOwnersDraft(detail.ownerShares.map(o => ({ ...o })));
+      setSplitPiggyDraft(piggyDepositDraft(detail));
+      setSplitOwnersDraft(editableOwnerShares(detail.ownerShares));
     } catch (error) {
       setBottomToast(error instanceof Error ? error.message : 'Не удалось загрузить распределение');
       setTimeout(() => setBottomToast(null), 4000);
@@ -2900,7 +2904,7 @@ export function OwnerApp() {
           })),
           materialsCost: splitMaterialsDraft.trim() === '' ? null : Math.round(Number(splitMaterialsDraft) || 0),
           piggyDeposit: splitPiggyDraft.trim() === '' ? null : Math.round(Number(splitPiggyDraft) || 0),
-          owners: splitOwnersDraft.map(o => ({ ownerId: o.ownerId, amount: Math.round(o.amount) })),
+          owners: splitOwnersDraft.map(o => ({ ownerId: o.ownerId, amount: Number(o.amount) })),
         },
       });
       setSplitDetail(updated);
@@ -2908,12 +2912,13 @@ export function OwnerApp() {
       setSplitMaterialsDraft(updated.materialsCostOverride !== null && updated.materialsCostOverride !== undefined
         ? String(updated.materialsCostOverride)
         : '');
-      setSplitPiggyDraft(updated.piggyDeposit > 0 ? String(updated.piggyDeposit) : '');
-      setSplitOwnersDraft(updated.ownerShares.map(o => ({ ...o })));
+      setSplitPiggyDraft(piggyDepositDraft(updated));
+      setSplitOwnersDraft(editableOwnerShares(updated.ownerShares));
       setBottomToast('Распределение сохранено');
       setTimeout(() => setBottomToast(null), 3000);
       void fetchBookingsHistory();
       void fetchHistoryTotals();
+      reloadBudgetAfterTransaction();
     } catch (error) {
       setBottomToast(error instanceof Error ? error.message : 'Не удалось сохранить распределение');
       setTimeout(() => setBottomToast(null), 4000);
@@ -2928,17 +2933,18 @@ export function OwnerApp() {
     try {
       const updated = await apiRequest<MoneySplitDetail>(`/api/owner/bookings/${splitDetail.id}/money-split`, {
         method: 'PUT',
-        body: { workers: [], materialsCost: null, piggyDeposit: null, owners: [] },
+        body: { workers: splitDetail.workers.map(w => ({ linkId: w.linkId, overrideEarned: null })), materialsCost: null, piggyDeposit: null, owners: [] },
       });
       setSplitDetail(updated);
       setSplitWorkersDraft(updated.workers.map(w => ({ ...w, overrideEarned: null })));
       setSplitMaterialsDraft('');
       setSplitPiggyDraft('');
-      setSplitOwnersDraft(updated.ownerShares.map(o => ({ ...o })));
+      setSplitOwnersDraft(editableOwnerShares(updated.ownerShares));
       setBottomToast('Сброшено к автоматическому расчёту');
       setTimeout(() => setBottomToast(null), 3000);
       void fetchBookingsHistory();
       void fetchHistoryTotals();
+      reloadBudgetAfterTransaction();
     } catch (error) {
       setBottomToast(error instanceof Error ? error.message : 'Не удалось сбросить распределение');
       setTimeout(() => setBottomToast(null), 4000);
@@ -3029,13 +3035,24 @@ export function OwnerApp() {
     }
   };
 
-  const handleAddExpense = () => {
-    if (!expenseForm.title || !expenseForm.amount) return;
+  const handleAddExpense = async () => {
+    if (budgetSaving || expenseAdded || !expenseForm.title.trim() || !expenseForm.amount) return;
     const dateValid = /^\d{2}\.\d{2}\.\d{4}$/.test(expenseForm.date) && parseFlexibleDate(expenseForm.date) !== null;
     if (!dateValid) return;
     const title = expenseForm.title;
     const amount = Number(expenseForm.amount);
-    addExpense({ title, amount, category: expenseForm.category, resourceGroup: expenseForm.resourceGroup || undefined, date: expenseForm.date, note: expenseForm.note });
+    setBudgetSaving(true);
+    try {
+      await addExpense({ ...expenseForm, amount, clientRequestId: expenseRequestId.current });
+      expenseRequestId.current = newPayRequestId();
+      reloadFinance();
+    } catch (error) {
+      setBottomToast(error instanceof Error ? error.message : 'Не удалось добавить расход');
+      setTimeout(() => setBottomToast(null), 4000);
+      return;
+    } finally {
+      setBudgetSaving(false);
+    }
     setExpenseAdded(true);
     setTimeout(() => {
       setExpenseAdded(false);
@@ -3055,7 +3072,7 @@ export function OwnerApp() {
       category: expense.category,
       date: expense.date,
       note: expense.note ?? '',
-      resourceGroup: (expense.resourceGroup || '') as '' | 'wash' | 'detailing',
+      resourceGroup: (expense.resourceGroup || '') as '' | 'wash' | 'detailing' | 'general',
     });
     setEditFinanceError(null);
   };
@@ -3083,9 +3100,10 @@ export function OwnerApp() {
         category: editExpenseForm.category,
         date: editExpenseForm.date,
         note: editExpenseForm.note || null,
-        resourceGroup: editExpenseForm.resourceGroup || undefined,
+        resourceGroup: editExpenseForm.resourceGroup,
       });
       setEditingExpense(null);
+      reloadFinance();
       setBottomToast('Расход обновлён');
       setTimeout(() => setBottomToast(null), 3500);
     } catch (err) {
@@ -3118,7 +3136,7 @@ export function OwnerApp() {
       source: income.source,
       note: income.note ?? '',
       date: income.date,
-      resourceGroup: (income.resourceGroup || '') as '' | 'wash' | 'detailing',
+      resourceGroup: (income.resourceGroup || '') as '' | 'wash' | 'detailing' | 'general',
     });
     setEditFinanceError(null);
   };
@@ -3145,9 +3163,10 @@ export function OwnerApp() {
         source,
         note: editIncomeForm.note || null,
         date: editIncomeForm.date,
-        resourceGroup: editIncomeForm.resourceGroup || undefined,
+        resourceGroup: editIncomeForm.resourceGroup,
       });
       setEditingIncome(null);
+      reloadFinance();
       setBottomToast('Доход обновлён');
       setTimeout(() => setBottomToast(null), 3500);
     } catch (err) {
@@ -3370,63 +3389,6 @@ export function OwnerApp() {
     }
   };
 
-  const loadPayrollData = useCallback(() => {
-    if (page !== 'payroll') return;
-    if (payrollPeriod === 'custom' && (!payrollDateFrom || !payrollDateTo)) {
-      setPayrollData(null);
-      return;
-    }
-    const params = new URLSearchParams({ period: payrollPeriod });
-    if (payrollPeriod === 'custom') {
-      params.set('date_from', payrollDateFrom);
-      params.set('date_to', payrollDateTo);
-    }
-    apiRequest<Worker[]>(`/api/admin/workers/payroll?${params.toString()}`)
-      .then(setPayrollData)
-      .catch(() => setPayrollData(null));
-  }, [page, payrollPeriod, payrollDateFrom, payrollDateTo]);
-
-  useEffect(() => { loadPayrollData(); }, [loadPayrollData]);
-
-  // Аутсорс за тот же период ведомости (read-only; бэк GET /api/owner/outsource/payroll).
-  const loadOutsourcePayroll = useCallback(() => {
-    if (page !== 'payroll') return;
-    if (payrollPeriod === 'custom' && (!payrollDateFrom || !payrollDateTo)) {
-      setOutsourcePayroll(null);
-      return;
-    }
-    const params = new URLSearchParams({ period: payrollPeriod });
-    if (payrollPeriod === 'custom') {
-      params.set('date_from', payrollDateFrom);
-      params.set('date_to', payrollDateTo);
-    }
-    apiRequest<OutsourcePayrollData>(`/api/owner/outsource/payroll?${params.toString()}`)
-      .then(setOutsourcePayroll)
-      .catch(() => setOutsourcePayroll(null));
-  }, [page, payrollPeriod, payrollDateFrom, payrollDateTo]);
-
-  useEffect(() => { loadOutsourcePayroll(); }, [loadOutsourcePayroll]);
-
-  const refreshSalaryDetail = () => {
-    if (!selectedSalaryWorkerId) return;
-    if (payrollPeriod === 'custom' && (!payrollDateFrom || !payrollDateTo)) return;
-    // Close any open override-earned editor whenever salary data is (re)loaded,
-    // so the detail view never stays in edit mode after period/segment changes.
-    setEditingOverrideLinkId(null);
-    setEditingOverrideValue('');
-    setSalaryLoading(true);
-    setSalaryError(null);
-    const params = new URLSearchParams({ period: payrollPeriod, segment: salarySegment });
-    if (payrollPeriod === 'custom') {
-      params.set('date_from', payrollDateFrom);
-      params.set('date_to', payrollDateTo);
-    }
-    apiRequest<SalaryDetailResponse>(`/api/owner/workers/${selectedSalaryWorkerId}/salary-detail?${params.toString()}`)
-      .then(setSalaryDetail)
-      .catch(e => { console.error('salary-detail refresh error:', e); setSalaryError(e?.message || 'Ошибка загрузки данных'); setSalaryDetail(null); })
-      .finally(() => setSalaryLoading(false));
-  };
-
   const handleSaveOverrideEarned = async (linkId: number) => {
     if (!linkId) return;
     const value = editingOverrideValue.trim();
@@ -3441,6 +3403,7 @@ export function OwnerApp() {
       setEditingOverrideLinkId(null);
       setEditingOverrideValue('');
       refreshSalaryDetail();
+      reloadFinance();
     } catch {
       setBottomToast('Ошибка при сохранении');
     }
@@ -3473,7 +3436,7 @@ export function OwnerApp() {
     try {
       await saveServices(next);
       setServiceEditDraft(null);
-      setSalaryDetail(prev => prev ? { ...prev, bookings: prev.bookings.map(b => b.id === draft.sourceBookingId ? { ...b, service: draft.name.trim() || b.service } : b) } : prev);
+      refreshSalaryDetail();
       setBottomToast('Услуга сохранена');
       setTimeout(() => setBottomToast(null), 3000);
     } catch (e) {
@@ -3497,10 +3460,10 @@ export function OwnerApp() {
         amount: Math.round(amount),
         note: bonusNote.trim() || 'Премия',
         period: payrollPeriod,
-        clientRequestId: entryRequestIdRef.current,
+        clientRequestId: bonusRequestId.current,
         ...(payrollPeriod === 'custom' ? { dateFrom: payrollDateFrom, dateTo: payrollDateTo } : {}),
       });
-      entryRequestIdRef.current = newPayRequestId();
+      bonusRequestId.current = newPayRequestId();
       setBonusAmount('');
       setBonusNote('');
       setBottomToast(`Премия ${Math.round(amount).toLocaleString('ru')} ₽ для ${salaryDetail.workerName} начислена`);
@@ -3527,10 +3490,10 @@ export function OwnerApp() {
         amount: Math.round(amount),
         note: fineNote.trim() || 'Штраф',
         period: payrollPeriod,
-        clientRequestId: entryRequestIdRef.current,
+        clientRequestId: fineRequestId.current,
         ...(payrollPeriod === 'custom' ? { dateFrom: payrollDateFrom, dateTo: payrollDateTo } : {}),
       });
-      entryRequestIdRef.current = newPayRequestId();
+      fineRequestId.current = newPayRequestId();
       setFineAmount('');
       setFineNote('');
       setBottomToast(`Штраф ${Math.round(amount).toLocaleString('ru')} ₽ для ${salaryDetail.workerName} выписан`);
@@ -3567,10 +3530,10 @@ export function OwnerApp() {
         amount: Math.round(amount),
         note: writeOffNoteToSend,
         period: payrollPeriod,
-        clientRequestId: entryRequestIdRef.current,
+        clientRequestId: deductionRequestId.current,
         ...(payrollPeriod === 'custom' ? { dateFrom: payrollDateFrom, dateTo: payrollDateTo } : {}),
       });
-      entryRequestIdRef.current = newPayRequestId();
+      deductionRequestId.current = newPayRequestId();
       setWriteOffAmount('');
       setWriteOffNote('');
       setBottomToast(`Списание ${Math.round(amount).toLocaleString('ru')} ₽ для ${salaryDetail.workerName} проведено`);
@@ -3594,10 +3557,10 @@ export function OwnerApp() {
           workerId,
           amount,
           note: 'Погашение долга по копилке',
-          clientRequestId: entryRequestIdRef.current,
+          clientRequestId: repayRequestId.current,
         },
       });
-      entryRequestIdRef.current = newPayRequestId();
+      repayRequestId.current = newPayRequestId();
       setBottomToast(`Долг ${amount.toLocaleString('ru')} ₽ погашен для ${workerName}`);
       setTimeout(() => setBottomToast(null), 3000);
       setRepayAmounts(p => {
@@ -3606,22 +3569,11 @@ export function OwnerApp() {
         return n;
       });
       if (selectedSalaryWorkerId === workerId) setRepayDetailAmount('');
-      await loadPiggyBank();
+      reloadBudgetAfterTransaction();
       if (selectedSalaryWorkerId === workerId) {
         refreshSalaryDetail();
       }
-      const params = new URLSearchParams({ period: payrollPeriod });
-      if (payrollPeriod === 'custom') {
-        params.set('date_from', payrollDateFrom);
-        params.set('date_to', payrollDateTo);
-      }
-      try {
-        const updated = await apiRequest<Worker[]>(`/api/admin/workers/payroll?${params.toString()}`);
-        setPayrollData(updated);
-      } catch {
-        setBottomToast('Долг погашен, но ведомость не обновилась — перезагрузите страницу');
-        setTimeout(() => setBottomToast(null), 4000);
-      }
+      loadPayrollData();
     } catch (error) {
       setBottomToast(error instanceof Error ? error.message : 'Не удалось погасить долг');
       setTimeout(() => setBottomToast(null), 4000);
@@ -3647,6 +3599,7 @@ export function OwnerApp() {
       setBottomToast('Операция обновлена');
       setTimeout(() => setBottomToast(null), 3000);
       refreshSalaryDetail();
+      reloadBudgetAfterTransaction();
     } catch (error) {
       setBottomToast(error instanceof Error ? error.message : 'Ошибка обновления');
       setTimeout(() => setBottomToast(null), 4000);
@@ -3665,6 +3618,7 @@ export function OwnerApp() {
       setBottomToast('Операция удалена');
       setTimeout(() => setBottomToast(null), 3000);
       refreshSalaryDetail();
+      reloadBudgetAfterTransaction();
     } catch (error) {
       setBottomToast(error instanceof Error ? error.message : 'Ошибка удаления');
       setTimeout(() => setBottomToast(null), 4000);
@@ -4530,12 +4484,12 @@ paymentSettled: false,
       const day = days.get(booking.date);
       if (day) day.revenue += booking.price;
     }
-    for (const expense of expenses) {
+    for (const expense of budgetExpenses) {
       const day = days.get(expense.date);
       if (day) day.expenses += expense.amount;
     }
     return Array.from(days.values());
-  }, [completedBookings, expenses, dayLabel]);
+  }, [completedBookings, budgetExpenses, dayLabel]);
   const statusData = [
     { name: 'Новые', status: 'new' as BookingStatus, value: weeklyBookings.filter(b => b.status === 'new').length, color: '#6366F1' },
     { name: 'Подтверждены', status: 'confirmed' as BookingStatus, value: weeklyBookings.filter(b => b.status === 'confirmed').length, color: '#06B6D4' },
@@ -4713,11 +4667,14 @@ paymentSettled: false,
             <Bell size={18} strokeWidth={1.75} />
             {unreadCount > 0 && <span className="absolute -top-1 -right-1 w-4 h-4 bg-red-500 text-white text-[10px] rounded-full flex items-center justify-center">{unreadCount}</span>}
           </button>
-          <button onClick={() => { setShowFinancePanel(true); void loadPiggyBank(); }} className={`p-2 rounded-xl ${glass}`}><Wallet size={18} strokeWidth={1.75} /></button>
+          <button onClick={() => { setShowFinancePanel(true); loadPiggyBank(); }} className={`p-2 rounded-xl ${glass}`}><Wallet size={18} strokeWidth={1.75} /></button>
           <button onClick={() => setShowOwnerNewBooking(true)} className="p-2 rounded-xl text-white" style={{ background: primary }}><Plus size={18} strokeWidth={1.75} /></button>
         </div>
       </div>
 
+      {(piggyError || walletError) && (
+        <div role="alert" className="px-4 py-2 text-sm text-red-500">{piggyError || walletError}</div>
+      )}
       {/* Content */}
       <div className="flex-1 overflow-y-auto pb-20">
         <Suspense fallback={<div role="status" className="p-4 text-sm">Загрузка...</div>}>
@@ -5343,7 +5300,9 @@ paymentSettled: false,
               )}
               <div className={`text-[11px] ${sub} mb-3 px-1`}>Этот период также применяется к блоку «Работа как мастер» в карточках владельцев ниже</div>
 
-              {!isAccountant && <div className={`${glass} rounded-2xl p-4 mb-4`}>
+              {payrollLoading && <div className={`text-sm ${sub}`}>Загрузка…</div>}
+              {(payrollError || outsourceError) && <div role="alert">{payrollError || outsourceError}</div>}
+              {!isAccountant && payrollData && <div className={`${glass} rounded-2xl p-4 mb-4`}>
                 <div className={`text-xs ${sub} mb-1 flex items-center gap-1.5`}>Общий фонд выплат
                   <EditAmountPencil primary={primary} size={11} title="Фонд считается из зарплат мастеров — открыть список для правок" onClick={() => flashSalaryForm('payroll-workers-list')} />
                 </div>
@@ -5404,9 +5363,6 @@ paymentSettled: false,
                     type="button"
                     onClick={() => {
                       setSelectedSalaryWorkerId(worker.id);
-                      setSalaryDetail(null);
-                      setSalaryError(null);
-                      setSalaryLoading(true);
                       setEditingOverrideLinkId(null);
                       setEditingOverrideValue('');
                       setSalaryBreakdown(null);
@@ -5424,9 +5380,6 @@ paymentSettled: false,
                       <div className="font-bold underline decoration-dotted underline-offset-2 flex items-center gap-1.5 justify-end" style={{ color: accent }}>{(payrollSummary?.balance || 0).toLocaleString('ru')} ₽
                         <EditAmountPencil primary={primary} size={11} title="Изменить сумму — открыть зарплату мастера" onClick={() => {
                           setSelectedSalaryWorkerId(worker.id);
-                          setSalaryDetail(null);
-                          setSalaryError(null);
-                          setSalaryLoading(true);
                           setEditingOverrideLinkId(null);
                           setEditingOverrideValue('');
                           setSalaryBreakdown(null);
@@ -5439,9 +5392,6 @@ paymentSettled: false,
                     <button
                       onClick={() => {
                         setSelectedSalaryWorkerId(worker.id);
-                        setSalaryDetail(null);
-                        setSalaryError(null);
-                        setSalaryLoading(true);
                         setEditingOverrideLinkId(null);
                         setEditingOverrideValue('');
                         setSalaryBreakdown(null);
@@ -5455,9 +5405,6 @@ paymentSettled: false,
                   <div className="grid grid-cols-2 gap-2 mb-3">
                     <button type="button" onClick={() => {
                       setSelectedSalaryWorkerId(worker.id);
-                      setSalaryDetail(null);
-                      setSalaryError(null);
-                      setSalaryLoading(true);
                       setEditingOverrideLinkId(null);
                       setEditingOverrideValue('');
                       setSalaryBreakdown('earned');
@@ -5471,7 +5418,7 @@ paymentSettled: false,
                       <div className={`text-[11px] ${sub}`}>Текущий %</div>
                     </div>
                     <div className={`${glass} rounded-xl p-3 text-center`}>
-                      <div className="text-sm font-semibold">{(payrollSummary?.baseSalary || worker.salaryBase).toLocaleString('ru')} ₽</div>
+                      <div className="text-sm font-semibold">{(payrollSummary?.baseSalary ?? worker.salaryBase).toLocaleString('ru')} ₽</div>
                       <div className={`text-[11px] ${sub}`}>Оклад</div>
                     </div>
                     <div className={`${glass} rounded-xl p-3 text-center`}>
@@ -5482,9 +5429,6 @@ paymentSettled: false,
                   <div className="grid grid-cols-2 gap-2 mb-3">
                     <button type="button" onClick={() => {
                       setSelectedSalaryWorkerId(worker.id);
-                      setSalaryDetail(null);
-                      setSalaryError(null);
-                      setSalaryLoading(true);
                       setEditingOverrideLinkId(null);
                       setEditingOverrideValue('');
                       setSalaryBreakdown('balance');
@@ -5501,9 +5445,6 @@ paymentSettled: false,
                     </button>
                     <button type="button" onClick={() => {
                       setSelectedSalaryWorkerId(worker.id);
-                      setSalaryDetail(null);
-                      setSalaryError(null);
-                      setSalaryLoading(true);
                       setEditingOverrideLinkId(null);
                       setEditingOverrideValue('');
                       setSalaryBreakdown('paid');
@@ -5633,13 +5574,11 @@ paymentSettled: false,
                 <div className="mt-6">
                   <h2 className="font-semibold mb-1">Владельцы  -  единое окно ЗП</h2>
                   <div className={`text-xs ${sub} mb-3`}>Для каждого владельца: ЗП за работу как мастера/администратора + пассивный доход с заказов других мастеров</div>
-                  <OwnerPayoutWeightsEditor
-                    owners={(ownerSalaryData?.owners ?? []).map(o => ({
-                      ownerId: o.ownerId,
-                      ownerName: o.ownerName || 'Владелец',
-                    }))}
+                  <OwnerPayoutSection
+                    owners={ownerSalaryLoading ? [] : ownerSalaryData?.owners ?? []}
+                    highlightId={archiveHighlight?.target === 'owner' ? archiveHighlight.ownerId : undefined}
                     glass={glass} inputCls={inputCls} sub={sub} primary={primary}
-                  />
+                    controls={<>
                   <div className="flex gap-1 rounded-xl p-1 mb-3 flex-wrap" style={segTrack}>
                     {(['day', 'week', 'month', 'all', 'custom'] as const).map(p => (
                       <button key={p} onClick={() => setOwnerSalaryPeriod(p)} aria-pressed={ownerSalaryPeriod === p}
@@ -5659,8 +5598,11 @@ paymentSettled: false,
                         className={`flex-1 ${inputCls} rounded-xl px-3 py-2 text-sm`} />
                     </div>
                   )}
+                  {ownerSalaryError && <div role="alert">{ownerSalaryError}</div>}
                   {ownerSalaryLoading && <div className={`text-xs ${sub} py-4 text-center`}>Загрузка...</div>}
-                  {!ownerSalaryLoading && ownerSalaryData && ownerSalaryData.owners.map(owner => {
+                    </>}
+                  >
+                  {owner => {
                     const ownerDisplayName = owner.ownerName || 'Владелец';
                     return (
                     <div key={owner.ownerId}
@@ -5738,7 +5680,7 @@ paymentSettled: false,
                                 <div className={`text-[11px] ${sub} mt-1`}>{ps?.completedBookings || 0} заказов · {linked.complaintState.activeCount} жалоб</div>
                               </div>
                             </div>
-                            <button onClick={() => { setSelectedSalaryWorkerId(linked.worker.id); setSalaryDetail(null); setSalaryError(null); setSalaryLoading(true); setEditingOverrideLinkId(null); setEditingOverrideValue(''); setSalaryBreakdown(null); setPage('salary-detail'); }} className="w-full rounded-xl border px-3 py-2 text-sm font-medium mb-2" style={{ borderColor: `${primary}33`, color: primary, background: isDark ? 'rgba(255,255,255,0.02)' : 'rgba(255,255,255,0.7)' }}>Открыть зарплату мастера  -  детали, премии, штрафы</button>
+                            <button onClick={() => { setSelectedSalaryWorkerId(linked.worker.id); setEditingOverrideLinkId(null); setEditingOverrideValue(''); setSalaryBreakdown(null); setPage('salary-detail'); }} className="w-full rounded-xl border px-3 py-2 text-sm font-medium mb-2" style={{ borderColor: `${primary}33`, color: primary, background: isDark ? 'rgba(255,255,255,0.02)' : 'rgba(255,255,255,0.7)' }}>Открыть зарплату мастера  -  детали, премии, штрафы</button>
                           </div>
                         );
                       })()}
@@ -5780,8 +5722,8 @@ paymentSettled: false,
                         <button
                           type="button"
                           onClick={() => {
-                            if (owner.balanceToPay > 0 && ownerPayTarget !== owner.ownerId && !ownerPayAmount) {
-                              setOwnerPayAmount(String(Math.round(owner.balanceToPay)));
+                            if (ownerPayTarget !== owner.ownerId) {
+                              setOwnerPayAmount(owner.balanceToPay > 0 ? String(owner.balanceToPay) : '');
                             }
                             setOwnerPayTarget(owner.ownerId);
                           }}
@@ -5794,8 +5736,8 @@ paymentSettled: false,
                         <button
                           type="button"
                           onClick={() => {
-                            if (owner.balanceToPay > 0 && ownerPayTarget !== owner.ownerId && !ownerPayAmount) {
-                              setOwnerPayAmount(String(Math.round(owner.balanceToPay)));
+                            if (ownerPayTarget !== owner.ownerId) {
+                              setOwnerPayAmount(owner.balanceToPay > 0 ? String(owner.balanceToPay) : '');
                             }
                             setOwnerPayTarget(owner.ownerId);
                           }}
@@ -5832,7 +5774,11 @@ paymentSettled: false,
                         </div>
                       )}
                       <button
-                        onClick={() => setOwnerPayTarget(ownerPayTarget === owner.ownerId ? null : owner.ownerId)}
+                        onClick={() => {
+                          setOwnerPayAmount('');
+                          setOwnerPayNote('');
+                          setOwnerPayTarget(ownerPayTarget === owner.ownerId ? null : owner.ownerId);
+                        }}
                         className="w-full py-2.5 rounded-xl text-sm font-medium mb-2"
                         style={{ borderColor: `${primary}33`, color: primary, background: isDark ? 'rgba(255,255,255,0.02)' : 'rgba(255,255,255,0.7)', border: `1px solid ${primary}33` }}>
                         Выплатить
@@ -5840,7 +5786,7 @@ paymentSettled: false,
                       {ownerPayTarget === owner.ownerId && (
                         <div className={`${glass} rounded-xl p-3 mt-2`}>
                           <div className="flex gap-2 mb-2">
-                            <input type="number" min={1} placeholder="Сумма" value={ownerPayAmount}
+                            <input type="number" min={0.01} step="0.01" inputMode="decimal" placeholder="Сумма" value={ownerPayAmount}
                               onChange={e => setOwnerPayAmount(e.target.value)}
                               className={`${inputCls} flex-1 text-sm py-2 px-3 rounded-xl`} />
                             <button onClick={() => handlePayOwnerSalary(owner.ownerId)}
@@ -5855,7 +5801,8 @@ paymentSettled: false,
                       )}
                     </div>
                     );
-                  })}
+                  }}
+                  </OwnerPayoutSection>
                 </div>
               )}
             </motion.div>
@@ -5864,7 +5811,7 @@ paymentSettled: false,
           {/* в”Ђв”Ђ SALARY DETAIL в”Ђв”Ђ */}
           {page === 'salary-detail' && (
             <motion.div key="salary-detail" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="px-4 py-4">
-              <button onClick={() => { setPage('payroll'); setSelectedSalaryWorkerId(null); setSalaryDetail(null); setEditingOverrideLinkId(null); setEditingOverrideValue(''); setArchiveHighlight(null); setSalaryBreakdown(null); }} className="flex items-center gap-1.5 text-sm mb-3" style={{ color: primary }}>
+              <button onClick={() => { setPage('payroll'); setSelectedSalaryWorkerId(null); setEditingOverrideLinkId(null); setEditingOverrideValue(''); setArchiveHighlight(null); setSalaryBreakdown(null); }} className="flex items-center gap-1.5 text-sm mb-3" style={{ color: primary }}>
                 <ArrowLeft size={16} strokeWidth={1.75} />Назад к зарплатам
               </button>
 
@@ -5937,7 +5884,7 @@ paymentSettled: false,
               {salaryLoading && (
                 <div className={`text-sm ${sub} py-10 text-center`}>Загрузка...</div>
               )}
-              {salaryDetail && (
+              {salaryDetail && !salaryLoading && (
                 <>
 
                   {/* Aggregate cards — кликабельны, открывают расшифровку (div, чтобы карандаш-кнопка внутри была валидной) */}
@@ -6021,7 +5968,7 @@ paymentSettled: false,
                           <div className="text-right shrink-0">
                             {b.linkId && editingOverrideLinkId === b.linkId ? (
                               <div className="flex items-center gap-1" onClick={e => e.stopPropagation()}>
-                                <input type="number" value={editingOverrideValue}
+                                <input type="number" aria-label="Заработок за основную услугу" value={editingOverrideValue}
                                   onChange={e => setEditingOverrideValue(e.target.value)}
                                   onClick={e => e.stopPropagation()}
                                   className={`w-20 text-right text-sm rounded-lg px-2 py-1 ${inputCls}`}
@@ -6047,7 +5994,7 @@ paymentSettled: false,
                                   <button onClick={e => {
                                     e.stopPropagation();
                                     setEditingOverrideLinkId(b.linkId!);
-                                    setEditingOverrideValue(String(b.overrideEarned ?? b.earned));
+                                    setEditingOverrideValue(String(b.overrideEarned ?? b.mainEarned ?? (b.earned - (b.asvcEarned || 0))));
                                   }} className="text-xs opacity-50 hover:opacity-100 transition" title="Изменить заработок">✏️</button>
                                 )}
                               </div>
@@ -6126,7 +6073,8 @@ paymentSettled: false,
                           );
                           if (!ok) return;
                         }
-                        setSalaryLoading(true);
+                        if (salaryLoading) return;
+                        setSalaryPaying(true);
                         try {
                           const periodLabel = payrollPeriod === 'day' ? 'день' : payrollPeriod === 'week' ? 'неделю' : payrollPeriod === 'month' ? 'месяц' : payrollPeriod === 'custom' ? 'выбранный период' : 'весь период';
                           await apiRequest<{ message: string; payoutId: string; newBalance: number; expenseId: string }>(
@@ -6147,10 +6095,11 @@ paymentSettled: false,
                           setBottomToast(`Выплата ${Math.round(amount).toLocaleString('ru')} ₽ для ${salaryDetail.workerName} проведена`);
                           setTimeout(() => setBottomToast(null), 3000);
                           refreshSalaryDetail();
+                          reloadBudgetAfterTransaction();
                         } catch (e) {
                           setBottomToast(e instanceof Error ? e.message : 'Ошибка выплаты');
                           setTimeout(() => setBottomToast(null), 4000);
-                        } finally { setSalaryLoading(false); }
+                        } finally { setSalaryPaying(false); }
                       }} className="px-4 rounded-xl text-sm font-semibold text-white" style={{ background: primary }}>
                         {salaryLoading ? '...' : 'Выплатить'}
                       </button>
@@ -6372,7 +6321,7 @@ paymentSettled: false,
             <OwnerWalletScreen
               walletData={walletData}
               walletLoading={walletLoading}
-              onReload={() => { void loadWallet(walletDateFrom || undefined, walletDateTo || undefined); }}
+              onReload={loadWallet}
               dateFrom={walletDateFrom}
               onClearDates={() => { setWalletDateFrom(''); setWalletDateTo(''); }}
               isSettingsContext={page === 'settings'}
@@ -6402,8 +6351,9 @@ paymentSettled: false,
               piggyTxExpanded={piggyTxExpanded}
               setPiggyTxExpanded={setPiggyTxExpanded}
               dateFrom={piggyDateFrom}
+              dateTo={piggyDateTo}
               onClearDates={() => { setPiggyDateFrom(''); setPiggyDateTo(''); }}
-              onReload={() => { void loadPiggyBank(piggyDateFrom || undefined, piggyDateTo || undefined); }}
+              onReload={loadPiggyBank}
               onExport={handlePiggyBankExport}
               exportingKind={exportingKind}
               onOpenAdjust={openPiggyAdjust}
@@ -6427,39 +6377,26 @@ paymentSettled: false,
           {/* в”Ђв”Ђ REPORTS в”Ђв”Ђ */}
           {page === 'reports' && (
             (() => {
-              const from = parseFlexibleDate(reportDateFrom);
-              const to = parseFlexibleDate(reportDateTo);
-              const isDateInReportRange = (dateStr: string) => {
-                const d = parseFlexibleDate(dateStr);
-                if (!d) return false;
-                if (from && d < from) return false;
-                if (to && d > to) return false;
-                return true;
-              };
-              const reportCompletedBookings = completedBookings.filter(b => isDateInReportRange(b.date));
-              const reportFilteredExpenses = expenses.filter(e => isDateInReportRange(e.date));
-              const reportFilteredIncomes = incomes.filter(i => isDateInReportRange(i.date));
-              const reportTotalRevenue = reportCompletedBookings.reduce((s, b) => s + b.price, 0);
-              const reportTotalExpenses = reportFilteredExpenses.reduce((s, e) => s + e.amount, 0);
-              const reportTotalIncomes = reportFilteredIncomes.reduce((s, i) => s + i.amount, 0);
-              const reportProfit = reportTotalRevenue + reportTotalIncomes - reportTotalExpenses;
-              const reportAverageCheck = reportCompletedBookings.length > 0 ? Math.round(reportTotalRevenue / reportCompletedBookings.length) : 0;
+              // Сводка, отчёт и кошелёк используют одну неделю, с субботы по пятницу.
+              const piggyMovement = (type: string) => piggyBankTxs
+                .filter(tx => tx.transactionType === type)
+                .reduce((sum, tx) => sum + tx.amount, 0);
               const reportByService = services.map(service => ({
                 name: service.name.split(' ')[0],
-                revenue: reportCompletedBookings.filter(booking => booking.serviceId === service.id).reduce((sum, booking) => sum + booking.price, 0),
-                count: reportCompletedBookings.filter(booking => booking.serviceId === service.id).length,
+                revenue: weeklyCompletedBookings.filter(booking => booking.serviceId === service.id).reduce((sum, booking) => sum + booking.price, 0),
+                count: weeklyCompletedBookings.filter(booking => booking.serviceId === service.id).length,
               })).filter(service => service.count > 0);
               const reportTopServiceName = [...reportByService].sort((left, right) => right.revenue - left.revenue)[0]?.name || 'Нет данных';
               const reportBoxLoadData = boxes.filter((box) => box.active).map((box) => {
-                const boxBookings = reportCompletedBookings.filter((booking) => booking.box === box.name);
+                const boxBookings = weeklyCompletedBookings.filter((booking) => booking.box === box.name);
                 return {
                   name: box.name,
-                  count: bookings.filter((booking) => booking.box === box.name).length,
+                  count: boxBookings.length,
                   revenue: boxBookings.reduce((sum, booking) => sum + booking.price, 0),
                 };
               });
               const reportWorkerEfficiencyData = workers.filter((worker) => worker.active).map((worker) => {
-                const workerBookings = reportCompletedBookings.filter((booking) => booking.workers.some((item) => item.workerId === worker.id));
+                const workerBookings = weeklyCompletedBookings.filter((booking) => booking.workers.some((item) => item.workerId === worker.id));
                 const workerRevenue = workerBookings.reduce((sum, booking) => sum + booking.price, 0);
                 return {
                   id: worker.id,
@@ -6471,7 +6408,7 @@ paymentSettled: false,
               }).sort((left, right) => right.revenue - left.revenue);
               const reportReferralData = (() => {
                 const map = new Map<string, { label: string; count: number; revenue: number }>();
-                reportCompletedBookings.forEach((b) => {
+                weeklyCompletedBookings.forEach((b) => {
                   const src = (b.referralSource?.trim() || 'Не указано');
                   const cur = map.get(src) || { label: src, count: 0, revenue: 0 };
                   cur.count += 1;
@@ -6523,7 +6460,7 @@ paymentSettled: false,
               </div>
               <div className="grid grid-cols-2 gap-3 mb-4">
                 {[
-                  { label: 'Средний чек', value: `${reportAverageCheck.toLocaleString('ru')} ₽`, color: primary },
+                  { label: 'Средний чек', value: `${averageCheck.toLocaleString('ru')} ₽`, color: primary },
                   { label: 'Топ-услуга', value: reportTopServiceName, color: '#312E81' },
                   { label: 'Активных клиентов', value: clientInsights.filter((client) => client.activeCount > 0).length, color: accent },
                   { label: 'Долги клиентов', value: `${clientInsights.reduce((sum, client) => sum + client.debtBalance, 0).toLocaleString('ru')} ₽`, color: '#EF4444' },
@@ -6542,13 +6479,14 @@ paymentSettled: false,
                 ))}
               </div>
               <div className={`${glass} rounded-2xl p-4 mb-4`}>
-                <div className={`text-xs ${sub} mb-3`}>ФИНАНСОВЫЙ ИТОГ</div>
+                <div className={`text-xs ${sub} mb-3`}>ФИНАНСОВЫЙ ИТОГ · {reportDateFrom} — {reportDateTo}</div>
                 {[
-                  { label: 'Выручка', value: `${reportTotalRevenue.toLocaleString('ru')} ₽`, color: accent },
-                  { label: 'Доп. доходы', value: `${reportTotalIncomes.toLocaleString('ru')} ₽`, color: primary },
-                  { label: 'Расходы', value: `${reportTotalExpenses.toLocaleString('ru')} ₽`, color: '#FF6B6B' },
-                  { label: 'Прибыль', value: `${Math.abs(reportProfit).toLocaleString('ru')} ₽${reportProfit < 0 ? ' (убыток)' : ''}`, color: reportProfit >= 0 ? accent : '#FF6B6B' },
-                  { label: 'Маржа', value: `${reportTotalRevenue > 0 ? Math.round((reportProfit / reportTotalRevenue) * 100) : 0}%`, color: '#312E81' },
+                  { label: 'Выручка', value: `${totalRevenue.toLocaleString('ru')} ₽`, color: accent },
+                  { label: 'Доп. доходы', value: `${totalIncomes.toLocaleString('ru')} ₽`, color: primary },
+                  { label: 'Расходы', value: `${totalExpenses.toLocaleString('ru')} ₽`, color: '#FF6B6B' },
+                  { label: 'Аутсорс', value: `${totalOutsource.toLocaleString('ru')} ₽`, color: '#FF6B6B' },
+                  { label: 'Прибыль', value: `${Math.abs(profit).toLocaleString('ru')} ₽${profit < 0 ? ' (убыток)' : ''}`, color: profit >= 0 ? accent : '#FF6B6B' },
+                  { label: 'Маржа', value: `${totalRevenue > 0 ? Math.round((profit / totalRevenue) * 100) : 0}%`, color: '#312E81' },
                 ].map(r => (
                   <div key={r.label} className="flex justify-between py-2.5 border-b last:border-0" style={{ borderColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }}>
                     <span className="text-sm flex items-center gap-1.5">{r.label}
@@ -6619,38 +6557,38 @@ paymentSettled: false,
                     </button>
                   </div>
                   <div className="flex justify-between py-2 text-sm">
-                    <span className={`${sub} flex items-center gap-1.5`}>Баланс
+                    <span className={`${sub} flex items-center gap-1.5`}>Баланс за всё время
                       <EditAmountPencil primary={primary} size={11} title="Изменить сумму копилки" onClick={() => setPage('piggy-bank')} />
                     </span>
                     <span className="font-semibold" style={{ color: piggyBankBalance >= 0 ? accent : '#FF6B6B' }}>{piggyBankBalance.toLocaleString('ru')} ₽</span>
                   </div>
-                  {piggyBank.detailing && (
-                    <>
-                      <div className="flex justify-between py-2 text-sm">
-                        <span className={sub}>Начислено за услуги</span>
-                        <span style={{ color: accent }}>+{piggyBank.detailing.deposits24Percent.toLocaleString('ru')} ₽</span>
-                      </div>
-                      <div className="flex justify-between py-2 text-sm">
-                        <span className={sub}>Снято на материалы</span>
-                        <span style={{ color: '#FF6B6B' }}>-{piggyBank.detailing.materialWithdrawals.toLocaleString('ru')} ₽</span>
-                      </div>
-                      <div className="flex justify-between py-2 text-sm border-b" style={{ borderColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }}>
-                        <span className={sub}>Возврат материалов</span>
-                        <span style={{ color: accent }}>+{piggyBank.detailing.materialRepayments.toLocaleString('ru')} ₽</span>
-                      </div>
-                    </>
-                  )}
+                  <div className="flex justify-between py-2 text-sm">
+                    <span className={sub}>Изменение за неделю</span>
+                    <span style={{ color: piggyBank.combinedBalance >= 0 ? accent : '#FF6B6B' }}>{piggyBank.combinedBalance.toLocaleString('ru')} ₽</span>
+                  </div>
+                  <div className="flex justify-between py-2 text-sm">
+                    <span className={sub}>Начислено за услуги</span>
+                    <span style={{ color: accent }}>+{piggyMovement('deposit_24percent').toLocaleString('ru')} ₽</span>
+                  </div>
+                  <div className="flex justify-between py-2 text-sm">
+                    <span className={sub}>Снято на материалы</span>
+                    <span style={{ color: '#FF6B6B' }}>{piggyMovement('material_withdrawal').toLocaleString('ru')} ₽</span>
+                  </div>
+                  <div className="flex justify-between py-2 text-sm">
+                    <span className={sub}>Возврат материалов</span>
+                    <span style={{ color: accent }}>+{piggyMovement('material_repayment').toLocaleString('ru')} ₽</span>
+                  </div>
                 </div>
               )}
 
               {/* Доходы */}
-              {reportFilteredIncomes.length > 0 && (
+              {weeklyIncomes.length > 0 && (
                 <div className={`${glass} rounded-2xl p-4 mb-4`}>
                   <div className={`text-xs ${sub} mb-3 flex items-center gap-1.5`}>ДОХОДЫ
                     <EditAmountPencil primary={primary} size={11} title="Изменить сумму — добавить доход" onClick={() => { setIncomeForm(p => ({ ...p, date: todayLabel })); setShowAddIncome(true); }} />
                   </div>
                   <div className="space-y-2">
-                    {reportFilteredIncomes.slice(0, 10).map(inc => (
+                    {weeklyIncomes.slice(0, 10).map(inc => (
                       <div key={inc.id} className="flex justify-between items-center py-2 border-b last:border-0" style={{ borderColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }}>
                         <div>
                           <div className="text-sm font-medium">{inc.source}</div>
@@ -6831,7 +6769,7 @@ paymentSettled: false,
                 </div>
               </div>
               <h3 className={`text-xs font-medium ${sub} mb-3`}>РАСХОДЫ</h3>
-              {expenses.map(e => (
+              {weeklyExpenses.map(e => (
                 <div key={e.id} className={`${glass} rounded-xl p-3 mb-2 flex justify-between`}>
                   <div>
                     <div className="text-sm font-medium">{e.title}</div>
@@ -7606,7 +7544,7 @@ paymentSettled: false,
                           <button key={`ledger-w-${w.linkId}`} onClick={() => gotoWorkerSalary(w.workerId)}
                             className="flex justify-between text-xs w-full text-left hover:opacity-80">
                             <span className={`${sub} truncate`} title={`Мастер: ${w.workerName}`}>· {w.workerName} ({how})</span>
-                            <span className="font-medium shrink-0" style={{ color: '#6366F1' }}>{w.earned.toLocaleString('ru')} ₽</span>
+                            <span className="font-medium shrink-0" style={{ color: '#6366F1' }}>{mainServicePay(splitDetail, w).toLocaleString('ru')} ₽</span>
                           </button>
                         );
                       })}
@@ -7653,12 +7591,12 @@ paymentSettled: false,
                       })()}
 
                       {splitDetail.ownerShares.map(o => (
-                        <button key={`ledger-o-${o.ownerId}`} onClick={() => gotoOwnerSalary(o.ownerId)}
+                        <button key={`ledger-o-${o.shareId ?? o.ownerId}`} onClick={() => gotoOwnerSalary(o.ownerId)}
                           className="flex justify-between text-xs w-full text-left hover:opacity-80">
                           <span className={`${sub} truncate`}>
                             · {o.ownerName}{o.status === 'paid' ? ' (выплачено)' : ' (к выплате)'}
                           </span>
-                          <span className="font-medium shrink-0" style={{ color: '#312E81' }}>{Math.round(o.amount).toLocaleString('ru')} ₽</span>
+                          <span className="font-medium shrink-0" style={{ color: '#312E81' }}>{o.amount.toLocaleString('ru')} ₽</span>
                         </button>
                       ))}
 
@@ -7666,7 +7604,7 @@ paymentSettled: false,
                         const asvcMasterPayTotal = splitDetail.asvcMasterPayTotal || 0;
                         const asvcPiggyTotal = splitDetail.asvcPiggyDeposits.reduce((s, d) => s + (d.amount || 0), 0);
                         const totalDistributed = splitDetail.masterTotal + splitDetail.piggyDeposit + splitDetail.ownersTotal;
-                        const expectedTotal = splitDetail.splitBase + asvcMasterPayTotal + asvcPiggyTotal;
+                        const expectedTotal = splitDetail.splitBase + asvcMasterPayTotal + asvcPiggyTotal + (splitDetail.asvcOwnerExtra ?? 0);
                         const diff = totalDistributed - expectedTotal;
                         const ok = Math.abs(diff) <= 1;
                         const undistributed = Math.max(0, expectedTotal - totalDistributed);
@@ -7714,7 +7652,7 @@ paymentSettled: false,
                       <div className={`h-px ${isDark ? 'bg-white/10' : 'bg-black/5'}`} />
 
                       {splitWorkersDraft.map(w => {
-                        const auto = splitDetail.masterByWorker[w.workerId] ?? w.earned;
+                        const auto = mainServicePay(splitDetail, w);
                         const hasOverride = w.overrideEarned !== null && w.overrideEarned !== undefined;
                         return (
                           <div key={w.linkId} className="flex items-center gap-2">
@@ -7769,24 +7707,26 @@ paymentSettled: false,
                       <div className={`h-px ${isDark ? 'bg-white/10' : 'bg-black/5'}`} />
 
                       {splitOwnersDraft.map(o => {
-                        const paid = o.status === 'paid';
                         const auto = splitDetail.ownerByOwnerAuto[o.ownerId] ?? 0;
                         return (
                           <div key={o.ownerId} className="flex items-center gap-2">
                             <div className="flex-1 min-w-0">
                               <div className="text-sm font-medium truncate">{o.ownerName}</div>
                               <div className={`text-[11px] ${sub}`}>
-                                {paid ? 'Выплачено' : `авто: ${auto.toLocaleString('ru')} ₽`}
+                                авто: {auto.toLocaleString('ru')} ₽
                               </div>
                             </div>
                             <div className="w-28 shrink-0">
                               <input
-                                type="number" inputMode="numeric" min={0}
-                                disabled={!splitDetail.canEdit || paid}
+                                type="number" inputMode="decimal" min={0} step="0.01"
+                                disabled={!splitDetail.canEdit}
                                 placeholder={String(auto)}
-                                value={o.amount > 0 ? String(Math.round(o.amount)) : ''}
-                                onChange={e => setSplitOwnersDraft(cur => cur.map(x => x.ownerId === o.ownerId ? { ...x, amount: Math.max(0, Number(e.target.value) || 0) } : x))}
-                                className={`${inputCls} text-right rounded-xl text-sm ${paid ? 'opacity-50' : ''}`}
+                                value={o.amount}
+                                onChange={e => {
+                                  const amount = e.target.value;
+                                  setSplitOwnersDraft(cur => cur.map(x => x.ownerId === o.ownerId ? { ...x, amount } : x));
+                                }}
+                                className={`${inputCls} text-right rounded-xl text-sm`}
                               />
                             </div>
                           </div>
@@ -7816,7 +7756,7 @@ paymentSettled: false,
                                   </div>
                                 </div>
                                 <div className={`font-semibold shrink-0 ${positive ? 'text-green-600' : 'text-red-500'}`}>
-                                  {positive ? '+' : ''}{Math.round(tx.amount).toLocaleString('ru')} ₽
+                                  {positive ? '+' : ''}{tx.amount.toLocaleString('ru')} ₽
                                 </div>
                               </div>
                             );
@@ -8111,7 +8051,8 @@ paymentSettled: false,
                             <div className="flex items-center justify-between gap-2">
                               <div className="flex-1 min-w-0">
                                 <div className="text-sm font-medium truncate">{e.title}</div>
-                                <div className={`text-xs ${sub} mt-0.5`}>{e.category} · {e.date}{e.resourceGroup ? ` · ${e.resourceGroup === 'wash' ? '🚗 Мойка' : '✨ Детейлинг'}` : ''}</div>
+                                <div className={`text-xs ${sub} mt-0.5`}>{e.category} · {e.date}{e.resourceGroup ? ` · ${resourceGroupLabel(e.resourceGroup)}` : ''}</div>
+                                {e.isDebtRepayment && <div className={`text-xs ${sub}`}>{DEBT_REPAYMENT_NOTE}</div>}
                               </div>
                               <div className="font-bold text-sm shrink-0" style={{ color: '#EF4444' }}>-{e.amount.toLocaleString('ru')} ₽</div>
                             </div>
@@ -8128,14 +8069,7 @@ paymentSettled: false,
                       <div className="space-y-2">
                         {archiveData.piggyTransactions.map(tx => {
                           const isDeposit = tx.amount > 0;
-                          const txLabel = tx.transactionType === 'deposit_24percent' ? piggyDepositLabel((tx as { purpose?: string }).purpose)
-                            : tx.transactionType === 'material_repayment' ? 'Возврат материалов'
-                            : tx.transactionType === 'debt_repayment' ? 'Возврат долга человеку'
-                            : tx.transactionType === 'material_withdrawal' ? 'Снятие на материалы'
-                            : tx.transactionType === 'manual_deposit' ? 'Внесение в копилку'
-                            : tx.transactionType === 'custom_deposit' ? 'Пополнение'
-                            : tx.transactionType === 'custom_withdrawal' ? 'Снятие'
-                            : 'Корректировка';
+                          const txLabel = piggyTransactionLabel(tx);
                           const histMatch = piggyBankTxs.find(h => h.id === tx.id);
                           const weeklyFromHistory = histMatch?.weeklyBalance ?? null;
                           const weeklyFromArchive = (tx as { weeklyBalance?: number | null }).weeklyBalance ?? null;
@@ -8158,7 +8092,7 @@ paymentSettled: false,
                                     <span className={`w-2 h-2 rounded-full ${isDeposit ? 'bg-green-500' : 'bg-red-500'}`} />
                                     <span className="text-sm font-medium">{txLabel}</span>
                                     <span className={`text-[10px] px-1.5 py-0.5 rounded ${sub}`} style={{ background: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.05)' }}>
-                                      {tx.resourceGroup === 'detailing' ? 'вњЁ' : 'рџљ - '}
+                                      {resourceGroupLabel(tx.resourceGroup)}
                                     </span>
                                   </div>
                                   <div className={`text-[11px] ${sub} mt-0.5`}>
@@ -9449,6 +9383,7 @@ paymentSettled: false,
                         <button className="flex-1 text-left min-w-0 mr-2" onClick={() => openEditExpense(e)}>
                           <div className="text-sm font-medium">{e.title}</div>
                           <div className={`text-xs ${sub}`}>{e.category} · {resourceGroupLabel(e.resourceGroup)} · {e.date}</div>
+                          {e.isDebtRepayment && <div className={`text-xs ${sub}`}>{DEBT_REPAYMENT_NOTE}</div>}
                         </button>
                         <div className="flex items-center gap-2 shrink-0">
                           <div className="font-semibold text-sm" style={{ color: '#FF6B6B' }}>-{e.amount.toLocaleString('ru')} ₽</div>
@@ -9790,7 +9725,7 @@ paymentSettled: false,
               </AnimatePresence>
               <div className="flex justify-between items-center mb-4">
                 <h3 className="font-semibold">Добавить расход</h3>
-                <button onClick={() => setShowAddExpense(false)} className={`p-1.5 rounded-lg ${glass}`}><X size={16} strokeWidth={1.75} /></button>
+                <button disabled={budgetSaving} onClick={() => setShowAddExpense(false)} className={`p-1.5 rounded-lg ${glass}`}><X size={16} strokeWidth={1.75} /></button>
               </div>
               <div className="space-y-3 mb-4">
                 <div><label className={`text-xs ${sub} block mb-1`}>Название</label><input className={inputCls} placeholder="Закупка химии..." value={expenseForm.title} onChange={e => setExpenseForm(p => ({ ...p, title: e.target.value }))} /></div>
@@ -9798,13 +9733,14 @@ paymentSettled: false,
                 <div><label className={`text-xs ${sub} block mb-1`}>Категория</label><select className={selectCls} value={expenseForm.category} onChange={e => setExpenseForm(p => ({ ...p, category: e.target.value }))}>{EXPENSE_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}</select></div>
                 <div>
                   <label className={`text-xs ${sub} block mb-1`}>Категория услуги</label>
-                  <select className={selectCls} value={expenseForm.resourceGroup} onChange={e => setExpenseForm(p => ({ ...p, resourceGroup: e.target.value as '' | 'wash' | 'detailing' }))}>
-                    <option value="">Общее</option>
+                  <select className={selectCls} value={expenseForm.resourceGroup} onChange={e => setExpenseForm(p => ({ ...p, resourceGroup: e.target.value as '' | 'wash' | 'detailing' | 'general' }))}>
+                    <option value="">Без копилки</option>
+                    <option value="general">Общая копилка</option>
                     <option value="wash">Автомойка</option>
                     <option value="detailing">Детейлинг</option>
                   </select>
-                  {expenseForm.resourceGroup && (
-                    <p className="text-[11px] mt-1.5" style={{ color: accent }}>Списание из копилки {expenseForm.resourceGroup === 'wash' ? '🚗 Мойка' : '✨ Детейлинг'}</p>
+                  {expenseForm.resourceGroup && !['Зарплата', 'Зарплаты'].includes(expenseForm.category) && (
+                    <p className="text-[11px] mt-1.5" style={{ color: accent }}>Списание из копилки {resourceGroupLabel(expenseForm.resourceGroup)}</p>
                   )}
                 </div>
                 <div>
@@ -9819,7 +9755,7 @@ paymentSettled: false,
                 </div>
                 <div><label className={`text-xs ${sub} block mb-1`}>Примечание</label><input className={inputCls} placeholder="Необязательно..." value={expenseForm.note} onChange={e => setExpenseForm(p => ({ ...p, note: e.target.value }))} /></div>
               </div>
-              <button onClick={handleAddExpense} disabled={!expenseForm.title || !expenseForm.amount || !expenseForm.date || !/^\d{2}\.\d{2}\.\d{4}$/.test(expenseForm.date) || parseFlexibleDate(expenseForm.date) === null} className="w-full py-3.5 rounded-2xl font-semibold text-white disabled:opacity-50" style={{ background: '#FF6B6B' }}>Добавить расход</button>
+              <button onClick={handleAddExpense} disabled={expenseAdded || budgetSaving || !expenseForm.title.trim() || !expenseForm.amount || !expenseForm.date || !/^\d{2}\.\d{2}\.\d{4}$/.test(expenseForm.date) || parseFlexibleDate(expenseForm.date) === null} className="w-full py-3.5 rounded-2xl font-semibold text-white disabled:opacity-50" style={{ background: '#FF6B6B' }}>Добавить расход</button>
             </motion.div>
           </motion.div>
         )}
@@ -9863,17 +9799,17 @@ paymentSettled: false,
                       : 'Сумма покупки появится в долге копилки'}
                   </div>
                 </div>
-                {/* Для чего: мойка или детейлинг */}
                 <div>
-                  <label className={`text-xs ${sub} block mb-1.5`}>Для чего</label>
-                  <div className="grid grid-cols-2 gap-2">
+                  <label className={`text-xs ${sub} block mb-1.5`}>Копилка</label>
+                  <div className="grid grid-cols-3 gap-2">
                     {([
                       { value: 'detailing', label: '✨ Детейлинг' },
                       { value: 'wash', label: '🚗 Мойка' },
+                      { value: 'general', label: '📦 Общая' },
                     ] as const).map(opt => {
                       const active = piggyWithdrawForm.target === opt.value;
                       return (
-                        <button key={opt.value} type="button" onClick={() => setPiggyWithdrawForm(p => ({ ...p, target: opt.value }))}
+                        <button key={opt.value} type="button" aria-pressed={active} onClick={() => setPiggyWithdrawForm(p => ({ ...p, target: opt.value }))}
                           className={`rounded-xl py-2.5 text-sm font-medium transition-colors ${active ? '' : `${glass} ${sub}`}`}
                           style={active ? { background: `${primary}25`, color: primary } : {}}>
                           {opt.label}
@@ -10238,8 +10174,8 @@ paymentSettled: false,
                       <EditAmountPencil primary={primary} size={10} title="Изменить сумму копилки" onClick={() => { setShowFinancePanel(false); setPage('piggy-bank'); }} />
                     </span>
                   </div>
-                  <div className="font-bold text-sm" style={{ color: (piggyBank?.combinedBalance ?? piggyBankBalance) >= 0 ? accent : '#FF6B6B' }}>
-                    {(piggyBank?.combinedBalance ?? piggyBankBalance).toLocaleString('ru')} ₽
+                  <div className="font-bold text-sm" style={{ color: piggyBankBalance >= 0 ? accent : '#FF6B6B' }}>
+                    {piggyBank ? `${piggyBankBalance.toLocaleString('ru')} ₽` : piggyBankLoading ? '…' : 'Нет данных'}
                   </div>
                 </div>
 
@@ -10273,6 +10209,7 @@ paymentSettled: false,
                           <div>
                             <div className="text-sm font-medium">{e.title}</div>
                             <div className={`text-xs ${sub}`}>{e.category} · {e.date}</div>
+                            {e.isDebtRepayment && <div className={`text-xs ${sub}`}>{DEBT_REPAYMENT_NOTE}</div>}
                           </div>
                           <div className="flex items-center gap-2">
                             <div className="font-semibold text-sm" style={{ color: '#FF6B6B' }}>-{e.amount.toLocaleString('ru')} ₽</div>
@@ -10335,7 +10272,7 @@ paymentSettled: false,
               <div className="w-10 h-1 rounded-full bg-gray-300 mx-auto mb-4" />
               <div className="flex justify-between items-center mb-4">
                 <h3 className="font-semibold">Добавить доход</h3>
-                <button onClick={() => { setShowAddIncome(false); setIncomeForm({ amount: '', source: '', note: '', date: todayLabel, resourceGroup: '' }); }} className={`p-1.5 rounded-lg ${glass}`}><X size={16} strokeWidth={1.75} /></button>
+                <button disabled={budgetSaving} onClick={() => { setShowAddIncome(false); setIncomeForm({ amount: '', source: '', note: '', date: todayLabel, resourceGroup: '' }); }} className={`p-1.5 rounded-lg ${glass}`}><X size={16} strokeWidth={1.75} /></button>
               </div>
               <div className="space-y-3 mb-4">
                 <div>
@@ -10348,8 +10285,9 @@ paymentSettled: false,
                 </div>
                 <div>
                   <label className={`text-xs ${sub} block mb-1`}>Категория услуги</label>
-                  <select className={selectCls} value={incomeForm.resourceGroup} onChange={e => setIncomeForm(p => ({ ...p, resourceGroup: e.target.value as '' | 'wash' | 'detailing' }))}>
-                    <option value="">Общее</option>
+                  <select className={selectCls} value={incomeForm.resourceGroup} onChange={e => setIncomeForm(p => ({ ...p, resourceGroup: e.target.value as '' | 'wash' | 'detailing' | 'general' }))}>
+                    <option value="">Без копилки</option>
+                    <option value="general">Общая копилка</option>
                     <option value="wash">Автомойка</option>
                     <option value="detailing">Детейлинг</option>
                   </select>
@@ -10371,10 +10309,13 @@ paymentSettled: false,
               </div>
               <button
                 onClick={async () => {
-                  if (!incomeForm.amount || !incomeForm.source.trim()) return;
+                  if (budgetSaving || !incomeForm.amount || !incomeForm.source.trim()) return;
                   if (!incomeForm.date || !parseFlexibleDate(incomeForm.date)) return;
                   try {
-                    await addIncome({ amount: Number(incomeForm.amount), source: incomeForm.source.trim(), note: incomeForm.note.trim() || undefined, date: incomeForm.date, resourceGroup: incomeForm.resourceGroup || undefined });
+                    setBudgetSaving(true);
+                    await addIncome({ amount: Number(incomeForm.amount), source: incomeForm.source.trim(), note: incomeForm.note.trim() || undefined, date: incomeForm.date, resourceGroup: incomeForm.resourceGroup, clientRequestId: incomeRequestId.current });
+                    incomeRequestId.current = newPayRequestId();
+                    reloadFinance();
                     setShowAddIncome(false);
                     setIncomeForm({ amount: '', source: '', note: '', date: todayLabel, resourceGroup: '' });
                     setBottomToast(`Доход "${incomeForm.source.trim()}" добавлен на сумму ${Number(incomeForm.amount).toLocaleString('ru')} ₽`);
@@ -10382,9 +10323,9 @@ paymentSettled: false,
                   } catch (err) {
                     setBottomToast(err instanceof Error ? err.message : 'Не удалось добавить доход');
                     setTimeout(() => setBottomToast(null), 4000);
-                  }
+                  } finally { setBudgetSaving(false); }
                 }}
-                disabled={!incomeForm.amount || !incomeForm.source.trim() || !incomeForm.date || !parseFlexibleDate(incomeForm.date)}
+                disabled={budgetSaving || !incomeForm.amount || !incomeForm.source.trim() || !incomeForm.date || !parseFlexibleDate(incomeForm.date)}
                 className="w-full py-3.5 rounded-2xl font-semibold text-white disabled:opacity-50"
                 style={{ background: primary }}
               >
@@ -11061,7 +11002,7 @@ paymentSettled: false,
                         return (
                           <button key={`bm-w-${w.linkId}`} onClick={() => gotoWorkerSalary(w.workerId)} className="flex justify-between w-full text-left hover:opacity-80">
                             <span className={`${sub} truncate`}>· {w.workerName} ({how})</span>
-                            <span className="font-medium shrink-0" style={{ color: '#6366F1' }}>{w.earned.toLocaleString('ru')} ₽</span>
+                            <span className="font-medium shrink-0" style={{ color: '#6366F1' }}>{mainServicePay(piggyBookingSplit, w).toLocaleString('ru')} ₽</span>
                           </button>
                         );
                       })}
@@ -11103,9 +11044,9 @@ paymentSettled: false,
                         );
                       })()}
                       {piggyBookingSplit.ownerShares.map(o => (
-                        <button key={`bm-o-${o.ownerId}`} onClick={() => gotoOwnerSalary(o.ownerId)} className="flex justify-between w-full text-left hover:opacity-80">
+                        <button key={`bm-o-${o.shareId ?? o.ownerId}`} onClick={() => gotoOwnerSalary(o.ownerId)} className="flex justify-between w-full text-left hover:opacity-80">
                           <span className={`${sub} truncate`}>· {o.ownerName}{o.status === 'paid' ? ' (выплачено)' : ' (к выплате)'}</span>
-                          <span className="font-medium shrink-0" style={{ color: '#312E81' }}>{Math.round(o.amount).toLocaleString('ru')} ₽</span>
+                          <span className="font-medium shrink-0" style={{ color: '#312E81' }}>{o.amount.toLocaleString('ru')} ₽</span>
                         </button>
                       ))}
                       {piggyBookingSplit.piggyTransactions.length > 0 && (
@@ -12899,13 +12840,14 @@ paymentSettled: false,
                 </div>
                 <div>
                   <label className={`text-xs ${sub} block mb-1`}>Категория услуги</label>
-                  <select className={selectCls} value={editExpenseForm.resourceGroup} onChange={e => setEditExpenseForm(p => ({ ...p, resourceGroup: e.target.value as '' | 'wash' | 'detailing' }))}>
-                    <option value="">Общее</option>
+                  <select className={selectCls} value={editExpenseForm.resourceGroup} onChange={e => setEditExpenseForm(p => ({ ...p, resourceGroup: e.target.value as '' | 'wash' | 'detailing' | 'general' }))}>
+                    <option value="">Без копилки</option>
+                    <option value="general">Общая копилка</option>
                     <option value="wash">Автомойка</option>
                     <option value="detailing">Детейлинг</option>
                   </select>
-                  {editExpenseForm.resourceGroup && (
-                    <p className="text-[11px] mt-1.5" style={{ color: accent }}>Списание из копилки {editExpenseForm.resourceGroup === 'wash' ? '🚗 Мойка' : '✨ Детейлинг'}</p>
+                  {editExpenseForm.resourceGroup && !['Зарплата', 'Зарплаты'].includes(editExpenseForm.category) && (
+                    <p className="text-[11px] mt-1.5" style={{ color: accent }}>Списание из копилки {resourceGroupLabel(editExpenseForm.resourceGroup)}</p>
                   )}
                 </div>
               </div>
@@ -12974,8 +12916,9 @@ paymentSettled: false,
                 </div>
                 <div>
                   <label className={`text-xs ${sub} block mb-1`}>Категория услуги</label>
-                  <select className={selectCls} value={editIncomeForm.resourceGroup} onChange={e => setEditIncomeForm(p => ({ ...p, resourceGroup: e.target.value as '' | 'wash' | 'detailing' }))}>
-                    <option value="">Общее</option>
+                  <select className={selectCls} value={editIncomeForm.resourceGroup} onChange={e => setEditIncomeForm(p => ({ ...p, resourceGroup: e.target.value as '' | 'wash' | 'detailing' | 'general' }))}>
+                    <option value="">Без копилки</option>
+                    <option value="general">Общая копилка</option>
                     <option value="wash">Автомойка</option>
                     <option value="detailing">Детейлинг</option>
                   </select>
@@ -13328,25 +13271,25 @@ paymentSettled: false,
                         </div>
                       )}
                       <div>
-                        <label className={`text-xs ${sub} block mb-1`}>В копилку — % и фикс считаются от базы (цена − материалы − вычеты)</label>
+                        <label className={`text-xs ${sub} block mb-1`}>В копилку</label>
                         <select className={selectCls} value={svc.piggyPayType || ''} onChange={e => patch({ piggyPayType: e.target.value })}>
                           <option value="">Стандарт: 24% для мойки/детейлинга, 0 для общей</option>
-                          <option value="percent">% от базы</option>
+                          <option value="percent">Задать процент вручную</option>
                           <option value="fixed">Фиксированная сумма (₽)</option>
                           <option value="rest">Весь остаток после мастеров</option>
                           <option value="none">Не отчислять</option>
                         </select>
                         <p className={`text-[11px] ${sub} mt-1`}>
                           {svc.piggyPayType === 'fixed'
-                            ? `В копилку уйдёт фикс ${svc.piggyPayValue ?? 0} ₽ (не больше базы после мастеров).`
+                            ? `В копилку уйдёт до ${svc.piggyPayValue ?? 0} ₽ в пределах доступного остатка.`
                             : svc.piggyPayType === 'percent'
-                              ? `В копилку уйдёт ${svc.piggyPayValue ?? 0}% от базы.`
+                              ? `Для основной услуги ${svc.piggyPayValue ?? 0}% считаются от базы в классическом порядке и от остатка на шаге копилки при перестановке шагов.`
                               : svc.piggyPayType === 'rest'
-                                ? 'В копилку уйдёт всё, что осталось после мастеров. Владельцы получат 0.'
+                                ? 'В копилку уйдёт доступный остаток на её шаге.'
                                 : svc.piggyPayType === 'none'
                                   ? 'В копилку ничего не уйдёт — остаток заберут владельцы (если включены).'
-                                  : 'Мойка/детейлинг — 24% от базы. Общая услуга без настройки — 0.'}
-                          {' '}У каждой допуслуги свой порядок. Аутсорс вычитается сразу, выплата мастеру — на шаге мастера.
+                                  : 'В детейлинге стандартные 24% считаются от базы до выплаты мастеру и для основной услуги, и для допуслуг. На мойке действует выбранный порядок, у общей услуги вклад по умолчанию нулевой.'}
+                          {' '}Вклад ограничен доступным остатком.
                         </p>
                       </div>
                       {svc.piggyPayType && svc.piggyPayType !== 'none' && svc.piggyPayType !== 'rest' && svc.piggyPayType !== '' && (
@@ -13410,7 +13353,7 @@ paymentSettled: false,
                         const pipelineActive = rawOrder.length > 0 && rawOrder.join(',') !== ORDER_STEPS.map(o => o.id).join(',');
                         return pipelineActive ? (
                           <div className="text-[11px] font-medium px-2 py-1 rounded-lg mb-1 bg-emerald-500/10 text-emerald-600">
-                            ✓ Конвейер: % считаются от текущего остатка по шагам
+                            ✓ Изменённый порядок расчёта
                           </div>
                         ) : (
                           <div className="text-[11px] font-medium px-2 py-1 rounded-lg mb-1 bg-amber-500/10 text-amber-600">
@@ -13436,15 +13379,15 @@ paymentSettled: false,
                         );
                       })}
                     </div>
-                    <p className={`text-xs ${sub} mt-1.5`}>Классика: % от полной базы (цена − материалы − вычеты). Конвейер (любой порядок ≠ классики, даже частичный): каждый % от текущего остатка по шагам. Владельцы без % забирают весь текущий остаток там, где стоят, — шаги после них получают 0. Формулу, где часть денег никому не уходит, сохранить нельзя.</p>
+                    <p className={`text-xs ${sub} mt-1.5`}>При изменении порядка заданные вручную проценты считаются от текущего остатка. Для стандартных 24% детейлинга база всегда определяется до выплаты мастеру. Владельцы без заданного процента забирают весь остаток на своём шаге.</p>
                   </div>
 
                   <div>
                     <div className="text-xs font-medium uppercase tracking-wider mb-2" style={{ color: primary }}>Как считается (точно как бэкенд)</div>
                     <div className={`${glass} rounded-2xl p-3 text-[11px] leading-relaxed ${sub}`}>
-                      <div>1. База = цена − материалы − вычеты (subtract-допы).</div>
+                      <div>1. База основной услуги равна её цене за вычетом аутсорса, материалов и вычитаемых допуслуг.</div>
                       <div>2. Мастера → копилка → владельцы (или ваш порядок). Фикс/процент упираются в остаток.</div>
-                      <div>3. Допуслуга делится по своему порядку. Сумма исполнителю ограничивает доступный вклад в копилку.</div>
+                      <div>3. У каждой допуслуги свои настройки. Аутсорс вычитается сразу, оплата мастера ограничивает доступный вклад.</div>
                       <div>4. Кредит: в копилку и владельцам — 0 до закрытия месяца (вернётся через settle-month в мойку).</div>
                       <div>5. Если мастеров несколько — общий котёл делится по их % из профиля.</div>
                     </div>
@@ -13487,7 +13430,7 @@ paymentSettled: false,
                           <span style={{ color: primary }}>{preview.owners.toLocaleString('ru')} ₽</span>
                         </div>
                         {preview.owners > 0 && (
-                          <div className={`text-[11px] ${sub}`}>Делёж — по весам владельцев (окно ЗП), иначе 50/50.</div>
+                          <div className={`text-[11px] ${sub}`}>Доля делится по весам владельцев из раздела «Зарплаты». Без весов распределяется поровну.</div>
                         )}
                         <div className="border-t pt-1 flex justify-between" style={{ borderColor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.1)' }}>
                           <span className={sub}>Итого распределено</span>
@@ -13957,6 +13900,7 @@ paymentSettled: false,
                     const isLegacyFine = (e: any) => e.kind === 'deduction' && /штраф/i.test(e.note || '');
                     const deduction = entries.filter(e => e.kind === 'deduction' && !isLegacyFine(e)).reduce((s, e) => s + e.amount, 0);
                     const fine = entries.filter(e => e.kind === 'fine' || isLegacyFine(e)).reduce((s, e) => s + e.amount, 0);
+                    const adjustment = entries.filter(e => e.kind === 'adjustment').reduce((s, e) => s + e.amount, 0);
                     const shiftPay = (salaryDetail.shiftCount || 0) * (salaryDetail.salaryPerShift || 0);
                     return (
                       <div className="space-y-1.5 text-sm">
@@ -13967,6 +13911,7 @@ paymentSettled: false,
                         {advance > 0 && <div className="flex justify-between"><span className={sub}>Авансы</span><span style={{ color: '#ef4444' }}>-{advance.toLocaleString('ru')} ₽</span></div>}
                         {deduction > 0 && <div className="flex justify-between"><span className={sub}>Списания</span><span style={{ color: '#ef4444' }}>-{deduction.toLocaleString('ru')} ₽</span></div>}
                         {fine > 0 && <div className="flex justify-between"><span className={sub}>Штрафы</span><span style={{ color: '#ef4444' }}>-{fine.toLocaleString('ru')} ₽</span></div>}
+                        {adjustment !== 0 && <div className="flex justify-between"><span className={sub}>Корректировки</span><span>{adjustment > 0 ? '+' : ''}{adjustment.toLocaleString('ru')} ₽</span></div>}
                         <div className="flex justify-between"><span className={sub}>Выплачено</span><span style={{ color: '#ef4444' }}>-{salaryDetail.totalPaid.toLocaleString('ru')} ₽</span></div>
                         <div className="flex justify-between border-t pt-1.5 text-base font-bold" style={{ borderColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)' }}><span>К выплате</span><span style={{ color: salaryDetail.balanceToPay > 0 ? '#22c55e' : muted }}>{salaryDetail.balanceToPay.toLocaleString('ru')} ₽</span></div>
                       </div>

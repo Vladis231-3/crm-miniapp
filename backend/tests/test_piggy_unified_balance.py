@@ -69,9 +69,10 @@ class PiggyUnifiedBalanceTests(unittest.TestCase):
         self.client_manager = TestClient(app)
         self.client = self.client_manager.__enter__()
 
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import StaffUser
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             owner = db.scalar(select(StaffUser).where(StaffUser.login == "owner"))
@@ -149,6 +150,64 @@ class PiggyUnifiedBalanceTests(unittest.TestCase):
                             expense_id=expense_id, income_id=income_id))
 
     # ------------------------------------------------------------------
+
+    def test_wallet_and_export_include_budget_exactly_once(self) -> None:
+        from io import BytesIO
+
+        from openpyxl import load_workbook
+
+        from app.database import SessionLocal
+        from app.main import _piggy_bank_export_file
+
+        with SessionLocal() as db:
+            eid = self._expense(db, "wash", 20.25, MON1)
+            db.flush()
+            self._tx(db, "wash", "expense", -20.25, MON1, expense_id=eid)
+            self._income(db, "general", 147.77, MON1)
+            self._expense(db, "detailing", 80, MON1, category="Зарплата")
+            self._tx(db, "detailing", "month_return", 10, MON1)
+            db.commit()
+            report = _piggy_bank_export_file(db, self.owner_id, MON1, MON1)
+        total = self._piggy()["balance"]
+        self.assertEqual(total, 137.52)
+        wallet = self.client.get("/api/owner/wallet", headers=self.headers).json()
+        self.assertEqual(wallet["piggyBankBalance"], total)
+        sheet = load_workbook(BytesIO(report.content))["Сводка"]
+        cells = {r[0]: str(r[1]).lstrip("'") for r in sheet.values}
+        self.assertEqual(cells["Общий баланс копилки"], "137.52 ₽")
+        self.assertEqual(cells["Сальдо периода"], "+137.52 ₽")
+        self.assertEqual(cells["Изменение · Мойка"], "-20.25 ₽")
+
+    def test_session_reloads_owner_incomes(self) -> None:
+        from app.database import SessionLocal
+        with SessionLocal() as db:
+            iid = self._income(db, "general", 127.52, MON1)
+            db.commit()
+        session = self.client.get("/api/auth/session", headers=self.headers).json()
+        self.assertEqual([(i["id"], i["amount"]) for i in session["incomes"]], [(iid, 127.52)])
+
+    def test_owner_export_filters_payroll_by_operation_day_and_group(self) -> None:
+        from io import BytesIO
+
+        from openpyxl import load_workbook
+        from sqlalchemy import select
+
+        from app.database import SessionLocal
+        from app.main import _owner_export_file
+        from app.models import PayrollEntry, StaffUser
+
+        with SessionLocal() as db:
+            worker = db.get(StaffUser, self.worker_id)
+            worker.salary_base = 0
+            self._payroll(db, "bonus", 100)
+            self._payroll(db, "bonus", 270)
+            for entry in db.scalars(select(PayrollEntry)):
+                entry.entry_date = MON1 if entry.amount == 100 else SAT2
+            db.commit()
+            for group, amount in [("all", 100), ("wash", 100), ("detailing", 0)]:
+                report = _owner_export_file(db, self.owner_id, "report", group, MON1, MON1)
+                sheet = load_workbook(BytesIO(report.content))["Сотрудники"]
+                self.assertEqual([r[-1] for r in sheet.values if r[0] == worker.name], [amount])
 
     def test_cards_follow_unified_formula(self) -> None:
         from app.database import SessionLocal

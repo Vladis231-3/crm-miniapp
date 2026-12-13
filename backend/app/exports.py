@@ -106,6 +106,8 @@ PIGGY_TYPE_LABELS = {
     "manual_deposit": "Внесение в копилку",
 
     "expense": "Расход из копилки",
+    "budget_expense": "Расход бюджета",
+    "income": "Доход бюджета",
 
 }
 
@@ -338,12 +340,6 @@ def build_owner_summary_report(
 
     header = _summary_header(context)
 
-    if not filtered:
-
-        return OwnerSummaryReport(title=context.title, message=f"{header}\nЗаписей за выбранный период нет.")
-
-
-
     completed = [booking for booking, _service in filtered if booking.status == "completed"]
 
     scheduled = [booking for booking, _service in filtered if booking.status == "scheduled"]
@@ -396,11 +392,12 @@ def build_owner_summary_report(
 
 
 
-    period_expenses = [e for e in (expenses or []) if _in_period(e.date)]
-
-    period_incomes = [i for i in (incomes or []) if _in_period(i.date)]
-
-
+    period_expenses = [e for e in (expenses or []) if e.resource_group == segment and _in_period(e.date)]
+    period_incomes = [i for i in (incomes or []) if i.resource_group == segment and _in_period(i.date)]
+    piggy_transactions = [t for t in (piggy_transactions or []) if t.resource_group == segment]
+    period_piggy = [t for t in piggy_transactions if t.date and _in_period(t.date)]
+    if not (filtered or period_expenses or period_incomes or period_piggy):
+        return OwnerSummaryReport(title=context.title, message=f"{header}\nЗаписей за выбранный период нет.")
 
     service_rollup: dict[str, dict[str, int | str]] = {}
 
@@ -467,63 +464,26 @@ def build_owner_summary_report(
 
 
 
-    # Piggy bank data for the period
-
-    if piggy_transactions:
-
-        period_piggy = [t for t in piggy_transactions if t.date and _in_period(t.date)]
-
-        deposits = sum(t.amount for t in period_piggy if t.transaction_type == "deposit_24percent" and t.amount > 0)
-
-        returns = sum(t.amount for t in period_piggy if t.transaction_type == "deposit_return" and t.amount > 0)
-
-        withdrawals = sum(abs(t.amount) for t in period_piggy if t.transaction_type == "material_withdrawal" and t.amount < 0)
-
-        other_withdrawals = sum(abs(t.amount) for t in period_piggy if t.transaction_type == "other_withdrawal" and t.amount < 0)
-
-        debt_repays = sum(abs(t.amount) for t in period_piggy if t.transaction_type == "debt_repayment" and t.amount < 0)
-
-        repayments = sum(t.amount for t in period_piggy if t.transaction_type == "material_repayment" and t.amount > 0)
-
-        manual_deposits = sum(t.amount for t in period_piggy if t.transaction_type == "manual_deposit" and t.amount > 0)
-
-        total_balance = sum(t.amount for t in piggy_transactions)
-
-        if deposits or withdrawals or repayments or returns or debt_repays or manual_deposits:
-
-            lines.append("")
-
-            lines.append("?? Копилка:")
-
-            if deposits:
-
-                lines.append(f"  24% начислено: +{_format_money(deposits)}")
-
-            if manual_deposits:
-
-                lines.append(f"  Внесено в копилку: +{_format_money(manual_deposits)}")
-
-            if returns:
-
-                lines.append(f"  Возврат депозита: +{_format_money(returns)}")
-
-            if withdrawals:
-
-                lines.append(f"  Снято на материалы: ?{_format_money(withdrawals)}")
-
-            if other_withdrawals:
-
-                lines.append(f"  Снято на прочие расходы: ?{_format_money(other_withdrawals)}")
-
-            if repayments:
-
-                lines.append(f"  Возврат материалов: +{_format_money(repayments)}")
-
-            if debt_repays:
-
-                lines.append(f"  Возврат долга копилки: −{_format_money(debt_repays)}")
-
-            lines.append(f"  Баланс: {_format_money(total_balance)}")
+    if period_piggy:
+        lines.extend(["", "Копилка"])
+        labels = [
+            (("deposit_24percent",), "Начислено за услуги"),
+            (("manual_deposit",), "Внесено в копилку"),
+            (("deposit_return", "month_return"), "Возврат депозита"),
+            (("material_withdrawal",), "Снято на материалы"),
+            (("other_withdrawal",), "Снято на прочие расходы"),
+            (("material_repayment",), "Возврат материалов"),
+            (("debt_repayment",), "Возврат долга копилки"),
+            (("adjust",), "Корректировки"),
+            (("expense", "budget_expense"), "Расходы бюджета"),
+            (("income",), "Доходы бюджета"),
+        ]
+        for kinds, label in labels:
+            total = sum(_dec_money(t.amount) for t in period_piggy if t.transaction_type in kinds)
+            if total:
+                lines.append(f"  {label}: {'+' if total > 0 else ''}{_format_money(total)}")
+        total_balance = sum(_dec_money(t.amount) for t in piggy_transactions)
+        lines.append(f"  Баланс: {_format_money(total_balance)}")
 
     # откуда узнали — сводка по referral_source
     referral_rollup: dict[str, dict[str, int]] = {}
@@ -1641,7 +1601,7 @@ def _summary_period_bounds(period: ReportPeriod, current: datetime) -> tuple[dat
 
     days_since_saturday = (current.weekday() - 5) % 7
 
-    start_at = end_at - timedelta(days=days_since_saturday + 7)
+    start_at = end_at - timedelta(days=days_since_saturday + 1)
 
     return start_at, end_at, "Еженедельный"
 
@@ -1665,6 +1625,8 @@ def _summary_period_label(period_start: datetime, period_end: datetime) -> str:
 
 def _booking_matches_segment(booking: Booking, service: Service | None, segment: ReportSegment) -> bool:
 
+    if service is not None and service.resource_group:
+        return service.resource_group == segment
     if service is not None and service.category:
 
         category = service.category.strip().lower()
@@ -1724,6 +1686,7 @@ def build_owner_export(
     salary_from: date | None = None,
 
     salary_to: date | None = None,
+    include_base_salary: bool = True,
 
 ) -> GeneratedExport:
 
@@ -1758,6 +1721,7 @@ def build_owner_export(
         salary_from=salary_from,
 
         salary_to=salary_to,
+        include_base_salary=include_base_salary,
 
     )
 
@@ -1850,15 +1814,15 @@ def build_piggy_bank_export(
     ordered = sorted(piggy_transactions, key=_sort_key)
 
     # Балансы копилок — за всё время (не зависят от периода отчёта)
-    wash_balance = sum(float(t.amount) for t in ordered if t.resource_group == "wash")
-    detailing_balance = sum(float(t.amount) for t in ordered if t.resource_group == "detailing")
-    general_balance = sum(float(t.amount) for t in ordered if t.resource_group == "general")
+    wash_balance = sum(_dec_money(t.amount) for t in ordered if t.resource_group == "wash")
+    detailing_balance = sum(_dec_money(t.amount) for t in ordered if t.resource_group == "detailing")
+    general_balance = sum(_dec_money(t.amount) for t in ordered if t.resource_group == "general")
     total_balance = wash_balance + detailing_balance + general_balance
 
     period_txs = [t for t in ordered if _in_range(t)]
 
-    def _period_sum(predicate: Any) -> float:
-        return sum(float(t.amount) for t in period_txs if predicate(t))
+    def _period_sum(predicate: Any) -> Decimal:
+        return sum((_dec_money(t.amount) for t in period_txs if predicate(t)), Decimal(0))
 
     deposits = _period_sum(lambda t: t.transaction_type == "deposit_24percent" and t.amount > 0)
     material_withdrawals = -_period_sum(
@@ -1867,12 +1831,10 @@ def build_piggy_bank_export(
     other_withdrawals = -_period_sum(
         lambda t: t.transaction_type == "other_withdrawal" and t.amount < 0
     )
-    # Зеркала бюджета (type expense) в карточках UI не участвуют (мойка считает
-    # Expenses таблицей, detailing/general их игнорируют) — в дельту не включаем,
-    # иначе Excel расходится с UI. Считаем отдельно для справки.
     expense_outflows = -_period_sum(
-        lambda t: t.transaction_type == "expense" and t.amount < 0
+        lambda t: t.transaction_type in ("expense", "budget_expense") and t.amount < 0
     )
+    budget_incomes = _period_sum(lambda t: t.transaction_type == "income")
     repayments = _period_sum(
         lambda t: t.transaction_type == "material_repayment" and t.amount > 0
     )
@@ -1880,34 +1842,23 @@ def build_piggy_bank_export(
         lambda t: t.transaction_type == "debt_repayment" and t.amount < 0
     )
     deposit_returns = _period_sum(
-        lambda t: t.transaction_type == "deposit_return" and t.amount > 0
+        lambda t: t.transaction_type in ("deposit_return", "month_return") and t.amount > 0
     )
     adjustments = _period_sum(lambda t: t.transaction_type == "adjust")
     # Ручные внесения владельца («Внести в копилку») — отдельная строка, не корректировка.
     manual_deposits = _period_sum(
         lambda t: t.transaction_type == "manual_deposit" and t.amount > 0
     )
-    period_delta = (
-        deposits
-        + repayments
-        + deposit_returns
-        + adjustments
-        + manual_deposits
-        - material_withdrawals
-        - other_withdrawals
-        - debt_repays
-    )
-    wash_delta = _period_sum(lambda t: t.resource_group == "wash" and t.transaction_type != "expense")
-    detailing_delta = _period_sum(lambda t: t.resource_group == "detailing" and t.transaction_type != "expense")
-    general_delta = _period_sum(
-        lambda t: t.resource_group == "general" and t.transaction_type != "expense"
-    )
+    period_delta = _period_sum(lambda t: True)
+    wash_delta = _period_sum(lambda t: t.resource_group == "wash")
+    detailing_delta = _period_sum(lambda t: t.resource_group == "detailing")
+    general_delta = _period_sum(lambda t: t.resource_group == "general")
 
-    def money(value: float) -> str:
-        return f"{value:,.0f} ₽".replace(",", " ")
+    def money(value: Decimal | float) -> str:
+        return _money_text(value) + " ₽"
 
-    def signed(value: float) -> str:
-        return f"{value:+,.0f} ₽".replace(",", " ")
+    def signed(value: Decimal | float) -> str:
+        return ("+" if value >= 0 else "") + money(value)
 
     period_label = (
         f"{date_from} — {date_to}"
@@ -1989,7 +1940,7 @@ def build_piggy_bank_export(
                 metrics["deposits"] += amount
             elif tx_type == "material_repayment" and amount > 0:
                 metrics["repayments"] += amount
-            elif tx_type == "deposit_return" and amount > 0:
+            elif tx_type in ("deposit_return", "month_return") and amount > 0:
                 metrics["deposit_returns"] += amount
             elif tx_type == "adjust":
                 metrics["adjustments"] += amount
@@ -1999,7 +1950,7 @@ def build_piggy_bank_export(
                 metrics["materials_out"] += -amount
             elif tx_type == "other_withdrawal" and amount < 0:
                 metrics["other_out"] += -amount
-            elif tx_type == "expense" and amount < 0:
+            elif tx_type in ("expense", "budget_expense") and amount < 0:
                 metrics["expense_out"] += -amount
             metrics["net"] += amount
             if t.resource_group == "wash":
@@ -2111,10 +2062,12 @@ def build_piggy_bank_export(
         ["— За период —", ""],
         ["Период отчёта", period_label],
         ["Операций за период", str(len(period_txs))],
-        ["Вклады 24% от заказов", f"+{money(deposits)}"],
+        ["Начисления за услуги", f"+{money(deposits)}"],
         ["Снято на материалы", f"-{money(material_withdrawals)}"],
         ["Снято на прочие расходы", f"-{money(other_withdrawals)}"],
         ["Снято на расходы бюджета", f"-{money(expense_outflows)}"],
+        ["Поступления из бюджета", signed(budget_incomes)],
+        ["Возврат долга человеку", signed(-debt_repays)],
         ["Возврат материалов", f"+{money(repayments)}"],
         ["Возврат депозита", f"+{money(deposit_returns)}"],
         ["Корректировки", signed(adjustments)],
@@ -2178,7 +2131,7 @@ def build_piggy_bank_export(
             start_label,
             end_label,
             "Операций",
-            "Вклады 24%",
+            "Начисления за услуги",
             "Возврат материалов",
             "Возврат депозита",
             "Корректировки",
@@ -2219,9 +2172,9 @@ def build_piggy_bank_export(
     )
 
     operation_rows: list[list[Any]] = []
-    running = 0.0
+    running = Decimal(0)
     for tx in ordered:
-        running += float(tx.amount)
+        running += _dec_money(tx.amount)
         if not _in_range(tx):
             continue
         operation_rows.append([
@@ -2292,6 +2245,7 @@ def _build_export_data(
     salary_from: date | None = None,
 
     salary_to: date | None = None,
+    include_base_salary: bool = True,
 
 ) -> OwnerExportData:
 
@@ -2524,20 +2478,22 @@ def _build_export_data(
 
         worker_entries = entries_by_worker.get(worker.id, [])
 
-        bonus_total = sum(e.amount for e in worker_entries if e.kind == "bonus")
+        bonus_total = sum(money_int(e.amount) for e in worker_entries if e.kind == "bonus")
 
-        advance_total = sum(e.amount for e in worker_entries if e.kind == "advance")
+        advance_total = sum(money_int(e.amount) for e in worker_entries if e.kind == "advance")
 
-        deduction_total = sum(e.amount for e in worker_entries if e.kind in ("deduction", "fine"))
+        deduction_total = sum(money_int(e.amount) for e in worker_entries if e.kind in ("deduction", "fine"))
 
-        payout_total = sum(e.amount for e in worker_entries if e.kind == "payout")
+        payout_total = sum(money_int(e.amount) for e in worker_entries if e.kind == "payout")
 
-        adjustment_total = sum(e.amount for e in worker_entries if e.kind == "adjustment")
+        adjustment_total = sum(money_int(e.amount) for e in worker_entries if e.kind == "adjustment")
 
 
         # Строго как на странице ЗП: оклад пропорционален периоду отчёта,
         # а не полный месячный при фильтре по датам.
-        if salary_from is not None and salary_to is not None:
+        if not include_base_salary:
+            period_base_salary = 0
+        elif salary_from is not None and salary_to is not None:
             try:
                 period_base_salary = money_int(
                     salary_base_for_period(
@@ -2864,7 +2820,7 @@ def _build_export_data(
             float(tx.amount),
             booking_label,
         ])
-    piggy_balance_total = sum(float(t.amount) for t in (piggy_transactions or []))
+    piggy_balance_total = sum(_dec_money(t.amount) for t in (piggy_transactions or []))
 
 
 
@@ -2900,9 +2856,9 @@ def _build_export_data(
 
         ExportMetric("К возврату (переплата)", _format_money(total_overpaid)),
 
-        ExportMetric("Склад на сумму", _format_money(stock_value)),
+        ExportMetric("Склад на сумму", _format_money(round(stock_value))),
 
-        ExportMetric("Баланс копилки", _format_money(round(piggy_balance_total))),
+        ExportMetric("Баланс копилки", _format_money(piggy_balance_total)),
 
         ExportMetric("Уникальных клиентов", str(len(client_rows))),
 
@@ -3659,13 +3615,13 @@ def _format_datetime(value: datetime | None) -> str:
 
 
 
-def _format_money(value: int | float | Decimal) -> str:
-    # f-string с .0f одинаково работает для int/float/Decimal (F-018: суммы
-    # из Numeric-колонок приходят Decimal — форматирование не меняем).
-    return f"{value:,.0f}".replace(",", " ") + " руб."
+def _money_text(value: float | Decimal) -> str:
+    amount = _dec_money(value)
+    return (f"{amount:,.2f}" if amount % 1 else f"{amount:,.0f}").replace(",", " ")
 
 
-
+def _format_money(value: float | Decimal) -> str:
+    return _money_text(value) + " руб."
 
 
 def _escape(value: str) -> str:

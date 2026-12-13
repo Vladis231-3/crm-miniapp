@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import { Calendar, Save } from 'lucide-react';
 import { useApp, type EmployeeSetting, type Worker } from '../../../context/AppContext';
-import { apiRequest } from '../../../api';
+import { financePath, useFinanceQuery } from '../../../hooks/useFinanceQuery';
 
 type PayrollEntryKind = 'advance' | 'deduction' | 'bonus' | 'payout' | 'adjustment' | 'fine';
 
@@ -36,7 +36,9 @@ export function AdminPayrollPage() {
   const [payrollPeriod, setPayrollPeriod] = useState<'day' | 'week' | 'month' | 'all' | 'custom'>('month');
   const [payrollDateFrom, setPayrollDateFrom] = useState('');
   const [payrollDateTo, setPayrollDateTo] = useState('');
-  const [payrollData, setPayrollData] = useState<Worker[] | null>(null);
+  const { data: payrollData, loading, error: loadError, reload: loadPayrollData } = useFinanceQuery<Worker[]>(
+    financePath('/api/admin/workers/payroll', payrollDateFrom, payrollDateTo, payrollPeriod),
+  );
   const [payrollSettings, setPayrollSettings] = useState<EmployeeSetting[]>([]);
   const [payrollDrafts, setPayrollDrafts] = useState<Record<string, { kind: PayrollEntryKind; amount: string; note: string }>>({});
   const [payrollEntryLoading, setPayrollEntryLoading] = useState<string | null>(null);
@@ -67,25 +69,6 @@ export function AdminPayrollPage() {
     );
   }, [workers]);
 
-  const loadPayrollData = useCallback(() => {
-    if (payrollPeriod === 'custom' && (!payrollDateFrom || !payrollDateTo)) {
-      setPayrollData(null);
-      return;
-    }
-    const params = new URLSearchParams({ period: payrollPeriod });
-    if (payrollPeriod === 'custom') {
-      params.set('date_from', payrollDateFrom);
-      params.set('date_to', payrollDateTo);
-    }
-    apiRequest<Worker[]>(`/api/admin/workers/payroll?${params.toString()}`)
-      .then(setPayrollData)
-      .catch(() => setPayrollData(null));
-  }, [payrollPeriod, payrollDateFrom, payrollDateTo]);
-
-  useEffect(() => {
-    loadPayrollData();
-  }, [loadPayrollData]);
-
   useEffect(() => {
     setPayrollError(null);
   }, [payrollPeriod]);
@@ -111,7 +94,7 @@ export function AdminPayrollPage() {
     const amount = Number(draft?.amount || 0);
     if (!draft) return;
     if (!Number.isFinite(amount) || amount === 0) return;
-    const liveWorker = workers.find((item) => item.id === entryWorkerId);
+    const liveWorker = payrollData?.find((item) => item.id === entryWorkerId);
     const accruedFromBookings = liveWorker?.payrollSummary?.accruedFromBookings || 0;
     if (draft.kind === 'advance' && accruedFromBookings < 1000) {
       setPayrollError(`Админ не может выдать аванс ${workerName}, пока он не заработал минимум 1000 ₽`);
@@ -204,8 +187,10 @@ export function AdminPayrollPage() {
         </div>
       )}
 
-      {payrollSettings.map((worker, index) => {
-        const liveWorker = (payrollData ?? workers).find((item) => item.id === worker.id) ?? workers.find((item) => item.id === worker.id);
+      {loading && <div className={sub}>Загрузка…</div>}
+      {loadError && <div role="alert">{loadError}</div>}
+      {payrollData && payrollSettings.map((worker, index) => {
+        const liveWorker = payrollData.find((item) => item.id === worker.id);
         const payrollSummary = liveWorker?.payrollSummary;
         return (
           <div key={worker.id} className={`${glass} mb-3 rounded-2xl p-4`}>
@@ -226,7 +211,7 @@ export function AdminPayrollPage() {
                 <div className={`mb-1 text-[11px] ${sub}`}>Начислено всего</div>
                 <div className="text-sm font-semibold tabular-nums">{(payrollSummary?.totalAccrued || 0).toLocaleString('ru')} ₽</div>
                 <div className={`mt-1 text-[11px] ${sub}`}>
-                  С заказов: {(payrollSummary?.accruedFromBookings || 0).toLocaleString('ru')} ₽ · Оклад: {(payrollSummary?.baseSalary || worker.salaryBase).toLocaleString('ru')} ₽
+                  С заказов: {(payrollSummary?.accruedFromBookings || 0).toLocaleString('ru')} ₽ · Оклад: {(payrollSummary?.baseSalary ?? worker.salaryBase).toLocaleString('ru')} ₽
                 </div>
               </div>
               <div className={`${glass} rounded-xl p-3`}>

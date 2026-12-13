@@ -9,13 +9,20 @@ from .finance import money
 from .models import Expense, PayrollEntry, PiggyBankTransaction, utc_now
 
 # Группы, для которых бюджетный расход имеет зеркало в копилке (type "expense").
-# general осознанно excluded: карточка общей копилки считает только явные
-# движения (депозиты/снятия/возвраты/правки), зеркало там невидимо и дало бы
-# дрейф all-time баланса относительно карточек.
+# Расходы general учитываются непосредственно из бюджета, без зеркала.
 MIRROR_RESOURCE_GROUPS = {"wash", "detailing"}
 # Группы копилки, между которыми может переезжать связанная пара
 # (withdraw/repay + расход) без потери истории.
 PAIR_RESOURCE_GROUPS = {"wash", "detailing", "general"}
+
+
+def is_piggy_budget_expense(expense: Expense) -> bool:
+    """Обычный расход бюджета, без ЗП и материалов, уже учтённых в заказе."""
+    return (
+        expense.deleted_at is None
+        and not expense.booking_id
+        and (expense.category or "").strip().casefold() not in {"зарплата", "зарплаты"}
+    )
 
 
 def sync_expense_piggy_transaction(db: Session, expense: Expense) -> None:
@@ -39,8 +46,10 @@ def sync_expense_piggy_transaction(db: Session, expense: Expense) -> None:
     if transaction is not None and transaction.transaction_type != "expense":
         # Пара withdraw/repay + расход: сумма/дата следуют за расходом даже
         # когда у расхода есть зарплатная строка (repay создаёт payout).
-        sign = -1 if float(transaction.amount or 0) < 0 else 1
+        sign = -1 if transaction.amount < 0 else 1
         transaction.amount = sign * money(expense.amount)
+        if transaction.transaction_type in {"material_withdrawal", "other_withdrawal", "debt_repayment"}:
+            transaction.material_cost = money(expense.amount)
         transaction.date = expense.date
         if group in PAIR_RESOURCE_GROUPS:
             transaction.resource_group = group
@@ -51,9 +60,7 @@ def sync_expense_piggy_transaction(db: Session, expense: Expense) -> None:
     linked_payroll = db.scalar(
         select(PayrollEntry).where(PayrollEntry.expense_id == expense.id).limit(1)
     )
-    if linked_payroll is not None:
-        return
-    if group not in MIRROR_RESOURCE_GROUPS:
+    if linked_payroll is not None or not is_piggy_budget_expense(expense) or group not in MIRROR_RESOURCE_GROUPS:
         if transaction is not None:
             db.delete(transaction)
         return
