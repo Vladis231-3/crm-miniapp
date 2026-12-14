@@ -179,8 +179,30 @@ def test_compact_dashboard_keeps_recent_future_and_unresolved_visits(database, m
     assert initial.clients == full.clients
     assert initial.penalties == full.penalties
     assert not any("FROM payroll_entries " in sql for sql, _ in reads)
+    assert not any("bookings.money_split_" in sql or "bookings.google_event_ids" in sql for sql, _ in reads)
     assert all(w.payrollSummary is None for w in [initial.staffProfile, *initial.workers])
     assert next(w for w in full.workers if w.id == "worker").payrollSummary is not None
+
+
+def test_booking_percent_skips_dates_only_below_threshold(database, monkeypatch):
+    from app import complaints
+
+    calls = []
+    now = datetime(2026, 3, 5, tzinfo=UTC)
+    monkeypatch.setattr(complaints, "parse_booking_datetime", lambda *args: calls.append(args) or now)
+    app, _ = database
+    active = [app.Penalty(created_at=now - timedelta(days=1), active_until=now + timedelta(days=1))
+              for _ in range(complaints.COMPLAINT_THRESHOLD)]
+
+    def adjusted(assigned, rows):
+        return complaints.adjusted_booking_percent(assigned, rows, date_value="05.03.2026", time_value="12:00")
+
+    assert adjusted(150, active[:-1]) == 100
+    assert adjusted(-20, []) == 0
+    assert not calls
+    assert adjusted(35, active) == 25
+    assert adjusted(35, iter(active)) == 25
+    assert len(calls) == 2
 
 
 @pytest.mark.parametrize("role", ["owner", "accountant"])

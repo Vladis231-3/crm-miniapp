@@ -29,7 +29,7 @@ from threading import Event, Thread
 from functools import lru_cache
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from itertools import islice
+from itertools import chain, islice
 from typing import TYPE_CHECKING, Annotated, Any, Callable
 
 from uuid import uuid4
@@ -56,7 +56,7 @@ from sqlalchemy import DateTime, Numeric, String, and_, cast, delete as sa_delet
 
 from sqlalchemy.exc import IntegrityError
 
-from sqlalchemy.orm import Session, joinedload, load_only, selectinload
+from sqlalchemy.orm import Session, defer, joinedload, load_only, selectinload
 
 import time as time_module
 
@@ -4153,135 +4153,66 @@ def _active_bookings_near_day(date_value: str):
         Booking.status.in_(BOOKING_ACTIVE_STATUSES),
         Booking.date.in_(_candidate_day_strings(date_value)),
     )
-
-
-def _overlapping_bookings(
+def _slot_occupancy(
     db: Session,
-    *,
-    booking_id: str | None,
     date_value: str,
-    time_value: str,
-    duration: int,
-) -> list:
-    """Активные записи, чьи интервалы пересекают [date/time, +duration).
-
-    R-001: раньше пересечения не проверялись вовсе (заглушки) — двойные
-    записи в один бокс/к мастеру принимались с 200.
-    """
-    candidate_range = _booking_time_range(date_value, time_value, duration)
-    if candidate_range is None:
-        return []
-    start_at, end_at = candidate_range
-    query = (
-        select(Booking)
-        .options(joinedload(Booking.worker_links))
-        .where(*_active_bookings_near_day(date_value))
+    box_names: list[str],
+    *,
+    booking_id: str | None = None,
+    worker_ids: set[str] | None = None,
+):
+    """Занятость всех подходящих боксов и назначенных мастеров за один запрос."""
+    if not box_names and not worker_ids:
+        return
+    query = select(Booking.box, Booking.date, Booking.time, Booking.duration).where(
+        *_active_bookings_near_day(date_value)
     )
     if booking_id:
         query = query.where(Booking.id != booking_id)
-    result = []
-    for other in db.scalars(query).unique().all():
-        other_range = _booking_time_range(other.date, other.time, other.duration or 0)
-        if other_range is None:
-            continue
-        if _time_ranges_overlap(start_at, end_at, other_range[0], other_range[1]):
-            result.append(other)
-    return result
-
-
-def _box_is_available(
-
-    db: Session,
-
-    *,
-
-    booking_id: str | None,
-
-    date_value: str,
-
-    time_value: str,
-
-    duration: int,
-
-    box: str,
-
-) -> bool:
-
-    if not box or box == DETAILING_REQUEST_BOX:
-        # Бокс «по согласованию» физического места не резервирует.
-        return True
-    if _booking_time_range(date_value, time_value, duration) is None:
-        return False
-    return not any(
-        other.box == box
-        for other in _overlapping_bookings(
-            db,
-            booking_id=booking_id,
-            date_value=date_value,
-            time_value=time_value,
-            duration=duration,
+    matches = Booking.box.in_(box_names)
+    if worker_ids:
+        # LEFT JOIN сохраняет занятость бокса, даже если мастер ещё не назначен.
+        query = query.add_columns(BookingWorker.worker_id, BookingWorker.worker_name).outerjoin(
+            BookingWorker,
+            and_(BookingWorker.booking_id == Booking.id, BookingWorker.worker_id.in_(worker_ids)),
         )
-    )
-
-
-
+        matches = or_(matches, BookingWorker.worker_id.is_not(None))
+    # Один и тот же слот может повторяться в разных боксах и у нескольких
+    # мастеров. Кеш живёт только во время чтения этой выборки.
+    parse_interval = lru_cache(maxsize=256)(_booking_time_range)
+    for row in db.execute(query.where(matches)):
+        interval = parse_interval(row.date, row.time, row.duration or 0)
+        if interval is not None:
+            yield row, interval
 
 
 def _pick_available_box(
-
     db: Session,
-
     *,
-
     booking_id: str | None,
-
     date_value: str,
-
     time_value: str,
-
     duration: int,
-
     resource_group: str | None = None,
-
     preferred_box: str | None = None,
-
 ) -> str | None:
-
-    active_box_names = _compatible_box_names(db, resource_group)
-
-    candidate_boxes: list[str] = []
-
-    if preferred_box and preferred_box in active_box_names:
-
-        candidate_boxes.append(preferred_box)
-
-    for box_name in active_box_names:
-
-        if box_name not in candidate_boxes:
-
-            candidate_boxes.append(box_name)
-
-
-
-    for box_name in candidate_boxes:
-
-        if _box_is_available(
-
-            db,
-
-            booking_id=booking_id,
-
-            date_value=date_value,
-
-            time_value=time_value,
-
-            duration=duration,
-
-            box=box_name,
-
-        ):
-
-            return box_name
+    candidate_boxes = _compatible_box_names(db, resource_group)
+    if preferred_box and preferred_box in candidate_boxes:
+        candidate_boxes.remove(preferred_box)
+        candidate_boxes.insert(0, preferred_box)
+    if not candidate_boxes:
+        return None
+    if candidate_boxes[0] == DETAILING_REQUEST_BOX:
+        return DETAILING_REQUEST_BOX
+    candidate_range = _booking_time_range(date_value, time_value, duration)
+    if candidate_range is None:
+        return DETAILING_REQUEST_BOX if DETAILING_REQUEST_BOX in candidate_boxes else None
+    busy = {
+        row.box
+        for row, interval in _slot_occupancy(db, date_value, candidate_boxes, booking_id=booking_id)
+        if row.box != DETAILING_REQUEST_BOX and _time_ranges_overlap(*candidate_range, *interval)
+    }
+    return next((name for name in candidate_boxes if name not in busy), None)
 
     return None
 
@@ -4352,24 +4283,16 @@ def _booking_slot_availability(
     rental = _is_box_rental_service(service)
     if rental:
         duration = ((duration + 59) // 60) * 60
-    active_boxes = _compatible_box_names(
-
-        db, resource_group or _service_resource_group(service)
-
+    active_boxes, hourly_prices = _booking_box_catalog(
+        db, resource_group or _service_resource_group(service),
+        rental_fallback=service.price if rental else None,
     )
-
-    rental_prices: dict[str, int] = {}
     busy_intervals: dict[str, list[tuple[datetime, datetime]]] = {}
-    if active_boxes:
-        occupied = db.execute(
-            select(Booking.box, Booking.date, Booking.time, Booking.duration)
-            .where(*_active_bookings_near_day(date_value), Booking.box.in_(active_boxes))
-        )
-        for box, booking_date, booking_time, booking_duration in occupied:
-            if box != DETAILING_REQUEST_BOX:
-                interval = _booking_time_range(booking_date, booking_time, booking_duration or 0)
-                if interval is not None:
-                    busy_intervals.setdefault(box, []).append(interval)
+    for row, interval in _slot_occupancy(db, date_value, active_boxes):
+        if row.box != DETAILING_REQUEST_BOX:
+            busy_intervals.setdefault(row.box, []).append(interval)
+    for intervals in busy_intervals.values():
+        intervals.sort(reverse=True)
 
     slots: list[BookingAvailabilitySlotPayload] = []
     now_local = datetime.now().replace(second=0, microsecond=0)
@@ -4408,19 +4331,20 @@ def _booking_slot_availability(
 
         slot_dt = parsed_date + timedelta(minutes=slot_start)
         slot_end_dt = parsed_date + timedelta(minutes=slot_end)
-        available_boxes = [
-            box_name for box_name in active_boxes
-            if not any(
-                _time_ranges_overlap(slot_dt, slot_end_dt, start, end)
-                for start, end in busy_intervals.get(box_name, ())
-            )
-        ]
-        free_boxes = len(available_boxes)
-
+        free_boxes = 0
         is_past = slot_dt < now_local
-        rental_box = available_boxes[0] if rental and available_boxes and not is_past else None
-        if rental_box and rental_box not in rental_prices and service is not None:
-            rental_prices[rental_box] = _box_hourly_price(db, rental_box, service.price) * (duration // 60)
+        rental_box = None
+        # Слоты идут по возрастанию. Закончившиеся интервалы больше не понадобятся,
+        # у оставшихся достаточно проверить самое раннее начало.
+        for box_name in active_boxes:
+            intervals = busy_intervals.get(box_name)
+            while intervals and intervals[-1][1] <= slot_dt:
+                intervals.pop()
+            if intervals and intervals[-1][0] < slot_end_dt:
+                continue
+            free_boxes += 1
+            if rental and not is_past and rental_box is None:
+                rental_box = box_name
 
         slots.append(
 
@@ -4430,7 +4354,7 @@ def _booking_slot_availability(
 
                 available=free_boxes > 0 and not is_past,
                 rentalBox=rental_box,
-                rentalPrice=rental_prices.get(rental_box) if rental_box else None,
+                rentalPrice=hourly_prices[rental_box] * (duration // 60) if rental_box else None,
 
                 freeBoxes=free_boxes,
 
@@ -4486,34 +4410,25 @@ def _ensure_booking_has_no_conflicts(
 
         )
 
-    clashes = _overlapping_bookings(
-        db,
-        booking_id=booking_id,
-        date_value=date_value,
-        time_value=time_value,
-        duration=duration,
-    )
-    if box and box != DETAILING_REQUEST_BOX:
-        busy_box = next((other for other in clashes if other.box == box), None)
-        if busy_box is not None:
+    physical_boxes = [box] if box and box != DETAILING_REQUEST_BOX else []
+    busy_names = set()
+    for row, interval in _slot_occupancy(
+        db, date_value, physical_boxes, booking_id=booking_id, worker_ids=worker_ids,
+    ):
+        if not _time_ranges_overlap(*candidate_range, *interval):
+            continue
+        if row.box in physical_boxes:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Бокс «{box}» занят в это время",
             )
-    if worker_ids:
-        busy_names = sorted(
-            {
-                link.worker_name or link.worker_id
-                for other in clashes
-                for link in (other.worker_links or [])
-                if link.worker_id in worker_ids
-            }
+        if worker_ids and row.worker_id is not None:
+            busy_names.add(row.worker_name or row.worker_id)
+    if busy_names:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Мастер занят в это время: {', '.join(sorted(busy_names))}",
         )
-        if busy_names:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Мастер занят в это время: {', '.join(busy_names)}",
-            )
 
 
 _BOOKING_SLOT_CONFLICT_DETAIL = "Бокс уже занят в это время — обновите календарь и попробуйте снова"
@@ -4746,6 +4661,29 @@ def _payroll_entry_payload(entry: PayrollEntry, actor_name: str) -> PayrollEntry
 
 
 
+def _payroll_rows(db: Session, query) -> Iterable:
+    """Читаем ведомость последовательно, не удерживая весь архив в ORM-сессии."""
+    with db.scalars(query.execution_options(yield_per=500)) as rows:
+        yield from rows
+
+
+def _payroll_bookings_query(worker_ids: list[str] | set[str]):
+    # yield_per несовместим с joinedload коллекции верхнего уровня.
+    return select(Booking).options(
+        load_only(
+            Booking.id, Booking.service_id, Booking.service, Booking.price, Booking.services,
+            Booking.date, Booking.time, Booking.created_at, Booking.plate, Booking.car,
+            Booking.outsource_amount, Booking.is_outsource, Booking.materials_written_off,
+            Booking.money_split_overrides, Booking.money_split_snapshot,
+        ),
+        selectinload(Booking.worker_links),
+        selectinload(Booking.materials),
+        selectinload(Booking.additional_services).joinedload(BookingAdditionalService.worker_links),
+    ).where(
+        Booking.deleted_at.is_(None), Booking.status == "completed", _assigned_to_workers(worker_ids),
+    ).order_by(Booking.date.desc(), Booking.time.desc(), Booking.created_at.desc())
+
+
 def _worker_payroll_summaries(
     db: Session,
     workers: list[StaffUser],
@@ -4753,32 +4691,30 @@ def _worker_payroll_summaries(
     *,
     loaded_bookings: list[Booking] | None = None,
     catalog: SplitCatalog | None = None,
+    preview_limit: int | None = None,
 ) -> dict[str, WorkerPayrollSummaryPayload]:
     if not workers:
         return {}
     worker_ids = {worker.id for worker in workers}
     if loaded_bookings is None:
-        completed_query = select(Booking).options(*booking_split_options()).where(
-            Booking.deleted_at.is_(None),
-            Booking.status == "completed",
-            _assigned_to_workers(worker_ids),
-        ).order_by(Booking.date.desc(), Booking.time.desc(), Booking.created_at.desc())
-        completed_bookings = db.scalars(completed_query).unique().all()
+        completed_bookings = _payroll_rows(db, _payroll_bookings_query(worker_ids))
     else:
         # Сессия уже выбрала записи и назначения в порядке зарплатной ведомости.
-        completed_bookings = [
+        completed_bookings = (
             booking for booking in loaded_bookings
             if any(link.worker_id in worker_ids for link in booking.worker_links)
             or any(link.worker_id in worker_ids for service in booking.additional_services
                    for link in service.worker_links)
-        ]
-    entries = db.scalars(
+        )
+    entries = _payroll_rows(
+        db,
         select(PayrollEntry)
         .where(_salary_entry_condition(), PayrollEntry.worker_id.in_(worker_ids))
         .order_by(PayrollEntry.created_at.desc())
-    ).all()
+    )
     return _worker_payroll_summaries_from_data(
         db, workers, completed_bookings, entries, complaints_by_worker, catalog=catalog,
+        preview_limit=preview_limit,
     )
 
 
@@ -4794,17 +4730,37 @@ def _salary_additional_earnings(booking: Booking, split: dict) -> dict[str, int]
     }
 
 
+@dataclass
+class _WorkerPayrollTotals:
+    """Итоги за весь период и только те строки, которые попадут в ответ."""
+
+    completed: int = 0
+    revenue: int = 0
+    earned: int = 0
+    extra: int = 0
+    by_kind: dict[str, int] = field(default_factory=dict)
+    bookings: list[WorkerPayrollBookingPayload] = field(default_factory=list)
+    entries: list[PayrollEntry] = field(default_factory=list)
+
+    def add_booking(self, booking: Booking, earned: int, extra: int) -> None:
+        self.completed += 1
+        self.revenue += booking.price
+        self.earned += earned
+        self.extra += extra
+
+
 def _worker_payroll_summaries_from_data(
     db: Session,
     workers: list[StaffUser],
-    completed_bookings: list[Booking],
-    entries: list[PayrollEntry],
+    completed_bookings: Iterable[Booking],
+    entries: Iterable[PayrollEntry],
     complaints_by_worker: dict[str, list[Penalty]],
     shift_from: date | None = None,
     shift_to: date | None = None,
     period: str = "all",
     *,
     catalog: SplitCatalog | None = None,
+    preview_limit: int | None = None,
 ) -> dict[str, WorkerPayrollSummaryPayload]:
     if not workers:
         return {}
@@ -4816,15 +4772,12 @@ def _worker_payroll_summaries_from_data(
     ]
     if not workers:
         return {}
-    worker_ids = [worker.id for worker in workers]
-    for missing in id_batches({entry.actor_id for entry in entries} - actors.keys()):
-        actors.update(db.execute(select(StaffUser.id, StaffUser.name).where(StaffUser.id.in_(missing))).all())
-    booking_items_by_worker: dict[str, list[WorkerPayrollBookingPayload]] = {
-        worker_id: [] for worker_id in worker_ids
-    }
-    if completed_bookings and catalog is None:
-        catalog = load_split_catalog(db)
+    totals = {worker.id: _WorkerPayrollTotals() for worker in workers}
+    booking_limit = 12 if preview_limit is None else min(12, preview_limit)
+    entry_limit = 20 if preview_limit is None else min(20, preview_limit)
     for booking in completed_bookings:
+        if catalog is None:
+            catalog = load_split_catalog(db)
         split = _booking_split_auto(
             db, booking, complaints_by_worker, allocate_owner_ids=False, catalog=catalog,
         )
@@ -4835,9 +4788,16 @@ def _worker_payroll_summaries_from_data(
         processed_workers = set()
         
         for link in booking.worker_links:
-            if link.worker_id not in booking_items_by_worker:
+            if link.worker_id not in totals:
                 continue
             processed_workers.add(link.worker_id)
+            # Сплит уже учитывает ручную сумму вместо основной услуги и допы сверху.
+            earned = master_by_worker.get(link.worker_id, 0)
+            extra = additional_by_worker.get(link.worker_id, 0)
+            summary = totals[link.worker_id]
+            summary.add_booking(booking, earned, extra)
+            if len(summary.bookings) >= booking_limit:
+                continue
             percent = adjusted_booking_percent(
                 link.percent,
                 complaints_by_worker.get(link.worker_id, []),
@@ -4845,10 +4805,7 @@ def _worker_payroll_summaries_from_data(
                 time_value=booking.time,
                 fallback=booking.created_at,
             )
-            # P2-14: сплит уже учитывает ручную сумму вместо основной услуги
-            # и оплату доп-услуг сверху. Отдельная ветка override обрезала допы.
-            earned = master_by_worker.get(link.worker_id, 0)
-            booking_items_by_worker[link.worker_id].append(
+            summary.bookings.append(
                 WorkerPayrollBookingPayload(
                     bookingId=booking.id,
                     service=booking.service,
@@ -4857,8 +4814,8 @@ def _worker_payroll_summaries_from_data(
                     price=booking.price,
                     percent=percent,
                     earned=earned,
-                    mainEarned=earned - additional_by_worker.get(link.worker_id, 0),
-                    asvcEarned=additional_by_worker.get(link.worker_id, 0),
+                    mainEarned=earned - extra,
+                    asvcEarned=extra,
                     overrideEarned=link.override_earned,
                     car=booking.car,
                     plate=booking.plate,
@@ -4868,11 +4825,16 @@ def _worker_payroll_summaries_from_data(
         # Now add workers who are ONLY on additional services
         for asvc in booking.additional_services or []:
             for alink in asvc.worker_links:
-                if alink.worker_id in booking_items_by_worker and alink.worker_id not in processed_workers:
+                if alink.worker_id in totals and alink.worker_id not in processed_workers:
                     # This worker is on additional service but NOT on main service
+                    processed_workers.add(alink.worker_id)
                     earned = master_by_worker.get(alink.worker_id, 0)
+                    summary = totals[alink.worker_id]
+                    summary.add_booking(booking, earned, earned)
+                    if len(summary.bookings) >= booking_limit:
+                        continue
                     percent = alink.percent
-                    booking_items_by_worker[alink.worker_id].append(
+                    summary.bookings.append(
                         WorkerPayrollBookingPayload(
                             bookingId=booking.id,
                             service=booking.service,
@@ -4888,60 +4850,49 @@ def _worker_payroll_summaries_from_data(
                             plate=booking.plate,
                         )
                     )
-                    processed_workers.add(alink.worker_id)
-    entry_payloads_by_worker: dict[str, list[PayrollEntryPayload]] = {
-        worker_id: [] for worker_id in worker_ids
-    }
     for entry in entries:
-        entry_payloads_by_worker.setdefault(entry.worker_id, []).append(
-            _payroll_entry_payload(entry, actors.get(entry.actor_id, "Сотрудник"))
-        )
+        if entry.worker_id not in totals:
+            continue
+        summary = totals[entry.worker_id]
+        # Округление каждой проводки совпадает с _payroll_entry_payload.
+        summary.by_kind[entry.kind] = summary.by_kind.get(entry.kind, 0) + money_int(entry.amount)
+        if len(summary.entries) < entry_limit:
+            summary.entries.append(entry)
+    actor_ids = {entry.actor_id for summary in totals.values() for entry in summary.entries}
+    for missing in id_batches(actor_ids - actors.keys()):
+        actors.update(db.execute(select(StaffUser.id, StaffUser.name).where(StaffUser.id.in_(missing))).all())
     result: dict[str, WorkerPayrollSummaryPayload] = {}
     from datetime import date as _date
     # Инспекции смен не зависят от мастера — вычисляем один раз для всех,
     # а не повторно на каждого мастера (иначе лишние чтения настроек в БД).
     inspections = _admin_shift_inspections_state(db)
+    today = _local_today()
     for worker in workers:
-        booking_items = booking_items_by_worker.get(worker.id, [])
-        payroll_entries = entry_payloads_by_worker.get(worker.id, [])
-        bonus_total = sum(
-            item.amount for item in payroll_entries if item.kind == "bonus"
-        )
-        advance_total = sum(
-            item.amount for item in payroll_entries if item.kind == "advance"
-        )
-        deduction_total = sum(
-            item.amount for item in payroll_entries if item.kind == "deduction"
-        )
-        fine_total = sum(
-            item.amount for item in payroll_entries if item.kind == "fine"
-        )
-        payout_total = sum(
-            item.amount for item in payroll_entries if item.kind == "payout"
-        )
-        adjustment_total = sum(
-            item.amount for item in payroll_entries if item.kind == "adjustment"
-        )
-        accrued_from_bookings = sum(item.earned for item in booking_items)
-        completed_revenue = sum(item.price for item in booking_items)
+        summary = totals[worker.id]
+        bonus_total = summary.by_kind.get("bonus", 0)
+        advance_total = summary.by_kind.get("advance", 0)
+        deduction_total = summary.by_kind.get("deduction", 0)
+        fine_total = summary.by_kind.get("fine", 0)
+        payout_total = summary.by_kind.get("payout", 0)
+        adjustment_total = summary.by_kind.get("adjustment", 0)
         shift_count, _shift_dates = _compute_shift_attendance(
             inspections,
             worker.id,
             shift_from or _date(2000, 1, 1),
-            shift_to or _local_today(),
+            shift_to or today,
         )
         salary_per_shift = getattr(worker, "salary_per_shift", 0) or 0
         shift_pay_total = shift_count * salary_per_shift
-        base_from = shift_from or _local_today().replace(day=1)
-        base_to = shift_to or _local_today()
+        base_from = shift_from or today.replace(day=1)
+        base_to = shift_to or today
         period_base_salary = money_int(
             salary_base_for_period(
                 worker.salary_base, base_from, base_to, period=period,
-                today=_local_today(),
+                today=today,
             )
         )
         total_accrued = (
-            accrued_from_bookings
+            summary.earned
             + period_base_salary
             + shift_pay_total
             + bonus_total
@@ -4951,11 +4902,11 @@ def _worker_payroll_summaries_from_data(
             advance_total + deduction_total + fine_total + payout_total + max(-adjustment_total, 0)
         )
         result[worker.id] = WorkerPayrollSummaryPayload(
-            completedBookings=len(booking_items),
-            completedRevenue=completed_revenue,
-            accruedFromBookings=accrued_from_bookings,
-            accruedMain=sum(item.mainEarned for item in booking_items),
-            accruedAsvc=sum(item.asvcEarned for item in booking_items),
+            completedBookings=summary.completed,
+            completedRevenue=summary.revenue,
+            accruedFromBookings=summary.earned,
+            accruedMain=summary.earned - summary.extra,
+            accruedAsvc=summary.extra,
             baseSalary=period_base_salary,
             shiftPayTotal=shift_pay_total,
             shiftCount=shift_count,
@@ -4968,8 +4919,11 @@ def _worker_payroll_summaries_from_data(
             totalAccrued=total_accrued,
             totalDeducted=total_deducted,
             balance=total_accrued - total_deducted,
-            bookingItems=booking_items[:12],
-            entries=payroll_entries[:20],
+            bookingItems=summary.bookings,
+            entries=[
+                _payroll_entry_payload(entry, actors.get(entry.actor_id, "Сотрудник"))
+                for entry in summary.entries
+            ],
         )
     return result
 
@@ -5215,6 +5169,39 @@ def _notification_payload(notification: Notification) -> NotificationPayload:
         createdAt=notification.created_at,
 
     )
+
+
+def _notification_recipient_filter(role: str, actor_id: str):
+    if role in {"client", "worker"}:
+        return Notification.recipient_id == actor_id
+    if role in {"admin", "accountant", "owner"}:
+        return or_(Notification.recipient_id == actor_id, Notification.recipient_id.is_(None))
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+
+
+def _visible_notifications(db: Session, role: str, actor_id: str) -> list[NotificationPayload]:
+    # У администратора и бухгалтера общая лента. При опросе мастером
+    # сразу строим ответ из строк, без второго списка ORM-объектов.
+    role_filter = (
+        Notification.recipient_role.in_(("admin", "accountant"))
+        if role in {"admin", "accountant"} else Notification.recipient_role == role
+    )
+    query = (
+        select(
+            Notification.id, Notification.recipient_role, Notification.recipient_id,
+            Notification.message, Notification.read, Notification.created_at,
+        )
+        .where(Notification.deleted_at.is_(None), role_filter, _notification_recipient_filter(role, actor_id))
+        .order_by(Notification.created_at.desc())
+        .execution_options(yield_per=500)
+    )
+    return [
+        NotificationPayload(
+            id=notification_id, recipientRole=recipient_role, recipientId=recipient_id,
+            message=message, read=read, createdAt=created_at,
+        )
+        for notification_id, recipient_role, recipient_id, message, read, created_at in db.execute(query)
+    ]
 
 
 
@@ -5819,6 +5806,15 @@ def _mark_overdue_bookings_for_admin_review(db: Session) -> None:
 
 
 
+def _session_booking_options(*, with_payroll: bool):
+    # Эти JSON-поля отсутствуют в BookingPayload. Снимок и правки
+    # распределения нужны только при расчёте ведомости в том же запросе.
+    options = (*booking_split_options(), defer(Booking.google_event_ids))
+    if with_payroll:
+        return options
+    return (*options, defer(Booking.money_split_snapshot), defer(Booking.money_split_overrides))
+
+
 def _compact_booking_condition(history_from: date):
     # Незакрытые записи и «На уточнении» входят в счётчики за всё время.
     # Сохраняем также старые записи с нестандартной датой, в том числе ISO.
@@ -5877,9 +5873,10 @@ def _build_bootstrap(
     expenses: list[ExpensePayload] = []
     stock_rows = []
 
+    skip_payroll = compact and role in {"owner", "accountant"}
     bookings_query = (
         select(Booking)
-        .options(*booking_split_options())
+        .options(*_session_booking_options(with_payroll=bool(workers) and not skip_payroll))
         .where(Booking.deleted_at.is_(None))
         .order_by(Booking.date.desc(), Booking.time.desc(), Booking.created_at.desc())
     )
@@ -5888,8 +5885,6 @@ def _build_bootstrap(
         # Отказы за 30 дней + запас на разницу часовых поясов.
         history_from = _local_today() - timedelta(days=34)
         bookings_query = bookings_query.where(_compact_booking_condition(history_from))
-
-    notifications_query = select(Notification).where(Notification.deleted_at.is_(None)).order_by(Notification.created_at.desc())
 
     stock_query = select(StockItem).order_by(StockItem.name)
 
@@ -5911,14 +5906,6 @@ def _build_bootstrap(
 
         bookings_query = bookings_query.where(Booking.client_id == actor_id)
 
-        notifications_query = notifications_query.where(
-
-            Notification.recipient_role == "client",
-
-            Notification.recipient_id == actor_id,
-
-        )
-
     else:
 
         staff_profile = db.get(StaffUser, actor_id)
@@ -5928,46 +5915,6 @@ def _build_bootstrap(
             # Мастер видит записи, где он назначен на основную услугу ИЛИ
             # участвует в доп. услуге (AdditionalServiceWorker).
             bookings_query = bookings_query.where(_assigned_to_workers([actor_id]))
-
-            notifications_query = notifications_query.where(
-
-                Notification.recipient_role == "worker",
-
-                Notification.recipient_id == actor_id,
-
-            )
-
-        elif role in {"admin", "accountant"}:
-
-            notifications_query = notifications_query.where(
-
-                Notification.recipient_role.in_(("admin", "accountant")),
-
-                or_(
-
-                    Notification.recipient_id.is_(None),
-
-                    Notification.recipient_id == actor_id,
-
-                ),
-
-            )
-
-        else:
-
-            notifications_query = notifications_query.where(
-
-                Notification.recipient_role == "owner",
-
-                or_(
-
-                    Notification.recipient_id.is_(None),
-
-                    Notification.recipient_id == actor_id,
-
-                ),
-
-            )
 
 
 
@@ -6015,7 +5962,7 @@ def _build_bootstrap(
         penalties = [_penalty_payload(item) for item in complaints_by_worker.get(actor_id, [])]
 
     # Владелец и бухгалтер запрашивают ведомость за выбранный период на экране зарплат.
-    payroll_summaries = None if compact and role in {"owner", "accountant"} else {}
+    payroll_summaries = None if skip_payroll else {}
     if workers and payroll_summaries is not None:
         completed = [row for row in booking_rows if row.status == "completed"]
         catalog = None
@@ -6026,14 +5973,9 @@ def _build_bootstrap(
             )
         payroll_summaries = _worker_payroll_summaries(
             db, workers, complaints_by_worker, loaded_bookings=completed, catalog=catalog,
+            # У мастера детализация открывается отдельно, администратору нужны 4 строки.
+            preview_limit=(4 if role == "admin" else 0) if compact else None,
         )
-        if compact:
-            # Итоги считаются по всем записям. Администратор видит четыре последних
-            # операции, мастер открывает детализацию через /api/worker/salary-detail.
-            preview_size = 4 if role == "admin" else 0
-            for summary in payroll_summaries.values():
-                summary.bookingItems = summary.bookingItems[:preview_size]
-                summary.entries = summary.entries[:preview_size]
     bookings = [
 
         _hide_outsource_for_role(_booking_payload(item, complaints_by_worker), role)
@@ -6042,11 +5984,7 @@ def _build_bootstrap(
 
     ]
 
-    notifications = [
-
-        _notification_payload(item) for item in db.scalars(notifications_query).all()
-
-    ]
+    notifications = _visible_notifications(db, role, actor_id)
 
 
 
@@ -10021,6 +9959,21 @@ def _owner_export_file(
 BOOKING_BOUND_PIGGY_TX_TYPES = ("deposit_24percent", "material_repayment")
 
 
+def _live_piggy_query():
+    tx = PiggyBankTransaction
+    return select(tx).where(
+        tx.deleted_at.is_(None),
+        or_(
+            tx.transaction_type.not_in(BOOKING_BOUND_PIGGY_TX_TYPES),
+            tx.booking_id.is_(None),
+            tx.booking_id == "",
+            select(Booking.id).where(
+                Booking.id == tx.booking_id, Booking.status == "completed", Booking.deleted_at.is_(None)
+            ).exists(),
+        ),
+    )
+
+
 def _live_piggy_transactions(
     db: Session, *, types: Iterable[str] | None = None,
     start: date | None = None, end: date | None = None,
@@ -10032,29 +9985,25 @@ def _live_piggy_transactions(
     и расходились с приложением на сумму таких вкладов.
     """
     tx = PiggyBankTransaction
-    query = select(tx).where(
-        tx.deleted_at.is_(None),
-        or_(
-            tx.transaction_type.not_in(BOOKING_BOUND_PIGGY_TX_TYPES),
-            tx.booking_id.is_(None),
-            tx.booking_id == "",
-            select(Booking.id).where(
-                Booking.id == tx.booking_id, Booking.status == "completed", Booking.deleted_at.is_(None)
-            ).exists(),
-        ),
-    )
+    query = _live_piggy_query()
     if types is not None:
         query = query.where(tx.transaction_type.in_(tuple(types)))
     query = in_period(query, tx.date, start, end)
     return list(db.scalars(query.order_by(tx.created_at.desc())))
 
 
-def _transaction_bookings(db: Session, transactions, bookings) -> dict[str, Booking]:
+def _transaction_bookings(db: Session, transactions, bookings, *, summary_only=False) -> dict[str, Booking]:
     """Движение и визит могут относиться к разным периодам."""
     known = {b.id: b for b in bookings}
     missing = {t.booking_id for t in transactions if t.booking_id and t.booking_id not in known}
+    query = select(Booking)
+    if summary_only:
+        query = query.options(load_only(
+            Booking.id, Booking.service_id, Booking.service, Booking.client_name, Booking.date, Booking.time,
+            Booking.car, Booking.plate, Booking.price, Booking.status, Booking.payment_type, Booking.deleted_at,
+        ))
     for ids in id_batches(missing):
-        known.update((b.id, b) for b in db.scalars(select(Booking).where(Booking.id.in_(ids))))
+        known.update((b.id, b) for b in db.scalars(query.where(Booking.id.in_(ids))))
     return known
 
 
@@ -10898,27 +10847,29 @@ def _service_resource_group(service: Service | None) -> str:
 
 
 
-def _compatible_box_names(db: Session, resource_group: str | None) -> list[str]:
-
+def _booking_box_catalog(
+    db: Session, resource_group: str | None, *, rental_fallback: int | None = None,
+) -> tuple[list[str], dict[str, int]]:
     target_group = _resource_group_key(resource_group)
+    query = select(Box).order_by(Box.name.asc())
+    if rental_fallback is None:
+        query = query.where(Box.active.is_(True))
+    names = []
+    hourly_prices = {}
+    for box in db.scalars(query):
+        if rental_fallback is not None:
+            # Как и _box_by_name при сохранении, учитываем первое совпадение
+            # по имени даже при наличии неактивного дубликата.
+            hourly_prices.setdefault(box.name, _hourly_rate(box, rental_fallback))
+        if not box.active or not _normalized_text(box.name):
+            continue
+        if _resource_group_key(box.resource_group or _default_box_resource_group(box)) == target_group:
+            names.append(box.name)
+    return names, hourly_prices
 
-    return [
 
-        box.name
-
-        for box in db.scalars(
-
-            select(Box).where(Box.active.is_(True)).order_by(Box.name.asc())
-
-        ).all()
-
-        if _normalized_text(box.name)
-
-        and _resource_group_key(box.resource_group or _default_box_resource_group(box))
-
-        == target_group
-
-    ]
+def _compatible_box_names(db: Session, resource_group: str | None) -> list[str]:
+    return _booking_box_catalog(db, resource_group)[0]
 
 
 
@@ -11188,15 +11139,14 @@ def _normalize_service_and_box_resources(db: Session) -> None:
 
 
 
-def _box_hourly_price(db: Session, box_name: str, fallback_price: int) -> int:
-
-    box = _box_by_name(db, box_name)
-
+def _hourly_rate(box: Box | None, fallback_price: int) -> int:
     if box is not None and box.price_per_hour > 0:
-
         return box.price_per_hour
-
     return max(0, fallback_price)
+
+
+def _box_hourly_price(db: Session, box_name: str, fallback_price: int) -> int:
+    return _hourly_rate(_box_by_name(db, box_name), fallback_price)
 
 
 
@@ -16114,45 +16064,16 @@ def mark_all_notifications_read(
 
     
 
-    actor_id = session_data["actorId"]
-
-    
-
-    query = select(Notification).where(Notification.recipient_role == payload.role)
-
-    
-
-    if payload.role in {"client", "worker"}:
-
-        query = query.where(Notification.recipient_id == actor_id)
-
-    elif payload.role in {"admin", "accountant"}:
-
-        query = query.where(or_(Notification.recipient_id == actor_id, Notification.recipient_id.is_(None)))
-
-        if payload.role == "accountant":
-
-            query = query.where(
-
-                or_(Notification.recipient_role == "accountant", Notification.recipient_role == "admin")
-
-            )
-
-    elif payload.role == "owner":
-
-        query = query.where(or_(Notification.recipient_id == actor_id, Notification.recipient_id.is_(None)))
-
-    
-
-    query = query.where(Notification.read == False)
-
-    
-
-    notifications = db.scalars(query).all()
-
-    for notification in notifications:
-
-        notification.read = True
+    # В общей ленте отмечаем только сообщения роли, от которой пришёл запрос.
+    db.execute(
+        sa_update(Notification)
+        .where(
+            Notification.recipient_role == payload.role,
+            _notification_recipient_filter(payload.role, session_data["actorId"]),
+            Notification.read.is_(False),
+        )
+        .values(read=True)
+    )
 
     db.commit()
 
@@ -16164,20 +16085,7 @@ def mark_all_notifications_read(
 
 @app.get("/api/notifications", response_model=list[NotificationPayload])
 def list_my_notifications(session_data: dict = Depends(_require_session), db: Session = Depends(get_db)) -> list[NotificationPayload]:
-    role = session_data["role"]
-    actor_id = session_data["actorId"]
-    query = select(Notification).where(Notification.deleted_at.is_(None)).order_by(Notification.created_at.desc())
-    if role == "client":
-        query = query.where(Notification.recipient_role == "client", Notification.recipient_id == actor_id)
-    elif role == "worker":
-        query = query.where(Notification.recipient_role == "worker", Notification.recipient_id == actor_id)
-    elif role in {"admin", "accountant"}:
-        query = query.where(Notification.recipient_role.in_(("admin", "accountant")), or_(Notification.recipient_id.is_(None), Notification.recipient_id == actor_id))
-    elif role == "owner":
-        query = query.where(Notification.recipient_role == "owner", or_(Notification.recipient_id.is_(None), Notification.recipient_id == actor_id))
-    else:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
-    return [_notification_payload(item) for item in db.scalars(query).all()]
+    return _visible_notifications(db, session_data["role"], session_data["actorId"])
 
 
 def _active_master_recipients(db: Session) -> list[StaffUser]:
@@ -17653,12 +17561,11 @@ def _piggy_not_counted_items(
                 )
 
         # 2. Оплачены, но отменены: вклад есть, в баланс не входит.
-        completed_ids = {b.id for b in completed_bookings}
         dead: dict[tuple[str, str], float] = {}
         for t in all_txs:
             if t.transaction_type not in BOOKING_BOUND_PIGGY_TX_TYPES or not t.booking_id:
                 continue
-            if t.booking_id in completed_ids:
+            if is_live_deposit(t):
                 continue
             if booking_id and t.booking_id != booking_id:
                 continue
@@ -17831,6 +17738,7 @@ def get_piggy_bank(
 
     # Helper to parse DD.MM.YYYY or YYYY-MM-DD to date
 
+    @lru_cache(maxsize=4096)
     def _parse_date_str(s: str) -> date | None:
 
         try:
@@ -17857,16 +17765,17 @@ def get_piggy_bank(
 
     def _in_range(d: str | None) -> bool:
 
+        if not (parsed_from or parsed_to):
+            return True
         if not d:
 
-            return not (parsed_from or parsed_to)
+            return False
 
         parsed = _parse_date_str(d)
 
         if not parsed:
 
-            # Битые даты в фильтрованном виде исключаем, без фильтра — показываем.
-            return not (parsed_from or parsed_to)
+            return False
 
         if parsed_from and parsed < parsed_from:
 
@@ -17889,14 +17798,41 @@ def get_piggy_bank(
     ).all()
 
     raw_tx = all_tx
-    all_completed_bookings = db.scalars(
+    completed_query = (
         select(Booking)
         .options(*booking_split_options())
         .where(Booking.status == "completed", Booking.deleted_at.is_(None))
         .order_by(Booking.date.desc())
-    ).unique().all()
-    _completed_by_id = {b.id: b for b in all_completed_bookings}
-    tx_bookings = _transaction_bookings(db, raw_tx, all_completed_bookings)
+    )
+    shares_query = (
+        select(OwnerProfitShare)
+        .where(OwnerProfitShare.owner_id.in_(_active_owner_id_select()))
+        .order_by(OwnerProfitShare.created_at.desc())
+    )
+    if parsed_from or parsed_to:
+        # Выручке нужны связи визитов за период, а сверке ещё и старые
+        # неоплаченные визиты. Для остальных проводок достаточно полей карточки.
+        lower = (parsed_from or date.min).isoformat().replace("-", "")
+        upper = (parsed_to or date.max).isoformat().replace("-", "")
+
+        def period_candidate(column):
+            # ISO и старые форматы проверяет _in_range после выборки.
+            return or_(~column.like("__.__.____"), _dmy_key(column).between(lower, upper))
+
+        completed_query = completed_query.where(or_(
+            period_candidate(Booking.date),
+            (Booking.payment_settled.is_(False) & (Booking.payment_type != "credit")),
+        ))
+        shares_query = shares_query.where(period_candidate(OwnerProfitShare.date))
+    completed_bookings = db.scalars(completed_query).unique().all()
+    all_owner_shares = db.scalars(shares_query).all()
+    # Дата доли или проводки не обязана совпадать с датой визита.
+    tx_bookings = _transaction_bookings(
+        db, chain(raw_tx, all_owner_shares), completed_bookings, summary_only=True,
+    )
+    _completed_by_id = {
+        key: b for key, b in tx_bookings.items() if b.status == "completed" and b.deleted_at is None
+    }
 
     def _is_live_deposit(tx: PiggyBankTransaction) -> bool:
         return (tx.transaction_type not in BOOKING_BOUND_PIGGY_TX_TYPES
@@ -17995,7 +17931,7 @@ def get_piggy_bank(
     detailing_main_master = 0
     # Жалобы режут процент мастеров — одна карта на все записи (как в зарплатах).
     complaints_by_worker = _complaints_by_worker(_load_penalties(db, details=False))
-    for booking in all_completed_bookings:
+    for booking in completed_bookings:
         if not _in_range(booking.date):
             continue
         add_dops = [a for a in (booking.additional_services or []) if (getattr(a, "price_mode", "add") or "add") != "subtract" and (a.price or 0) > 0]
@@ -18178,16 +18114,6 @@ def get_piggy_bank(
 
     # Owner profit shares
 
-    all_owner_shares = db.scalars(
-
-        select(OwnerProfitShare)
-
-        .where(OwnerProfitShare.owner_id.in_(_active_owner_id_select()))
-
-        .order_by(OwnerProfitShare.created_at.desc())
-
-    ).all()
-
     owner_share_items = []
 
     owner_total_accrued = 0
@@ -18248,142 +18174,43 @@ def get_piggy_bank(
     ]
     spender_debts.sort(key=lambda x: x.totalSpent, reverse=True)
 
-    # ── Недельный остаток без учёта дохода (суббота → снятия) ──
-    # Подчёркнутая сумма = остаток СВОЕЙ копилки на утро субботы
-    # (та же формула _bucket, что у карточки) минус расходы недели.
-    # Доходы недели игнорируются. В субботу равно балансу копилки.
-    # Расходы недели — всё, что уменьшает карточку: отрицательные операции
-    # копилки (снятия, возврат долга, adjust−) + обычные расходы группы.
-    # ЗП и оплата смен не учитываются (как и в карточке).
-    def _pdate(ds: str | None) -> date | None:
-        return _parse_date_str(ds) if ds else None
-
-    def _before(limit: date) -> Callable[[str | None], bool]:
-        def _pred(ds: str | None) -> bool:
-            _p = _pdate(ds)
-            return _p is not None and _p < limit
-        return _pred
-
-    def _created_key(_x: Any) -> Any:
-        _ca = getattr(_x, "created_at", None)
-        if not isinstance(_ca, datetime):
-            return datetime.min
-        # aware/naive вперемешку не сравниваются — приводим к naive.
-        return _ca.replace(tzinfo=None)
-
-    _weekly_base_txs = full_piggy_transactions if not booking_id else []
-    _tx_parsed_date: dict[str, date | None] = {_t.id: _pdate(getattr(_t, "date", None)) for _t in _weekly_base_txs}
-
-    def _outflows(grp: str, start: date, end: date) -> list[tuple[date, Any, float]]:
-        """Отток копилки группы за [start, end]: (дата, created_at, сумма > 0)."""
-        _events: list[tuple[date, Any, float]] = []
-        for _t in _weekly_base_txs:
-            if _t.resource_group != grp or _t.amount >= 0:
-                continue
-            _d = _tx_parsed_date.get(_t.id)
-            if _d is not None and start <= _d <= end:
-                _events.append((_d, _created_key(_t), float(-_t.amount)))
-        return _events
-
-    _PIGGY_GROUPS = (WASH_RESOURCE_GROUP, "detailing", "general")
-    try:
-        def _saturday_of(d: date) -> date:
-            return d - timedelta(days=(d.weekday() - 5) % 7)
-
-        _sat_cache: dict[date, dict[str, float]] = {}
-
-        def _sat_balances(_sat: date) -> dict[str, float]:
-            if _sat not in _sat_cache:
-                _pred = _before(_sat)
-                _sat_cache[_sat] = {_g: round(float(_bucket(_g, _pred)), 2) for _g in _PIGGY_GROUPS}
-            return _sat_cache[_sat]
-
-        from collections import defaultdict as _dd
-        _grouped: dict[tuple[str, date], list[Any]] = _dd(list)
-        for _t in _weekly_base_txs:
-            _d = _tx_parsed_date.get(_t.id)
-            if _d is None:
-                continue
-            _grouped[(_t.resource_group or "detailing", _saturday_of(_d))].append(_t)
-
-        _weekly_map: dict[str, tuple[str, float, float, float]] = {}
-        _WEEK_END_DELTA = timedelta(days=6)
-        for (_grp, _sat), _lst in _grouped.items():
-            _sat_bal = float(_sat_balances(_sat).get(_grp, 0.0))
-            _events = sorted(
-                _outflows(_grp, _sat, _sat + _WEEK_END_DELTA),
-                key=lambda _x: (_x[0], _x[1]),
-            )
-            _lst_sorted = sorted(_lst, key=lambda _x: ((_tx_parsed_date.get(_x.id) or date.min), _created_key(_x)))
-            _cum = 0.0
-            _ei = 0
-            for _t in _lst_sorted:
-                _key = (_tx_parsed_date.get(_t.id) or date.min, _created_key(_t))
-                while _ei < len(_events) and (_events[_ei][0], _events[_ei][1]) <= _key:
-                    _cum += _events[_ei][2]
-                    _ei += 1
-                _cum2 = round(_cum, 2)
-                _weekly_map[_t.id] = (_sat.strftime("%d.%m.%Y"), round(_sat_bal, 2), round(_sat_bal - _cum2, 2), _cum2)
-
-        for _p in transaction_payloads:
-            _info = _weekly_map.get(_p.id)
-            if _info is not None:
-                _p.weekStart, _p.weekStartBalance, _p.weeklyBalance, _p.weeklyWithdrawn = _info
-    except Exception:
-        logger.exception("piggy weekly balances failed")
-
-    # ── Снимок текущей недели на сейчас (без учёта заработка недели) ──
-    # Отдельной строкой в UI: «остаток без заработка сейчас» =
-    # остаток своей копилки на утро субботы минус расходы с субботы по сегодня.
-    # В табах под расходами: «на начало недели» = weekStartBalance.
+    # Остаток на утро субботы и расход с начала недели для каждой копилки.
     _cur_week_start_str = ""
-    _wash_ws: str | None = None
-    _wash_wsb: float | None = None
-    _wash_wdw: float | None = None
-    _wash_wb: float | None = None
-    _det_ws: str | None = None
-    _det_wsb: float | None = None
-    _det_wdw: float | None = None
-    _det_wb: float | None = None
-    _gen_ws: str | None = None
-    _gen_wsb: float | None = None
-    _gen_wdw: float | None = None
-    _gen_wb: float | None = None
-    _combined_wb: float | None = None
-    try:
-        if not booking_id:
-            _today = _local_today()
-            _cur_sat = _today - timedelta(days=(_today.weekday() - 5) % 7)
-            _cur_week_start_str = _cur_sat.strftime("%d.%m.%Y")
-            _cur_pred = _before(_cur_sat)
+    _wash_ws = _det_ws = _gen_ws = None
+    _wash_wsb = _det_wsb = _gen_wsb = None
+    _wash_wdw = _det_wdw = _gen_wdw = None
+    _wash_wb = _det_wb = _gen_wb = _combined_wb = None
+    if not booking_id:
+        from .piggy_weekly import saturday_of, weekly_balances
 
-            def _snapshot(_grp: str) -> tuple[float, float]:
-                _sb = round(float(_bucket(_grp, _cur_pred)), 2)
-                _cw = round(sum(_x[2] for _x in _outflows(_grp, _cur_sat, _today)), 2)
-                return _sb, _cw
-
-            _wash_wsb, _wash_wdw = _snapshot(WASH_RESOURCE_GROUP)
-            _det_wsb, _det_wdw = _snapshot("detailing")
-            _gen_wsb, _gen_wdw = _snapshot("general")
+        try:
+            today = _local_today()
+            weekly = weekly_balances(
+                full_piggy_transactions, transaction_payloads, PIGGY_GROUPS, today, _parse_date_str,
+            )
+            _cur_week_start_str = saturday_of(today).strftime("%d.%m.%Y")
+            _wash_wsb, _wash_wdw = weekly[WASH_RESOURCE_GROUP]
+            _det_wsb, _det_wdw = weekly["detailing"]
+            _gen_wsb, _gen_wdw = weekly["general"]
             _wash_ws = _det_ws = _gen_ws = _cur_week_start_str
             _wash_wb = round(_wash_wsb - _wash_wdw, 2)
             _det_wb = round(_det_wsb - _det_wdw, 2)
             _gen_wb = round(_gen_wsb - _gen_wdw, 2)
             _combined_wb = round(_wash_wb + _det_wb + _gen_wb, 2)
-    except Exception:
-        logger.exception("piggy current week snapshot failed")
+        except Exception:
+            logger.exception("piggy weekly balances failed")
 
     not_in_piggy = _piggy_not_counted_items(
         db,
         booking_id=booking_id,
-        completed_bookings=all_completed_bookings,
+        completed_bookings=completed_bookings,
         catalog=catalog,
         tx_bookings=tx_bookings,
         complaints_by_worker=complaints_by_worker,
         all_txs=raw_tx,
         is_live_deposit=_is_live_deposit,
         bucket_tx_types=PIGGY_BUCKET_TX_TYPES,
-        groups=_PIGGY_GROUPS,
+        groups=PIGGY_GROUPS,
     )
 
     return PiggyBankResponse(
@@ -18514,6 +18341,7 @@ def get_piggy_bank(
 # «факт − расчёт», чтобы расхождение (как перекос чека 3772 на 5 850 ₽) было
 # видно в тот же день, а не только на общей сверке в конце месяца.
 
+PIGGY_GROUPS = (WASH_RESOURCE_GROUP, "detailing", "general")
 PIGGY_BUCKET_TX_TYPES = frozenset({
     "deposit_24percent",
     "deposit_return",
@@ -18576,17 +18404,22 @@ def _payroll_mirror_ids(db: Session) -> tuple[set[str], set[str]]:
             {row.income_id for row in payroll if row.income_id})
 
 
-def _piggy_budget_movements(db: Session, transactions, *, expenses=None, incomes=None):
+def _piggy_budget_movements(db: Session, linked_expense_ids: Iterable[str], *, expenses=None, incomes=None):
     """Бюджетные операции, которые входят в остаток копилки ровно один раз."""
     excluded_expenses, excluded_incomes = _payroll_mirror_ids(db)
-    excluded_expenses.update(tx.expense_id for tx in transactions if tx.expense_id and tx.transaction_type != "expense")
+    excluded_expenses.update(linked_expense_ids)
     if expenses is None:
-        expenses = db.scalars(select(Expense).where(Expense.deleted_at.is_(None)))
+        expenses = db.execute(select(
+            Expense.id, Expense.booking_id, Expense.deleted_at, Expense.category,
+            Expense.amount, Expense.title, Expense.resource_group, Expense.date, Expense.created_at,
+        ).where(Expense.deleted_at.is_(None)).execution_options(yield_per=500))
     if incomes is None:
-        incomes = db.scalars(select(Income).where(Income.deleted_at.is_(None)))
+        incomes = db.execute(select(
+            Income.id, Income.amount, Income.source, Income.resource_group, Income.date, Income.created_at,
+        ).where(Income.deleted_at.is_(None)).execution_options(yield_per=500))
     return (
-        [e for e in expenses if e.id not in excluded_expenses and is_piggy_budget_expense(e)],
-        [i for i in incomes if i.id not in excluded_incomes],
+        (e for e in expenses if e.id not in excluded_expenses and is_piggy_budget_expense(e)),
+        (i for i in incomes if i.id not in excluded_incomes),
     )
 
 
@@ -18602,7 +18435,8 @@ def _piggy_ledger(
     """
     if live_tx is None:
         live_tx = _live_piggy_transactions(db)
-    expenses, incomes = _piggy_budget_movements(db, live_tx, expenses=expenses, incomes=incomes)
+    linked = (tx.expense_id for tx in live_tx if tx.expense_id and tx.transaction_type != "expense")
+    expenses, incomes = _piggy_budget_movements(db, linked, expenses=expenses, incomes=incomes)
     mirrors = {t.expense_id: t for t in live_tx if t.transaction_type == "expense" and t.expense_id}
     rows = [t for t in live_tx if t.transaction_type in PIGGY_BUCKET_TX_TYPES]
     for expense in expenses:
@@ -18621,7 +18455,36 @@ def _piggy_ledger(
             purpose=income.source, resource_group=income.resource_group,
             date=income.date, created_at=income.created_at,
         ))
-    return [t for t in rows if t.resource_group in ("wash", "detailing", "general")]
+    return [t for t in rows if t.resource_group in PIGGY_GROUPS]
+
+
+def _piggy_amounts(db: Session, *, daily: bool = False):
+    """Итоги без создания ORM-объектов и строк журнала за всю историю.
+
+    Суммы остаются Decimal. Для SQLite сумма в SQL по дробным рублям
+    может отличаться от суммы отдельных проводок, округлённых до копеек.
+    """
+    tx = PiggyBankTransaction
+    columns = [tx.transaction_type, tx.expense_id, tx.resource_group, tx.amount]
+    query = _live_piggy_query()
+    if daily:
+        columns.extend((tx.date, tx.created_at))
+        query = query.order_by(tx.created_at.desc())
+    linked = set()
+    for row in db.execute(query.with_only_columns(*columns).execution_options(yield_per=500)):
+        kind, expense_id, group, amount = row[:4]
+        if expense_id and kind != "expense":
+            linked.add(expense_id)
+        if kind in PIGGY_BUCKET_TX_TYPES and group in PIGGY_GROUPS:
+            yield group, kind, amount, row.date if daily else None, row.created_at if daily else None
+    expenses, incomes = _piggy_budget_movements(db, linked)
+    for expense in expenses:
+        if expense.resource_group in PIGGY_GROUPS:
+            day = _piggy_expense_day(expense) if daily else None
+            yield expense.resource_group, "budget_expense", -expense.amount, day, None
+    for income in incomes:
+        if income.resource_group in PIGGY_GROUPS:
+            yield income.resource_group, "income", income.amount, income.date, None
 
 
 def _piggy_daily_aggregates(db: Session, groups: list[str]) -> dict[str, dict[date, dict[str, float]]]:
@@ -18631,30 +18494,29 @@ def _piggy_daily_aggregates(db: Session, groups: list[str]) -> dict[str, dict[da
     def _row(group: str, day: date) -> dict[str, float]:
         return per_day[group].setdefault(day, _piggy_daily_zero())
 
-    for t in _piggy_ledger(db):
-        group = t.resource_group
+    for group, kind, value, raw_day, created_at in _piggy_amounts(db, daily=True):
         if group not in per_day:
             continue
         try:
-            day = parse_date_param(t.date or "")
+            day = raw_day if isinstance(raw_day, date) else parse_date_param(raw_day or "")
         except (TypeError, ValueError):
             continue
         row = _row(group, day)
-        amount = float(t.amount or 0)
-        if t.transaction_type in ("expense", "budget_expense"):
+        amount = float(value or 0)
+        if kind == "budget_expense":
             row["expenses"] -= amount
             continue
-        if t.transaction_type == "income":
+        if kind == "income":
             row["incomes"] += amount
             continue
-        if t.transaction_type == "adjust":
+        if kind == "adjust":
             row["adjust"] += amount
         elif amount >= 0:
             row["deposits"] += amount
         else:
             row["withdrawals"] += amount
         row["count"] += 1
-        created_day = _piggy_tx_local_date(t.created_at)
+        created_day = _piggy_tx_local_date(created_at)
         if created_day is not None and created_day > day:
             row["backdated"] += 1
 
@@ -19687,13 +19549,14 @@ def _deposit_replay_by_op_key(db: Session, op_key: str):
     return db.scalar(select(DepositTransaction).where(DepositTransaction.op_key == op_key))
 
 
-def _deposit_txn_payload(db: Session, txn: DepositTransaction) -> DepositTransactionPayload:
-    car, plate = "", ""
-    if txn.booking_id:
+def _deposit_txn_payload(
+    db: Session, txn: DepositTransaction, *, vehicle: tuple[str | None, str | None] | None = None,
+) -> DepositTransactionPayload:
+    if vehicle is None and txn.booking_id:
         booking = db.get(Booking, txn.booking_id)
         if booking is not None:
-            car = booking.car or ""
-            plate = booking.plate or ""
+            vehicle = (booking.car, booking.plate)
+    car, plate = vehicle or ("", "")
     return DepositTransactionPayload(
         id=txn.id,
         clientId=txn.client_id,
@@ -19705,8 +19568,8 @@ def _deposit_txn_payload(db: Session, txn: DepositTransaction) -> DepositTransac
         bookingId=txn.booking_id,
         createdById=txn.created_by_id,
         createdAt=txn.created_at,
-        car=car,
-        plate=plate,
+        car=car or "",
+        plate=plate or "",
     )
 
 
@@ -19766,14 +19629,14 @@ def _deposit_carried_washes(db: Session, client: Client, month: str) -> int:
     return int(row.carryover_washes or 0) if row else 0
 
 
-def _deposit_wash_limit(db: Session, client: Client, month: str) -> int:
+def _deposit_wash_limit(db: Session, client: Client, month: str, *, carried: int | None = None) -> int:
     """Лимит моек по плану 'washes' (включённые + перенесённые)."""
     if _deposit_plan_key(client.deposit_plan or "") != "washes":
         return 0
     included = int(client.deposit_washes_included or 0)
     if not bool(client.deposit_washes_carryover):
         return included
-    return included + _deposit_carried_washes(db, client, month)
+    return included + (carried if carried is not None else _deposit_carried_washes(db, client, month))
 
 
 def _deposit_month_wash_extra(db: Session, client: Client, month: str) -> float:
@@ -19826,16 +19689,13 @@ def _deposit_month_bookings_for(
     return month_rows
 
 
-def _deposit_month_payable(db: Session, client: Client, month: str) -> float:
+def _deposit_month_payable(client: Client, wash_total: float, wash_count: int, limit: int) -> float:
     """Сколько клиент должен заплатить за месяц по своему типу абонемента."""
     plan = _deposit_plan_key(client.deposit_plan or "")
     subscription = float(client.deposit_monthly or 0)
-    wash_total = _deposit_month_wash_total_for(db, client.id, month)
-    wash_count = _deposit_month_wash_count_for(db, client.id, month)
     if plan == "per_wash":
         return wash_total
     if plan == "washes":
-        limit = _deposit_wash_limit(db, client, month)
         unit = float(client.deposit_wash_price or 0)
         if unit <= 0:
             unit = subscription / limit if limit > 0 else 0.0
@@ -19854,47 +19714,83 @@ def _deposit_months_active(start_month: str) -> int:
     return max(0, (now.year * 12 + now.month) - start_total + 1)
 
 
+def _deposit_wash_charges(*columns):
+    """Те же завершённые мойки с фактическим списанием, что в _deposit_month_bookings_for."""
+    tx = DepositTransaction
+    # EXISTS проверяет только записи выбранных списаний по первичному ключу.
+    # При обычном JOIN SQLite может перебрать всю историю для каждого визита.
+    completed = select(Booking.id).where(
+        Booking.id == tx.booking_id, Booking.client_id == tx.client_id,
+        Booking.payment_type == "credit", Booking.status == "completed", Booking.deleted_at.is_(None),
+    ).exists()
+    return select(*columns).where(
+        tx.transaction_type == "wash_deduction", tx.amount < 0, tx.booking_id.is_not(None), completed,
+    )
+
+
+def _deposit_month_usage(db: Session, client_id: str) -> dict[str, tuple[Decimal, int]]:
+    # Месяц определяется датой списания. Несколько списаний по одной записи
+    # складываются до подсчёта моек, в том же порядке вычислений, что при закрытии.
+    tx = DepositTransaction
+    month = func.substr(tx.date, 4)
+    query = (
+        _deposit_wash_charges(month, -func.sum(tx.amount))
+        .where(tx.client_id == client_id)
+        .group_by(month, tx.booking_id)
+    )
+    usage: dict[str, tuple[Decimal, int]] = {}
+    for label, amount in db.execute(query):
+        total, count = usage.get(label, (Decimal(0), 0))
+        usage[label] = total + amount, count + 1
+    return usage
+
+
 def _deposit_month_rows(
     db: Session,
     client: Client,
     transactions: list[DepositTransaction],
-    closed_months: list[DepositMonth],
+    closed_months: dict[str, DepositMonth],
+    usage: dict[str, tuple[Decimal, int]],
 ) -> list[DepositMonthBreakdown]:
-    client_id = client.id
-    months: set[str] = {
-        _deposit_month_of(t.date) for t in transactions if _deposit_month_of(t.date)
-    }
-    months.update(row.month for row in closed_months)
+    grouped: dict[str, list[DepositTransaction]] = {}
+    for txn in transactions:
+        if label := _deposit_month_of(txn.date):
+            grouped.setdefault(label, []).append(txn)
+    months = set(grouped)
+    months.update(closed_months)
+    changes = {label: sum((t.amount for t in txns), Decimal(0)) for label, txns in grouped.items()}
+    # При совпадении ключей (например, старые нестандартные даты) начальный
+    # остаток включает только операции со строго меньшим ключом месяца.
+    starts = {}
+    balance = Decimal(0)
+    for month in sorted(months, key=_deposit_month_key):
+        starts.setdefault(_deposit_month_key(month), balance)
+        balance += changes.get(month, 0)
+
     rows: list[DepositMonthBreakdown] = []
     for month in sorted(months, key=_deposit_month_key, reverse=True):
-        month_txns = [t for t in transactions if _deposit_month_of(t.date) == month]
-        month_key = _deposit_month_key(month)
-        balance_before = sum(
-            t.amount
-            for t in transactions
-            if _deposit_month_of(t.date) and _deposit_month_key(_deposit_month_of(t.date)) < month_key
-        )
-        closed_row = next((r for r in closed_months if r.month == month), None)
+        month_txns = grouped.get(month, [])
+        balance_before = starts[_deposit_month_key(month)]
+        closed_row = closed_months.get(month)
+        previous = closed_months.get(_deposit_prev_month(month))
+        carried = int(previous.carryover_washes or 0) if previous else 0
+        wash_total, wash_count = usage.get(month, (Decimal(0), 0))
         rows.append(
             DepositMonthBreakdown(
                 month=month,
-                washTotal=closed_row.wash_total if closed_row else _deposit_month_wash_total_for(db, client_id, month),
+                washTotal=closed_row.wash_total if closed_row else wash_total,
                 washCount=(
                     closed_row.wash_count if closed_row and closed_row.wash_count is not None
-                    else _deposit_month_wash_count_for(db, client_id, month)
+                    else wash_count
                 ),
                 subscription=closed_row.subscription if closed_row else float(client.deposit_monthly or 0),
-                washLimit=closed_row.wash_limit if closed_row else _deposit_wash_limit(db, client, month),
-                carriedWashes=(
-                    int(closed_row.carryover_washes or 0)
-                    if closed_row
-                    else _deposit_carried_washes(db, client, month)
-                ),
+                washLimit=closed_row.wash_limit if closed_row else _deposit_wash_limit(db, client, month, carried=carried),
+                carriedWashes=int(closed_row.carryover_washes or 0) if closed_row else carried,
                 topUp=sum(t.amount for t in month_txns if t.transaction_type == "topup"),
                 adjust=sum(t.amount for t in month_txns if t.transaction_type == "adjust"),
                 closed=closed_row is not None,
                 balanceStart=balance_before,
-                balanceAfter=balance_before + sum(t.amount for t in month_txns),
+                balanceAfter=balance_before + changes.get(month, 0),
             )
         )
     return rows
@@ -19904,27 +19800,32 @@ def _deposit_overview(
     db: Session, client_id: str, client: Client
 ) -> DepositOverview:
     month = _deposit_month_label()
-    wash_total = _deposit_month_wash_total_for(db, client_id, month)
-    wash_count = _deposit_month_wash_count_for(db, client_id, month)
+    usage = _deposit_month_usage(db, client_id)
+    total, wash_count = usage.get(month, (Decimal(0), 0))
+    wash_total = float(total)
     month_subscription = float(client.deposit_monthly or 0)
-    month_payable = _deposit_month_payable(db, client, month)
-    balance = _deposit_balance(db, client_id)
     plan = _deposit_plan_key(client.deposit_plan or "")
-    wash_limit = _deposit_wash_limit(db, client, month)
-    carried = _deposit_carried_washes(db, client, month)
     min_balance = int(client.deposit_min_balance or 0)
 
-    transactions = db.scalars(
-        select(DepositTransaction)
+    transaction_rows = db.execute(
+        select(DepositTransaction, Booking.car, Booking.plate)
+        .outerjoin(Booking, Booking.id == DepositTransaction.booking_id)
         .where(DepositTransaction.client_id == client_id)
         .order_by(DepositTransaction.created_at.asc())
     ).all()
+    transactions = [txn for txn, _, _ in transaction_rows]
+    balance = sum((txn.amount for txn in transactions), Decimal(0))
 
     closed_months = db.scalars(
         select(DepositMonth)
         .where(DepositMonth.client_id == client_id)
         .order_by(DepositMonth.month.desc())
     ).all()
+    closed_by_month = {row.month: row for row in closed_months}
+    previous = closed_by_month.get(_deposit_prev_month(month))
+    carried = int(previous.carryover_washes or 0) if previous else 0
+    wash_limit = _deposit_wash_limit(db, client, month, carried=carried)
+    month_payable = _deposit_month_payable(client, wash_total, wash_count, wash_limit)
 
     total_topups = sum(t.amount for t in transactions if t.transaction_type == "topup")
     total_wash_debits = sum(
@@ -19957,7 +19858,7 @@ def _deposit_overview(
         washesLeft=max(0, wash_limit - wash_count) if wash_limit else 0,
         carriedWashes=carried,
         needsTopUp=bool(min_balance > 0 and balance < min_balance),
-        monthPending=not any(dm.month == month for dm in closed_months),
+        monthPending=month not in closed_by_month,
         stats=DepositStats(
             totalTopUps=float(total_topups),
             totalWashDebits=float(abs(total_wash_debits)),
@@ -19973,7 +19874,10 @@ def _deposit_overview(
             monthsActive=_deposit_months_active(client.deposit_start_month or ""),
             startMonth=client.deposit_start_month or "",
         ),
-        transactions=[_deposit_txn_payload(db, t) for t in reversed(transactions)],
+        transactions=[
+            _deposit_txn_payload(db, txn, vehicle=(car, plate))
+            for txn, car, plate in reversed(transaction_rows)
+        ],
         closedMonths=[
             DepositMonthPayload(
                 id=dm.id,
@@ -19987,7 +19891,7 @@ def _deposit_overview(
             )
             for dm in closed_months
         ],
-        monthRows=_deposit_month_rows(db, client, transactions, closed_months),
+        monthRows=_deposit_month_rows(db, client, transactions, closed_by_month, usage),
     )
 
 
@@ -19997,24 +19901,46 @@ def list_deposit_clients(
     db: Session = Depends(get_db),
 ) -> list[DepositSummaryItem]:
     _ensure_staff_role(session_data, {"owner", "admin", "accountant"})
+    active = (Client.deleted_at.is_(None), Client.deposit_active.is_(True))
     clients = db.scalars(
-        select(Client).where(Client.deleted_at.is_(None)).order_by(Client.name.asc())
+        select(Client).where(*active).order_by(Client.name.asc()).options(load_only(
+            Client.id, Client.name, Client.deposit_monthly, Client.deposit_min_balance,
+            Client.deposit_plan, Client.deposit_start_month, Client.deposit_washes_included,
+            Client.deposit_washes_carryover,
+        ))
     ).all()
+    if not clients:
+        return []
     month = _deposit_month_label()
+    active_ids = select(Client.id).where(*active)
+    tx = DepositTransaction
+    # SUM(NUMERIC) в SQLite может округлить до float. Складываем Decimal,
+    # читая только две колонки и не материализуя всю историю абонементов.
+    balances: dict[str, Decimal] = {}
+    amounts = select(tx.client_id, tx.amount).where(tx.client_id.in_(active_ids)).execution_options(yield_per=1000)
+    for client_id, amount in db.execute(amounts):
+        balances[client_id] = balances.get(client_id, Decimal(0)) + amount
+    counts = (
+        _deposit_wash_charges(tx.client_id, func.count(tx.booking_id.distinct()))
+        .where(tx.client_id.in_(active_ids), func.substr(tx.date, 4) == month)
+        .group_by(tx.client_id)
+    )
+    wash_counts = {client_id: count for client_id, count in db.execute(counts)}
+    previous = _deposit_prev_month(month)
+    dm = DepositMonth
+    closed = {
+        (client_id, label): int(carried or 0)
+        for client_id, label, carried in db.execute(
+            select(dm.client_id, dm.month, dm.carryover_washes)
+            .where(dm.client_id.in_(active_ids), dm.month.in_((previous, month)))
+        )
+    }
     items: list[DepositSummaryItem] = []
     for c in clients:
-        if not c.deposit_active:
-            continue
-        balance = _deposit_balance(db, c.id)
+        balance = balances.get(c.id, Decimal(0))
         min_balance = int(c.deposit_min_balance or 0)
-        wash_count = _deposit_month_wash_count_for(db, c.id, month)
-        limit = _deposit_wash_limit(db, c, month)
-        closed = db.scalar(
-            select(DepositMonth).where(
-                DepositMonth.client_id == c.id,
-                DepositMonth.month == month,
-            )
-        )
+        wash_count = wash_counts.get(c.id, 0)
+        limit = _deposit_wash_limit(db, c, month, carried=closed.get((c.id, previous), 0))
         items.append(
             DepositSummaryItem(
                 clientId=c.id,
@@ -20028,7 +19954,7 @@ def list_deposit_clients(
                 planWashLimit=limit,
                 washesLeft=max(0, limit - wash_count) if limit else 0,
                 needsTopUp=bool(min_balance > 0 and balance < min_balance),
-                monthPending=closed is None,
+                monthPending=(c.id, month) not in closed,
                 startMonth=c.deposit_start_month or "",
             )
         )
@@ -20597,7 +20523,7 @@ def get_wallet(
 
 
 
-    piggy_balance = money(sum(t.amount for t in _piggy_ledger(db)))
+    piggy_balance = money(sum(amount for _, _, amount, _, _ in _piggy_amounts(db)))
 
     # Archives
 
@@ -21123,14 +21049,7 @@ def _booking_search_predicate(query: str) -> Callable[[Any, Iterable[str]], bool
     return matches
 
 
-def _match_booking_search(bookings: Iterable[Booking], query: str) -> Iterable[Booking]:
-    matches = _booking_search_predicate(query)
-    for booking in bookings:
-        if matches(booking, (item.name for item in booking.additional_services)):
-            yield booking
-
-
-def _worker_car_search_ids(db: Session, query, text: str) -> list[str]:
+def _booking_search_ids(db: Session, query, text: str, *, limit: int, offset: int = 0) -> list[str]:
     # Нормализация номера и телефона выполняется в Python. Читаем только поля
     # поиска, без ORM-объектов, расчёток и назначений мастеров всех прошлых визитов.
     candidates = query.with_only_columns(
@@ -21138,9 +21057,9 @@ def _worker_car_search_ids(db: Session, query, text: str) -> list[str]:
         Booking.service, Booking.date, Booking.time, Booking.box, Booking.services,
     ).execution_options(yield_per=500)
     matches = _booking_search_predicate(text)
-    found: list[str] = []
-    with db.execute(candidates) as rows:
-        for batch in rows.partitions():
+
+    def matching_ids(batches) -> Iterable[str]:
+        for batch in batches:
             names: dict[str, list[str]] = {}
             for booking_id, name in db.execute(
                 select(BookingAdditionalService.booking_id, BookingAdditionalService.name)
@@ -21149,10 +21068,11 @@ def _worker_car_search_ids(db: Session, query, text: str) -> list[str]:
                 names.setdefault(booking_id, []).append(name)
             for row in batch:
                 if matches(row, names.get(row.id, ())):
-                    found.append(row.id)
-                    if len(found) == 50:
-                        return found
-    return found
+                    yield row.id
+
+    # Смещение и размер страницы применяются после поиска по всем полям.
+    with db.execute(candidates) as rows:
+        return list(islice(matching_ids(rows.partitions()), offset, offset + limit))
 
 
 @app.get(
@@ -21177,7 +21097,7 @@ def search_worker_cars(
     if not normalized:
         return _worker_calendar_rows(db, ordered.limit(500))
 
-    ids = _worker_car_search_ids(db, ordered, normalized)
+    ids = _booking_search_ids(db, ordered, normalized, limit=50)
     if not ids:
         return []
     # После повторной проверки прав сохраняем порядок совпадений, в т.ч. при равном времени.
@@ -22992,7 +22912,7 @@ def _payroll_period_data(
     period: str,
     date_from: str,
     date_to: str,
-) -> tuple[list[Booking], list[PayrollEntry], date | None, date | None]:
+) -> tuple[Iterable[Booking], Iterable[PayrollEntry], date | None, date | None]:
     """Единая выборка ведомости за период (GET и PUT сверяются одинаково).
 
     Возвращает (завершённые записи, зарплатные операции, начало/конец смен).
@@ -23003,31 +22923,18 @@ def _payroll_period_data(
     """
     date_from_key = date_from[6:10] + date_from[3:5] + date_from[0:2]
     date_to_key = date_to[6:10] + date_to[3:5] + date_to[0:2]
-    query = select(Booking).options(*booking_split_options()).where(
-        Booking.deleted_at.is_(None),
-        Booking.status == "completed",
-        _assigned_to_workers(worker_ids),
-    )
+    query = _payroll_bookings_query(worker_ids)
+    worker_filter = PayrollEntry.worker_id.in_(worker_ids)
     if period != "all":
         query = query.where(_dmy_key(Booking.date).between(date_from_key, date_to_key))
-    completed_bookings = db.scalars(
-        query.order_by(Booking.date.desc(), Booking.time.desc(), Booking.created_at.desc())
-    ).unique().all()
-    entries_query = select(PayrollEntry).where(_salary_entry_condition(), PayrollEntry.worker_id.in_(worker_ids))
-    if period != "all":
-        entries_query = entries_query.where(
-            _payroll_entry_period_condition(
-                PayrollEntry.worker_id.in_(worker_ids), date_from, date_to
-            )
-        )
-    entries = db.scalars(entries_query.order_by(PayrollEntry.created_at.desc())).all()
-    if period == "all":
-        shift_from: date | None = None
-        shift_to: date | None = None
-    else:
+        entry_filter = _payroll_entry_period_condition(worker_filter, date_from, date_to)
         shift_from = parse_dmy(date_from)
         shift_to = parse_dmy(date_to)
-    return completed_bookings, entries, shift_from, shift_to
+    else:
+        entry_filter = and_(worker_filter, _salary_entry_condition())
+        shift_from = shift_to = None
+    entries = select(PayrollEntry).where(entry_filter).order_by(PayrollEntry.created_at.desc())
+    return _payroll_rows(db, query), _payroll_rows(db, entries), shift_from, shift_to
 
 
 @app.get("/api/admin/workers/payroll", response_model=list[WorkerPayload])
@@ -23127,7 +23034,7 @@ def save_admin_worker_payroll(
         db, refreshed_ids, period=period, date_from=date_from, date_to=date_to,
     )
     payroll_summaries = _worker_payroll_summaries_from_data(
-        db, refreshed, completed_bookings, entries, _complaints_by_worker(_load_penalties(db)),
+        db, refreshed, completed_bookings, entries, _complaints_by_worker(_load_penalties(db, details=False)),
         shift_from=shift_from, shift_to=shift_to, period=period,
     )
 
@@ -24321,15 +24228,25 @@ def get_owner_bookings_history(
         lower = (parsed_from or date.min).strftime("%Y%m%d")
         upper = (parsed_to or date.max).strftime("%Y%m%d")
         query = query.where(_dmy_key(Booking.date).between(lower, upper))
+    page_query = query.options(load_only(
+        Booking.id, Booking.date, Booking.time, Booking.service, Booking.client_name,
+        Booking.car, Booking.plate, Booking.box, Booking.price, Booking.status,
+        Booking.payment_type, Booking.payment_settled, Booking.created_at,
+        Booking.cancel_reason, Booking.cancel_comment,
+    ))
     if q and q.strip():
-        search_query = query.options(
-            selectinload(Booking.additional_services),
-            selectinload(Booking.worker_links),
-        ).execution_options(yield_per=200)
-        with db.scalars(search_query) as rows:
-            bookings = list(islice(_match_booking_search(rows, q), offset, offset + limit))
+        ids = _booking_search_ids(db, query, q, limit=limit, offset=offset)
+        # IN не гарантирует порядок, в том числе для записей с одинаковым временем.
+        # Сохраняем фильтры исходного запроса и подгружаем мастеров только для страницы.
+        details = page_query.order_by(None).options(selectinload(Booking.worker_links))
+        by_id = {
+            booking.id: booking
+            for batch in id_batches(ids)
+            for booking in db.scalars(details.where(Booking.id.in_(batch)))
+        }
+        bookings = [by_id[key] for key in ids if key in by_id]
     else:
-        page_query = query.options(joinedload(Booking.worker_links)).limit(limit).offset(offset)
+        page_query = page_query.options(joinedload(Booking.worker_links)).limit(limit).offset(offset)
         bookings = db.scalars(page_query).unique().all()
 
     return [
@@ -25828,7 +25745,9 @@ def _resource_group_for_service(catalog: SplitCatalog, service_id: str) -> str:
 
 
 
-def _worker_period_bookings(db: Session, worker_id: str, start: str, end: str) -> list[Booking]:
+def _worker_period_bookings(
+    db: Session, worker_id: str, start: str, end: str, *, segment: str = "all",
+) -> list[Booking]:
     """Одна и та же выборка для карточки мастера, расчёта баланса и выплаты."""
     query = (
         select(Booking)
@@ -25842,7 +25761,28 @@ def _worker_period_bookings(db: Session, worker_id: str, start: str, end: str) -
         )
         .order_by(Booking.date.desc(), Booking.time.desc())
     )
+    if segment != "all":
+        # Как в _resource_group_for_service, удалённая из каталога услуга относится к мойке.
+        query = query.outerjoin(Service, Service.id == Booking.service_id).where(
+            func.coalesce(Service.resource_group, "wash") == segment
+        )
     return list(db.scalars(query).unique())
+
+
+def _salary_detail_bookings(
+    db: Session, worker_id: str, start: str, end: str, segment: str,
+) -> tuple[list[Booking], SplitCatalog, dict[str, list[Penalty]]]:
+    bookings = _worker_period_bookings(db, worker_id, start, end, segment=segment)
+    if not bookings:
+        return [], SplitCatalog({}, {}), {}
+    # При распределении процента важны жалобы на всех мастеров основной услуги.
+    # В карточке не нужны профили и тексты жалоб.
+    worker_ids = {link.worker_id for booking in bookings for link in booking.worker_links}
+    complaints = _complaints_by_worker([
+        penalty for batch in id_batches(worker_ids)
+        for penalty in _load_penalties(db, worker_ids=set(batch), details=False)
+    ])
+    return bookings, load_split_catalog(db), complaints
 
 
 def _worker_segment_earnings(
@@ -26018,6 +25958,38 @@ def _filter_payroll_entries_for_segment(
     return [e for e in entries if seg.get(e.id) == segment]
 
 
+def _salary_detail_entries(
+    db: Session, worker_id: str, start: str, end: str, segment: str,
+) -> tuple[list[PayrollEntry], dict[str, str]]:
+    query = (
+        select(PayrollEntry, StaffUser.name)
+        .outerjoin(StaffUser, StaffUser.id == PayrollEntry.actor_id)
+        .where(_payroll_entry_period_condition(PayrollEntry.worker_id == worker_id, start, end))
+        .order_by(PayrollEntry.created_at.desc())
+    )
+    if segment != "all":
+        # Та же классификация, что в _payroll_entry_segments: связь хотя бы с одной
+        # операцией детейлинга относит проводку к нему. Остальные — общие (мойка).
+        detailing = or_(
+            select(Expense.id).where(
+                Expense.id == PayrollEntry.expense_id, Expense.id != "",
+                Expense.resource_group == "detailing",
+            ).exists(),
+            select(Income.id).where(
+                Income.id == PayrollEntry.income_id, Income.id != "",
+                Income.resource_group == "detailing",
+            ).exists(),
+        )
+        query = query.where(detailing if segment == "detailing" else ~detailing)
+    entries = []
+    actors = {}
+    for entry, name in db.execute(query):
+        entries.append(entry)
+        if name is not None:
+            actors[entry.actor_id] = name
+    return entries, actors
+
+
 def _worker_period_balance(
     db: Session,
     worker: StaffUser,
@@ -26031,7 +26003,7 @@ def _worker_period_balance(
     """Баланс мастера за период — ровно как на странице ЗП: заработанное по записям
     периода (сплит) + оклад (пропорция периоду) + смены + премии/корректировки −
     авансы − удержания − выплаты."""
-    completed_bookings = _worker_period_bookings(db, worker.id, date_from, date_to)
+    completed_bookings = _worker_period_bookings(db, worker.id, date_from, date_to, segment=segment)
     catalog = load_split_catalog(db) if completed_bookings else SplitCatalog({}, {})
 
     total_earned = 0
@@ -26135,16 +26107,9 @@ def owner_worker_salary_detail(
 
 
 
-    completed_bookings = _worker_period_bookings(db, worker_id, df, dt)
-    catalog = load_split_catalog(db) if completed_bookings else SplitCatalog({}, {})
-
-
-
-    # ── Penalties (complaints) ──
-
-    all_penalties = _load_penalties(db)
-
-    complaints_by_worker = _complaints_by_worker(all_penalties)
+    completed_bookings, catalog, complaints_by_worker = _salary_detail_bookings(
+        db, worker_id, df, dt, segment,
+    )
 
     worker_complaints = complaints_by_worker.get(worker_id, [])
 
@@ -26267,44 +26232,7 @@ def owner_worker_salary_detail(
 
     # ── Payroll entries within date range ──
 
-    all_entries = db.scalars(
-
-        select(PayrollEntry).where(
-
-            _payroll_entry_period_condition(
-
-                PayrollEntry.worker_id == worker_id, df, dt
-
-            )
-
-        )
-
-        .order_by(PayrollEntry.created_at.desc())
-
-    ).all()
-
-
-
-    actors = {}
-
-
-
-    if all_entries:
-
-        actor_ids = {e.actor_id for e in all_entries}
-
-        actors_list = db.scalars(
-
-            select(StaffUser).where(StaffUser.id.in_(actor_ids))
-
-        ).all()
-
-        actors = {a.id: a.name for a in actors_list}
-
-
-
-    # Операции относятся к сегменту связанного расхода или дохода.
-    all_entries = _filter_payroll_entries_for_segment(db, list(all_entries), segment)
+    all_entries, actors = _salary_detail_entries(db, worker_id, df, dt, segment)
 
     payout_entries = [e for e in all_entries if e.kind == "payout"]
 
@@ -26475,14 +26403,9 @@ def worker_my_salary_detail(
 
 
 
-    completed_bookings = _worker_period_bookings(db, worker_id, df, dt)
-    catalog = load_split_catalog(db) if completed_bookings else SplitCatalog({}, {})
-
-
-
-    all_penalties = _load_penalties(db)
-
-    complaints_by_worker = _complaints_by_worker(all_penalties)
+    completed_bookings, catalog, complaints_by_worker = _salary_detail_bookings(
+        db, worker_id, df, dt, segment,
+    )
 
     worker_complaints = complaints_by_worker.get(worker_id, [])
 
@@ -26575,44 +26498,7 @@ def worker_my_salary_detail(
 
         )
 
-    all_entries = db.scalars(
-
-        select(PayrollEntry).where(
-
-            _payroll_entry_period_condition(
-
-                PayrollEntry.worker_id == worker_id, df, dt
-
-            )
-
-        )
-
-        .order_by(PayrollEntry.created_at.desc())
-
-    ).all()
-
-
-
-    actors = {}
-
-
-
-    if all_entries:
-
-        actor_ids = {e.actor_id for e in all_entries}
-
-        actors_list = db.scalars(
-
-            select(StaffUser).where(StaffUser.id.in_(actor_ids))
-
-        ).all()
-
-        actors = {a.id: a.name for a in actors_list}
-
-
-
-    # Операции относятся к сегменту связанного расхода или дохода.
-    all_entries = _filter_payroll_entries_for_segment(db, list(all_entries), segment)
+    all_entries, actors = _salary_detail_entries(db, worker_id, df, dt, segment)
 
     payout_entries = [e for e in all_entries if e.kind == "payout"]
 
@@ -27896,7 +27782,7 @@ def get_session_booking_history(
     if after_id is not None:
         query = query.where(Booking.id > after_id)
     rows = db.scalars(
-        query.options(*booking_split_options()).order_by(Booking.id.asc()).limit(limit + 1)
+        query.options(*_session_booking_options(with_payroll=False)).order_by(Booking.id.asc()).limit(limit + 1)
     ).unique().all()
     has_more = len(rows) > limit
     if has_more:

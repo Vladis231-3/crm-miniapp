@@ -223,12 +223,21 @@ class PiggyIdempotencyDeleteTests(unittest.TestCase):
         self.assertEqual(after["balance"], before["balance"])
 
     def test_delete_system_deposit_forbidden(self) -> None:
+        from app.database import SessionLocal
+        from app.models import PiggyBankTransaction
+
+        # Исторические системные вклады без привязки к визиту остаются в журнале.
+        tx_id = str(uuid4())
+        with SessionLocal() as db:
+            db.add(PiggyBankTransaction(
+                id=tx_id, transaction_type="deposit_24percent", amount=240, resource_group="wash",
+                purpose="System deposit", date="07.09.2026",
+            ))
+            db.commit()
         data = self._piggy_bank()
-        system_tx = next((t for t in data["transactions"] if t["transactionType"] == "deposit_24percent"), None)
-        if system_tx is None:
-            self.skipTest("no system deposit in seed data")
+        self.assertIn(tx_id, {t["id"] for t in data["transactions"] if t["transactionType"] == "deposit_24percent"})
         d = self.client.delete(
-            f"/api/owner/piggy-bank/transactions/{system_tx['id']}",
+            f"/api/owner/piggy-bank/transactions/{tx_id}",
             headers=self._auth_headers(self.owner_token),
         )
         self.assertEqual(d.status_code, 400, d.text)

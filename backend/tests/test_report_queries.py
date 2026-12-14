@@ -1,5 +1,5 @@
 """Инварианты выборок отчётов на SQLite в памяти, без запуска бота или API."""
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -159,3 +159,118 @@ def test_worker_index_upgrades_existing_database(reports, monkeypatch):
         migrations_extra.upgrade_additional_worker_index()
     indexes = inspect(engine).get_indexes("additional_service_workers")
     assert any(idx["column_names"] == ["worker_id", "additional_service_id"] for idx in indexes)
+
+
+def test_weekly_balances_use_one_pass_and_keep_outflows_outside_visible_dates(reports):
+    app, _ = reports
+    from app.piggy_weekly import weekly_balances
+
+    class CountedRows(list):
+        scans = 0
+
+        def __iter__(self):
+            self.scans += 1
+            return super().__iter__()
+
+    saturday = date(2026, 1, 3)
+    stamp = datetime(2026, 1, 5, 9, tzinfo=UTC)
+    rows = CountedRows()
+    visible = []
+
+    def movement(key, delta, amount, group="wash", show=False):
+        day = (saturday + timedelta(days=delta)).strftime("%d.%m.%Y")
+        rows.append(app.PiggyBankTransaction(
+            id=key, amount=Decimal(amount), transaction_type="adjust", purpose=key, date=day,
+            created_at=stamp, resource_group=group,
+        ))
+        if show:
+            visible.append(app.PiggyBankTransactionPayload(
+                id=key, amount=float(amount), transactionType="adjust", purpose=key, date=day,
+                createdAt=stamp, resourceGroup=group,
+            ))
+
+    for i in range(1, 101):
+        movement(f"week-{i}", -7 * i, "2.50", show=True)
+    movement("opening", -2, "50", group="general")
+    movement("invisible", 0, "-1.33")
+    movement("income", 1, "100.25")
+    movement("first", 2, "-2.55", show=True)
+    movement("second", 2, "-4.12", show=True)
+    movement("later", 3, "-20")
+    movement("next", 7, "30", show=True)
+    # Не полагаемся на исходный порядок БД, включая совпадающие время и дату.
+    rows.reverse()
+    result = weekly_balances(rows, visible, app.PIGGY_GROUPS, saturday + timedelta(days=2), app.parse_dmy)
+    assert rows.scans == 1
+    assert result == {"wash": (250, 8), "general": (50, 0), "detailing": (0, 0)}
+    for item in visible[-3:-1]:
+        assert item.weekStart == "03.01.2026"
+        assert item.weekStartBalance == 250
+        assert item.weeklyWithdrawn == 8
+        assert item.weeklyBalance == 242
+    assert visible[-1].weekStartBalance == 322.25
+
+
+def test_period_piggy_keeps_late_postings_unpaid_and_cancelled_visits(reports):
+    app, engine = reports
+    add_visits(reports, 0, 6, day="30.12.2025")
+    with Session(engine) as db:
+        db.get(app.Booking, "b-1").status = "cancelled"
+        db.get(app.Booking, "b-2").payment_settled = False
+        db.get(app.Booking, "b-3").deleted_at = datetime(2026, 1, 10, tzinfo=UTC)
+        db.get(app.Booking, "b-4").date = "2026-02-02"
+        db.get(app.PiggyBankTransaction, "p-0-False").date = DAY
+        db.get(app.OwnerProfitShare, "paid-5").date = DAY
+        db.commit()
+    loaded = []
+    with Session(engine) as db:
+        @event.listens_for(db, "loaded_as_persistent")
+        def capture(_, obj):
+            if isinstance(obj, app.BookingAdditionalService):
+                loaded.append(obj.id)
+
+        data = app.get_piggy_bank(db=db, session_data=OWNER, date_from=DAY, date_to=DAY)
+    assert sorted(loaded) == ["a2", "a4"]
+    assert data.balance == 4 * 42
+    assert [(t.bookingId, t.bookingDate) for t in data.transactions] == [("b-0", "30.12.2025")]
+    assert [s.bookingId for s in data.ownerProfitShares] == ["b-5"]
+    assert data.ownerProfitPaid == 10.25
+    with Session(engine) as db:
+        all_time = app.get_piggy_bank(db=db, session_data=OWNER)
+    assert data.notInPiggy == all_time.notInPiggy
+    assert ("cancelled", "b-1") in {(row.reason, row.bookingId) for row in data.notInPiggy}
+
+
+def test_wallet_and_daily_use_exact_ledger_amounts_without_hydrating_all_rows(reports):
+    app, engine = reports
+    with Session(engine) as db:
+        for key in ("regular", "repay", "payroll", "cash", "salary"):
+            db.add(app.Expense(
+                id=key, title=key, amount=Decimal("3.01"), date=DAY,
+                category=" ЗАРПЛАТЫ " if key == "salary" else "other",
+            ))
+        for key in ("bonus", "ordinary"):
+            db.add(app.Income(id=key, source=key, amount=Decimal("6.27"), created_by_id="owner", date=DAY))
+        db.add(app.PayrollEntry(
+            id="entry", actor_id="owner", actor_role="owner", worker_id="worker", amount=100,
+            kind="bonus", expense_id="payroll", income_id="bonus",
+        ))
+        for kind, link, amount in (("expense", "regular", "-999"), ("debt_repayment", "repay", "-1.09"),
+                                   ("manual_deposit", None, "8.00")):
+            db.add(app.PiggyBankTransaction(
+                id=kind, transaction_type=kind, expense_id=link, date=DAY, amount=Decimal(amount), purpose=kind,
+            ))
+        db.commit()
+    with Session(engine) as db:
+        expected = sum(t.amount for t in app._piggy_ledger(db))
+        assert expected == Decimal("7.16")
+    with Session(engine) as db:
+        @event.listens_for(db, "loaded_as_persistent")
+        def no_orm(_, obj):
+            pytest.fail(f"unexpected ORM object: {type(obj)}")
+
+        assert sum(row[2] for row in app._piggy_amounts(db)) == expected
+        daily = app._piggy_daily_aggregates(db, ["wash"])
+        assert app._piggy_day_net(daily["wash"][date(2026, 2, 2)]) == float(expected)
+    wallet, _ = read_report(reports, "get_wallet")
+    assert wallet.piggyBankBalance == float(expected)

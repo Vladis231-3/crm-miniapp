@@ -93,6 +93,10 @@ def adjusted_booking_percent(
     time_value: str,
     fallback: datetime | None = None,
 ) -> float:
+    # Даже если все жалобы действовали в день визита, порог не достигнут.
+    # Одноразовые итераторы не разворачиваем ради проверки длины.
+    if isinstance(complaints, (list, tuple)) and len(complaints) < COMPLAINT_THRESHOLD:
+        return clamp_worker_percent(assigned_percent)
     booking_at = parse_booking_datetime(date_value, time_value)
     effective_at = booking_at or as_utc(fallback or datetime.now(UTC))
     return complaint_status_for_percent(assigned_percent, complaints, at=effective_at).effective_percent
