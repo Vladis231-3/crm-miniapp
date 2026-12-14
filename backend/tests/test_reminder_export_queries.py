@@ -110,6 +110,23 @@ def test_daily_cron_skips_report_queries_without_recipients(store, monkeypatch):
     assert len(queries) == 1
 
 
+def test_daily_cron_counts_failed_segments_on_shared_read_error(store, monkeypatch):
+    db, _, models, _ = store
+    from app.routers import cron
+
+    def failed_read(*args):
+        raise RuntimeError("unavailable")
+
+    db.add(models.StaffUser(
+        id="owner", login="owner", name="Owner", role="owner", password_hash="", telegram_chat_id="101",
+    ))
+    db.commit()
+    monkeypatch.setattr(cron, "settings", SimpleNamespace(cron_secret="local-test"))
+    monkeypatch.setattr(cron, "_load_owner_summary_batch", failed_read)
+    result = cron.run_reports_cron(authorization="Bearer local-test", db=db)
+    assert result == {"owners": 1, "reportsSent": 0, "reportsFailed": 2}
+
+
 def test_upcoming_reminders_load_clients_workers_and_services_in_batches(store):
     db, main, models, queries = store
     day = "10.10.2030"

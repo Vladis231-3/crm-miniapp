@@ -1,6 +1,6 @@
 # PROJECT_MAP — карта проекта
 
-> Автосгенерировано 2026-12-14 09:15 UTC. **НЕ РЕДАКТИРОВАТЬ ВРУЧНУЮ.**
+> Автосгенерировано 2026-12-14 09:21 UTC. **НЕ РЕДАКТИРОВАТЬ ВРУЧНУЮ.**
 
 **Обновление:**
 
@@ -13,7 +13,7 @@ python scripts/generate_project_map.py --install-hook  # git pre-commit хук (
 ## Статистика
 
 - Файлов кода: **530**
-- Строк кода: **184 196**
+- Строк кода: **184 221**
 - По расширениям: `.js`: 3, `.mjs`: 5, `.py`: 148, `.ts`: 52, `.tsx`: 322
 
 ## Архитектура
@@ -1349,7 +1349,7 @@ snapshot/
 
 ### backend/app/routers/__init__.py (1 строк)
 
-### backend/app/routers/cron.py (160 строк)
+### backend/app/routers/cron.py (168 строк)
 
 Роуты (4):
 
@@ -3505,9 +3505,9 @@ snapshot/
 - `PiggyUnifiedBalanceTests.test_payroll_does_not_change_piggydef test_payroll_does_not_change_piggy(self) -> None: from app.database import SessionLocal before = self._cards(self._piggy()) with SessionLocal() as db: for kind in ("payout", "a` (стр. 263)
 - `PiggyUnifiedBalanceTests.test_weekly_balance_matches_card_on_saturdaydef test_weekly_balance_matches_card_on_saturday(self) -> None: from app.database import SessionLocal with SessionLocal() as db: self._tx(db, "wash", "adjust", 1000, "28.12.2019") ` (стр. 275)
 
-### backend/tests/test_reminder_export_queries.py (229 строк)
+### backend/tests/test_reminder_export_queries.py (246 строк)
 
-Классы и функции (13):
+Классы и функции (15):
 
 - `storedef store(monkeypatch, tmp_path): reset_app_modules() monkeypatch.setattr("dotenv.load_dotenv", lambda *args, **kwargs: False) monkeypatch.setenv("BACKEND_DATABASE_URL", "sqlite://` (стр. 16)
 - `capturedef capture(conn, cursor, statement, params, context, many): if statement.startswith("SELECT"):` (стр. 31)
@@ -3516,12 +3516,14 @@ snapshot/
 - `counteddef counted(**kwargs): prepared.append((kwargs["segment"], kwargs["now"])) return prepare(**kwargs)` (стр. 67)
 - `senddef send(chat, *, file_name, content, **kwargs): workbook = load_workbook(BytesIO(content), read_only=True) try: owner = workbook.active["A3"].value finally: workbook.close() deliv` (стр. 73)
 - `test_daily_cron_skips_report_queries_without_recipientsdef test_daily_cron_skips_report_queries_without_recipients(store, monkeypatch): db, _, _, queries = store from app.routers import cron monkeypatch.setattr(cron, "settings", Simple` (стр. 102)
-- `test_upcoming_reminders_load_clients_workers_and_services_in_batchesdef test_upcoming_reminders_load_clients_workers_and_services_in_batches(store): db, main, models, queries = store day = "10.10.2030" db.add(models.StaffUser( id="w", name="Иван", ` (стр. 113)
-- `test_hourly_window_includes_midnight_and_legacy_datesdef test_hourly_window_includes_midnight_and_legacy_dates(store, monkeypatch): db, main, models, queries = store class Clock(datetime):` (стр. 140)
-- `class Clock(datetime):` (стр. 143)
-- `Clock.nowdef now(cls, tz=None): return cls(2030, 1, 1, 23, 0, tzinfo=tz)` (стр. 145)
-- `test_last_completed_visit_is_unique_and_filtered_before_rankingdef test_last_completed_visit_is_unique_and_filtered_before_ranking(store): db, main, models, queries = store now = datetime.now(UTC) old = now - timedelta(days=20) day = old.strft` (стр. 167)
-- `test_deposit_export_includes_all_balances_and_only_selected_movementsdef test_deposit_export_includes_all_balances_and_only_selected_movements(store): db, _, models, queries = store from app.exports import build_deposit_export_all now = datetime.now` (стр. 200)
+- `test_daily_cron_counts_failed_segments_on_shared_read_errordef test_daily_cron_counts_failed_segments_on_shared_read_error(store, monkeypatch): db, _, models, _ = store from app.routers import cron def failed_read(*args):` (стр. 113)
+- `failed_readdef failed_read(*args): raise RuntimeError("unavailable")` (стр. 117)
+- `test_upcoming_reminders_load_clients_workers_and_services_in_batchesdef test_upcoming_reminders_load_clients_workers_and_services_in_batches(store): db, main, models, queries = store day = "10.10.2030" db.add(models.StaffUser( id="w", name="Иван", ` (стр. 130)
+- `test_hourly_window_includes_midnight_and_legacy_datesdef test_hourly_window_includes_midnight_and_legacy_dates(store, monkeypatch): db, main, models, queries = store class Clock(datetime):` (стр. 157)
+- `class Clock(datetime):` (стр. 160)
+- `Clock.nowdef now(cls, tz=None): return cls(2030, 1, 1, 23, 0, tzinfo=tz)` (стр. 162)
+- `test_last_completed_visit_is_unique_and_filtered_before_rankingdef test_last_completed_visit_is_unique_and_filtered_before_ranking(store): db, main, models, queries = store now = datetime.now(UTC) old = now - timedelta(days=20) day = old.strft` (стр. 184)
+- `test_deposit_export_includes_all_balances_and_only_selected_movementsdef test_deposit_export_includes_all_balances_and_only_selected_movements(store): db, _, models, queries = store from app.exports import build_deposit_export_all now = datetime.now` (стр. 217)
 
 ### backend/tests/test_report_queries.py (161 строк)
 
@@ -6485,18 +6487,18 @@ snapshot/
 
 ## Недавно изменённые файлы
 
-- `vercel.json` (2026-12-14 12:15)
-- `training/frontend/vite.config.ts` (2026-12-14 12:15)
-- `training/frontend/vercel.json` (2026-12-14 12:15)
-- `training/frontend/src/styles/theme.css` (2026-12-14 12:15)
-- `training/frontend/src/styles/index.css` (2026-12-14 12:15)
-- `training/frontend/src/styles/tailwind.css` (2026-12-14 12:15)
-- `training/frontend/src/styles/fonts.css` (2026-12-14 12:15)
-- `training/frontend/src/main.tsx` (2026-12-14 12:15)
-- `training/frontend/src/imports/pasted_text/telegram-webapp-design.txt` (2026-12-14 12:15)
-- `training/frontend/src/app/utils/useVisualViewport.ts` (2026-12-14 12:15)
-- `training/frontend/src/app/utils/validation.ts` (2026-12-14 12:15)
-- `training/frontend/src/app/utils/complaints.ts` (2026-12-14 12:15)
-- `training/frontend/src/app/utils/date.ts` (2026-12-14 12:15)
-- `training/frontend/src/app/mocks/trainingStubs.ts` (2026-12-14 12:15)
-- `training/frontend/src/app/hooks/useTelegramBackButton.ts` (2026-12-14 12:15)
+- `training/frontend/src/app/mocks/trainingStubs.ts` (2026-12-14 12:21)
+- `training/frontend/src/app/utils/complaints.ts` (2026-12-14 12:21)
+- `training/frontend/src/app/utils/date.ts` (2026-12-14 12:21)
+- `training/frontend/src/app/utils/useVisualViewport.ts` (2026-12-14 12:21)
+- `training/frontend/src/app/utils/validation.ts` (2026-12-14 12:21)
+- `training/frontend/src/imports/pasted_text/telegram-webapp-design.txt` (2026-12-14 12:21)
+- `training/frontend/src/main.tsx` (2026-12-14 12:21)
+- `training/frontend/src/styles/fonts.css` (2026-12-14 12:21)
+- `training/frontend/src/styles/index.css` (2026-12-14 12:21)
+- `training/frontend/src/styles/tailwind.css` (2026-12-14 12:21)
+- `training/frontend/src/styles/theme.css` (2026-12-14 12:21)
+- `training/frontend/vercel.json` (2026-12-14 12:21)
+- `training/frontend/vite.config.ts` (2026-12-14 12:21)
+- `vercel.json` (2026-12-14 12:21)
+- `training/frontend/src/app/hooks/useTelegramMainButton.ts` (2026-12-14 12:21)

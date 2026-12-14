@@ -131,7 +131,13 @@ def run_reports_cron(
     recipients = [owner for owner in owners if owner.telegram_chat_id]
     if not recipients:
         return {"owners": 0, "reportsSent": 0, "reportsFailed": 0}
-    batch = _load_owner_summary_batch(db, "daily")
+    try:
+        batch = _load_owner_summary_batch(db, "daily")
+    except Exception:
+        logger.exception("Daily report data loading failed")
+        db.rollback()
+        return {"owners": len(recipients), "reportsSent": 0, "reportsFailed": 2 * len(recipients)}
+    reports = []
     sent = 0
     failed = 0
     for segment in ("wash", "detailing"):
@@ -141,9 +147,8 @@ def run_reports_cron(
             logger.exception("Daily report preparation failed for segment %s", segment)
             failed += len(recipients)
             continue
-        # Одно уведомление на направление для каждого активного владельца.
+        reports.append(report)
         # XLSX содержит имя получателя, его отправляем только в личный чат.
-        _notify_owner_summary(db, owners, report)
         for recipient in recipients:
             try:
                 export_file = batch.export(db, recipient, segment)
@@ -156,5 +161,8 @@ def run_reports_cron(
                     segment,
                 )
                 failed += 1
+    # Не держим блокировку SQLite на запись в ожидании ответов Telegram.
+    for report in reports:
+        _notify_owner_summary(db, owners, report)
     db.commit()
     return {"owners": len(recipients), "reportsSent": sent, "reportsFailed": failed}
