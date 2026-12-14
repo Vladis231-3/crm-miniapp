@@ -31,6 +31,7 @@ INDEXES: list[tuple[str, str, list[str]]] = [
     ("ix_bas_booking_id", "booking_additional_services", ["booking_id"]),
     ("ix_booking_materials_booking_id", "booking_materials", ["booking_id"]),
     ("ix_asvc_workers_service_id", "additional_service_workers", ["additional_service_id"]),
+    ("ix_asvc_workers_worker_id", "additional_service_workers", ["worker_id", "additional_service_id"]),
     ("ix_notifications_recipient", "notifications", ["recipient_role", "recipient_id"]),
     ("ix_expenses_date", "expenses", ["date"]),
     ("ix_expenses_booking_id", "expenses", ["booking_id"]),

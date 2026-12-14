@@ -18,8 +18,7 @@ from ..main import (
     _all_owner_telegram_recipients,
     _dispatch_booking_reminders,
     _dispatch_return_visit_reminders,
-    _owner_summary_export_file,
-    _owner_summary_report,
+    _owner_summary_files,
     _send_owner_summary_report,
     logger,
     settings,
@@ -137,8 +136,7 @@ def run_reports_cron(
         seen_owner_ids.add(recipient.id)
         for segment in ("wash", "detailing"):
             try:
-                report = _owner_summary_report(db, recipient.id, "daily", segment)
-                export_file = _owner_summary_export_file(db, recipient.id, "daily", segment)
+                report, export_file = _owner_summary_files(db, recipient.id, "daily", segment)
                 _send_owner_summary_report(db, recipient.id, report, export_file)
                 sent += 1
             except Exception:

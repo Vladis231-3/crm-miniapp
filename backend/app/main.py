@@ -87,6 +87,10 @@ from .finance_sync import is_piggy_budget_expense, sync_expense_piggy_transactio
 from .frontend_assets import FrontendAssets
 from .piggy_rules import PiggyRule, additional_shares
 from .money_formula import formula_signature, formula_tail_error
+from .report_queries import (
+    ReportSplits, SplitCatalog, booking_split_options, id_batches, in_period,
+    load_report_splits, load_split_catalog, split_service,
+)
 
 from .google_calendar import (
     GOOGLE_CALENDAR_INVITES_KEY,
@@ -3682,13 +3686,23 @@ def _require_client_phone_verification(
 
 
 
-def _client_payload(db: Session, client: Client | None) -> ClientProfilePayload | None:
-
-    if client is None:
-
+def _client_payload(db: Session, actor_id: str) -> ClientProfilePayload | None:
+    # У client_vehicles один ключ на весь справочник. Подключаем его к одной
+    # карточке клиента, а не к каждой его записи.
+    row = db.execute(
+        select(Client, AppSetting.value)
+        .outerjoin(AppSetting, AppSetting.key == "client_vehicles")
+        .where(Client.id == actor_id)
+        .options(load_only(
+            Client.name, Client.phone, Client.car, Client.plate, Client.plate_type,
+            Client.telegram_id, Client.registered,
+        ))
+    ).one_or_none()
+    if row is None:
         return None
 
-    vehicles = _client_vehicles_payload(client, _client_vehicles_map(db))
+    client, vehicles_by_client = row
+    vehicles = _client_vehicles_payload(client, vehicles_by_client or {})
     phone_verified = _client_phone_is_verified(db, client.telegram_id, client.phone)
 
     return ClientProfilePayload(
@@ -4560,25 +4574,22 @@ def _resolve_booking_write_conflict(
 
 
 def _load_penalties(
-
-    db: Session, *, worker_ids: set[str] | None = None
-
+    db: Session, *, worker_ids: set[str] | None = None, details: bool = True,
 ) -> list[Penalty]:
-
-    query = (
-
-        select(Penalty)
-
-        .options(joinedload(Penalty.worker))
-
-        .order_by(Penalty.created_at.desc())
-
-    )
-
-    if worker_ids:
-
+    if worker_ids is not None and not worker_ids:
+        return []
+    query = select(Penalty)
+    if details:
+        query = query.options(joinedload(Penalty.worker).load_only(StaffUser.name)).order_by(
+            Penalty.created_at.desc()
+        )
+    else:
+        # Для вычисления процента не нужны текст жалобы и профиль сотрудника.
+        query = query.options(load_only(
+            Penalty.worker_id, Penalty.created_at, Penalty.active_until, Penalty.revoked_at,
+        ))
+    if worker_ids is not None:
         query = query.where(Penalty.worker_id.in_(worker_ids))
-
     return db.scalars(query).all()
 
 
@@ -4734,46 +4745,38 @@ def _payroll_entry_payload(entry: PayrollEntry, actor_name: str) -> PayrollEntry
 
 
 def _worker_payroll_summaries(
-
     db: Session,
-
     workers: list[StaffUser],
-
     complaints_by_worker: dict[str, list[Penalty]],
     *,
-    loaded_bookings: dict[str, Booking] | None = None,
-
+    loaded_bookings: list[Booking] | None = None,
+    catalog: SplitCatalog | None = None,
 ) -> dict[str, WorkerPayrollSummaryPayload]:
-
     if not workers:
         return {}
-    worker_ids = [worker.id for worker in workers]
-    completed_query = select(Booking).where(
-        Booking.deleted_at.is_(None),
-        Booking.status == "completed",
-        or_(
-            Booking.worker_links.any(BookingWorker.worker_id.in_(worker_ids)),
-            Booking.additional_services.any(
-                BookingAdditionalService.worker_links.any(AdditionalServiceWorker.worker_id.in_(worker_ids))
-            ),
-        ),
-    ).order_by(Booking.date.desc(), Booking.time.desc(), Booking.created_at.desc())
+    worker_ids = {worker.id for worker in workers}
     if loaded_bookings is None:
-        completed_bookings = db.scalars(completed_query.options(
-            joinedload(Booking.worker_links),
-            joinedload(Booking.additional_services).joinedload(BookingAdditionalService.worker_links),
-        )).unique().all()
+        completed_query = select(Booking).options(*booking_split_options()).where(
+            Booking.deleted_at.is_(None),
+            Booking.status == "completed",
+            _assigned_to_workers(worker_ids),
+        ).order_by(Booking.date.desc(), Booking.time.desc(), Booking.created_at.desc())
+        completed_bookings = db.scalars(completed_query).unique().all()
     else:
-        # Сохраняем отбор и порядок зарплатной ведомости, повторно читая только ID.
-        completed_ids = db.scalars(completed_query.with_only_columns(Booking.id)) if loaded_bookings else ()
-        completed_bookings = [loaded_bookings[key] for key in completed_ids if key in loaded_bookings]
+        # Сессия уже выбрала записи и назначения в порядке зарплатной ведомости.
+        completed_bookings = [
+            booking for booking in loaded_bookings
+            if any(link.worker_id in worker_ids for link in booking.worker_links)
+            or any(link.worker_id in worker_ids for service in booking.additional_services
+                   for link in service.worker_links)
+        ]
     entries = db.scalars(
         select(PayrollEntry)
         .where(_salary_entry_condition(), PayrollEntry.worker_id.in_(worker_ids))
         .order_by(PayrollEntry.created_at.desc())
     ).all()
     return _worker_payroll_summaries_from_data(
-        db, workers, completed_bookings, entries, complaints_by_worker
+        db, workers, completed_bookings, entries, complaints_by_worker, catalog=catalog,
     )
 
 
@@ -4798,9 +4801,12 @@ def _worker_payroll_summaries_from_data(
     shift_from: date | None = None,
     shift_to: date | None = None,
     period: str = "all",
+    *,
+    catalog: SplitCatalog | None = None,
 ) -> dict[str, WorkerPayrollSummaryPayload]:
     if not workers:
         return {}
+    actors = {worker.id: worker.name for worker in workers}
     # Владельцы-мастера (extra_roles) остаются в расчётке — регрессия e4674679:
     # фильтр исключал и их, из-за чего правки ЗП из архива не меняли страницу «Зарплаты».
     workers = [
@@ -4809,23 +4815,17 @@ def _worker_payroll_summaries_from_data(
     if not workers:
         return {}
     worker_ids = [worker.id for worker in workers]
-    actors = (
-        {
-            item.id: item.name
-            for item in db.scalars(
-                select(StaffUser).where(
-                    StaffUser.id.in_({entry.actor_id for entry in entries})
-                )
-            ).all()
-        }
-        if entries
-        else {}
-    )
+    for missing in id_batches({entry.actor_id for entry in entries} - actors.keys()):
+        actors.update(db.execute(select(StaffUser.id, StaffUser.name).where(StaffUser.id.in_(missing))).all())
     booking_items_by_worker: dict[str, list[WorkerPayrollBookingPayload]] = {
         worker_id: [] for worker_id in worker_ids
     }
+    if completed_bookings and catalog is None:
+        catalog = load_split_catalog(db)
     for booking in completed_bookings:
-        split = _booking_split_auto(db, booking, complaints_by_worker)
+        split = _booking_split_auto(
+            db, booking, complaints_by_worker, allocate_owner_ids=False, catalog=catalog,
+        )
         master_by_worker = split["master_by_worker"]
         additional_by_worker = _salary_additional_earnings(booking, split)
 
@@ -5465,8 +5465,23 @@ def _schedule_payload(entry: ScheduleEntry) -> SchedulePayload:
 
 
 
-def _settings_payload(db: Session) -> SettingsBundlePayload:
+_ADMIN_NOTIFICATION_DEFAULTS = {
+    "newBooking": True,
+    "cancelled": True,
+    "paymentDue": False,
+    "workerAssigned": True,
+    "reminders": True,
+}
+_WORKER_NOTIFICATION_DEFAULTS = {
+    "newTask": True,
+    "taskUpdate": True,
+    "payment": True,
+    "reminders": True,
+    "sms": False,
+}
 
+
+def _settings_payload(db: Session) -> SettingsBundlePayload:
     admin_profile_default = {
 
         "name": "Администратор",
@@ -5476,20 +5491,6 @@ def _settings_payload(db: Session) -> SettingsBundlePayload:
         "phone": "",
 
         "telegramChatId": "",
-
-    }
-
-    admin_notification_default = {
-
-        "newBooking": True,
-
-        "cancelled": True,
-
-        "paymentDue": False,
-
-        "workerAssigned": True,
-
-        "reminders": True,
 
     }
 
@@ -5547,39 +5548,36 @@ def _settings_payload(db: Session) -> SettingsBundlePayload:
 
     owner_security_default = {"twoFactor": False}
 
-    worker_notification_default = {
-
-        "newTask": True,
-
-        "taskUpdate": True,
-
-        "payment": True,
-
-        "reminders": True,
-
-        "sms": False,
-
+    defaults = {
+        "admin_profile": admin_profile_default,
+        "admin_notification_settings": _ADMIN_NOTIFICATION_DEFAULTS,
+        "owner_company": owner_company_default,
+        "owner_notification_settings": owner_notification_default,
+        "owner_integrations": owner_integrations_default,
+        "owner_security": owner_security_default,
+        "worker_notification_settings": {},
     }
-
-
-
-    admin_profile = _merge_setting_dict(
-
-        _setting(db, "admin_profile", admin_profile_default), admin_profile_default
-
-    )
+    rows = {
+        setting.key: setting.value
+        for setting in db.scalars(select(AppSetting).where(AppSetting.key.in_(tuple(defaults))))
+    }
+    # Как в _setting, инициализируем отсутствующие значения, но одним пакетом.
+    missing = [key for key in defaults if key not in rows]
+    if missing:
+        db.add_all(AppSetting(key=key, value=defaults[key]) for key in missing)
+        db.flush()
+    values = {key: _merge_setting_dict(rows.get(key), default) for key, default in defaults.items()}
+    admin_profile = values["admin_profile"]
 
     admin_staff = db.scalar(
 
-        select(StaffUser)
-
+        select(StaffUser).options(load_only(
+            StaffUser.name, StaffUser.email, StaffUser.phone, StaffUser.telegram_chat_id,
+        ))
         .where(StaffUser.role == "admin")
-
         .order_by(StaffUser.created_at.asc())
-
+        .limit(1)
     )
-
-    owner_staff = _primary_owner(db)
 
     if admin_staff is not None:
 
@@ -5597,90 +5595,28 @@ def _settings_payload(db: Session) -> SettingsBundlePayload:
 
         }
 
-    owner_security = _merge_setting_dict(
-
-        _setting(db, "owner_security", owner_security_default), owner_security_default
-
-    )
-
-    if owner_security.get("twoFactor") and not (
-
-        owner_staff and _safe_text(owner_staff.telegram_chat_id).strip()
-
-    ):
-
-        owner_security = {"twoFactor": False}
-
-    raw_worker_notifications = _setting(db, "worker_notification_settings", {})
-
-    if not isinstance(raw_worker_notifications, dict):
-
-        raw_worker_notifications = {}
+    owner_security = values["owner_security"]
+    if owner_security.get("twoFactor"):
+        owner_staff = _primary_owner(db)
+        if not (owner_staff and _safe_text(owner_staff.telegram_chat_id).strip()):
+            owner_security = {"twoFactor": False}
 
     return SettingsBundlePayload(
 
         adminProfile=AdminProfilePayload.model_validate(admin_profile),
 
-        adminNotificationSettings=AdminNotificationSettings.model_validate(
-
-            _merge_setting_dict(
-
-                _setting(db, "admin_notification_settings", admin_notification_default),
-
-                admin_notification_default,
-
-            )
-
-        ),
-
-        ownerCompany=OwnerCompanyPayload.model_validate(
-
-            _merge_setting_dict(
-
-                _setting(db, "owner_company", owner_company_default),
-
-                owner_company_default,
-
-            )
-
-        ),
-
+        adminNotificationSettings=AdminNotificationSettings.model_validate(values["admin_notification_settings"]),
+        ownerCompany=OwnerCompanyPayload.model_validate(values["owner_company"]),
         ownerNotificationSettings=OwnerNotificationSettings.model_validate(
-
-            _merge_setting_dict(
-
-                _setting(db, "owner_notification_settings", owner_notification_default),
-
-                owner_notification_default,
-
-            )
-
+            values["owner_notification_settings"],
         ),
-
-        ownerIntegrations=OwnerIntegrationsPayload.model_validate(
-
-            _merge_setting_dict(
-
-                _setting(db, "owner_integrations", owner_integrations_default),
-
-                owner_integrations_default,
-
-            )
-
-        ),
-
+        ownerIntegrations=OwnerIntegrationsPayload.model_validate(values["owner_integrations"]),
         ownerSecurity=OwnerSecurityPayload.model_validate(owner_security),
-
         workerNotificationSettings={
-
             worker_id: WorkerNotificationSettings.model_validate(
-
-                _merge_setting_dict(value, worker_notification_default)
-
+                _merge_setting_dict(value, _WORKER_NOTIFICATION_DEFAULTS)
             )
-
-            for worker_id, value in raw_worker_notifications.items()
-
+            for worker_id, value in values["worker_notification_settings"].items()
         },
 
     )
@@ -5774,89 +5710,36 @@ def _empty_settings_payload() -> SettingsBundlePayload:
 
 
 def _scoped_settings_payload(
-
     db: Session, role: str, actor_id: str
-
 ) -> SettingsBundlePayload:
-
-    if role == "client":
-        return _empty_settings_payload()
-
-    full = _settings_payload(db)
-
     if role == "owner":
+        return _settings_payload(db)
 
-        return full
-
-
-
-    empty = _empty_settings_payload()
-
+    scoped = _empty_settings_payload()
     if role in {"admin", "accountant"}:
-
-        admin_profile = full.adminProfile
-
         admin_staff = db.get(StaffUser, actor_id)
-
         if admin_staff is not None and admin_staff.role in {"admin", "accountant"}:
-
-            admin_profile = AdminProfilePayload(
-
+            scoped.adminProfile = AdminProfilePayload(
                 name=admin_staff.name,
-
                 email=admin_staff.email,
-
                 phone=admin_staff.phone,
-
                 telegramChatId=admin_staff.telegram_chat_id or "",
-
             )
-
-        return SettingsBundlePayload(
-
-            adminProfile=admin_profile,
-
-            adminNotificationSettings=full.adminNotificationSettings,
-
-            ownerCompany=empty.ownerCompany,
-
-            ownerNotificationSettings=empty.ownerNotificationSettings,
-
-            ownerIntegrations=empty.ownerIntegrations,
-
-            ownerSecurity=empty.ownerSecurity,
-
-            workerNotificationSettings={},
-
-        )
-
-    if role == "worker":
-
-        worker_settings: dict[str, WorkerNotificationSettings] = {}
-
-        if actor_id in full.workerNotificationSettings:
-
-            worker_settings[actor_id] = full.workerNotificationSettings[actor_id]
-
-        return SettingsBundlePayload(
-
-            adminProfile=empty.adminProfile,
-
-            adminNotificationSettings=empty.adminNotificationSettings,
-
-            ownerCompany=empty.ownerCompany,
-
-            ownerNotificationSettings=empty.ownerNotificationSettings,
-
-            ownerIntegrations=empty.ownerIntegrations,
-
-            ownerSecurity=empty.ownerSecurity,
-
-            workerNotificationSettings=worker_settings,
-
-        )
-
-    return empty
+            notifications = _setting(db, "admin_notification_settings", _ADMIN_NOTIFICATION_DEFAULTS)
+            scoped.adminNotificationSettings = AdminNotificationSettings.model_validate(
+                _merge_setting_dict(notifications, _ADMIN_NOTIFICATION_DEFAULTS)
+            )
+        else:
+            full = _settings_payload(db)
+            scoped.adminProfile = full.adminProfile
+            scoped.adminNotificationSettings = full.adminNotificationSettings
+    elif role == "worker":
+        notifications = _setting(db, "worker_notification_settings", {})
+        if isinstance(notifications, dict) and actor_id in notifications:
+            scoped.workerNotificationSettings[actor_id] = WorkerNotificationSettings.model_validate(
+                _merge_setting_dict(notifications[actor_id], _WORKER_NOTIFICATION_DEFAULTS)
+            )
+    return scoped
 
 
 
@@ -5975,31 +5858,16 @@ def _build_bootstrap(
         workers_query = workers_query.where(StaffUser.id == actor_id)
     workers = [] if role == "client" else db.scalars(workers_query).all()
 
-    all_penalties = _load_penalties(db)
-
-    complaints_by_worker = _complaints_by_worker(all_penalties)
-
     clients: list[ClientSummaryPayload] = []
-
-
+    stock_items: list[StockItemPayload] = []
+    expenses: list[ExpensePayload] = []
+    stock_rows = []
 
     bookings_query = (
-
         select(Booking)
-
-        .options(
-
-            joinedload(Booking.worker_links),
-
-            joinedload(Booking.additional_services).joinedload(BookingAdditionalService.worker_links),
-            selectinload(Booking.materials),
-
-        )
-
+        .options(*booking_split_options())
         .where(Booking.deleted_at.is_(None))
-
         .order_by(Booking.date.desc(), Booking.time.desc(), Booking.created_at.desc())
-
     )
 
     notifications_query = select(Notification).where(Notification.deleted_at.is_(None)).order_by(Notification.created_at.desc())
@@ -6014,8 +5882,6 @@ def _build_bootstrap(
 
 
 
-    client = None
-
     staff_profile = None
 
     penalties: list[PenaltyPayload] = []
@@ -6023,8 +5889,6 @@ def _build_bootstrap(
 
 
     if role == "client":
-
-        client = db.get(Client, actor_id)
 
         bookings_query = bookings_query.where(Booking.client_id == actor_id)
 
@@ -6036,10 +5900,6 @@ def _build_bootstrap(
 
         )
 
-        stock_items = []
-
-        expenses = []
-
     else:
 
         staff_profile = db.get(StaffUser, actor_id)
@@ -6048,16 +5908,7 @@ def _build_bootstrap(
 
             # Мастер видит записи, где он назначен на основную услугу ИЛИ
             # участвует в доп. услуге (AdditionalServiceWorker).
-            bookings_query = bookings_query.where(
-                or_(
-                    Booking.worker_links.any(BookingWorker.worker_id == actor_id),
-                    Booking.additional_services.any(
-                        BookingAdditionalService.worker_links.any(
-                            AdditionalServiceWorker.worker_id == actor_id
-                        )
-                    ),
-                )
-            )
+            bookings_query = bookings_query.where(_assigned_to_workers([actor_id]))
 
             notifications_query = notifications_query.where(
 
@@ -6120,55 +5971,40 @@ def _build_bootstrap(
 
             ]
 
-            stock_items = [
-
-                _stock_payload(item) for item in db.scalars(stock_query).all()
-
-            ]
+            stock_rows = db.scalars(stock_query).all()
+            stock_items = [_stock_payload(item) for item in stock_rows]
 
             repayment_ids = _repayment_expense_ids(db)
             expenses = [_expense_payload(item, repayment_ids) for item in db.scalars(expense_query)]
 
-            penalties = (
-
-                [_penalty_payload(item) for item in all_penalties]
-
-                if role == "owner"
-
-                else []
-
-            )
-
-        else:
-
-            stock_items = []
-
-            expenses = []
-
-            if role == "worker":
-
-                penalties = [
-
-                    _penalty_payload(item)
-
-                    for item in all_penalties
-
-                    if item.worker_id == actor_id
-
-                ]
-
-            else:
-
-                penalties = []
-
-
-
     booking_rows = db.scalars(bookings_query).unique().all()
+    # Проценты по основной услуге зависят и от жалоб на других мастеров записи.
+    # Клиенту и мастеру не нужны данные о посторонних сотрудниках.
+    complaint_ids = None
+    if role in {"client", "worker"}:
+        complaint_ids = {link.worker_id for row in booking_rows for link in row.worker_links}
+        if role == "worker":
+            complaint_ids.add(actor_id)
+    all_penalties = _load_penalties(
+        db, worker_ids=complaint_ids, details=role in {"owner", "worker"},
+    )
+    complaints_by_worker = _complaints_by_worker(all_penalties)
+    if role == "owner":
+        penalties = [_penalty_payload(item) for item in all_penalties]
+    elif role == "worker":
+        penalties = [_penalty_payload(item) for item in complaints_by_worker.get(actor_id, [])]
+
     payroll_summaries = {}
     if workers:
+        completed = [row for row in booking_rows if row.status == "completed"]
+        catalog = None
+        if completed:
+            catalog = load_split_catalog(db, services=services) if role == "worker" else SplitCatalog(
+                services={item.id: item for item in services},
+                stock={item.id: item for item in stock_rows},
+            )
         payroll_summaries = _worker_payroll_summaries(
-            db, workers, complaints_by_worker,
-            loaded_bookings={row.id: row for row in booking_rows if row.status == "completed"},
+            db, workers, complaints_by_worker, loaded_bookings=completed, catalog=catalog,
         )
     bookings = [
 
@@ -6190,7 +6026,7 @@ def _build_bootstrap(
 
         session=_session_payload(session_data),
 
-        clientProfile=_client_payload(db, client),
+        clientProfile=_client_payload(db, actor_id) if role == "client" else None,
 
         staffProfile=_worker_payload_with_payroll(staff_profile, payroll_summaries)
 
@@ -7781,81 +7617,54 @@ def _dispatch_booking_reminders(
 
 
 
-    # выборка записей: по дате (дни) или по точному времени (часы)
-    if use_date_filter:
-        bookings = (
-            db.scalars(
-                select(Booking)
-                .options(joinedload(Booking.worker_links), joinedload(Booking.additional_services).joinedload(BookingAdditionalService.worker_links))
-                .where(
-                    Booking.deleted_at.is_(None),
-                    Booking.date == reminder_date,
-                    Booking.status.in_(tuple(BOOKING_REMINDER_ELIGIBLE_STATUSES)),
-                )
-                .order_by(Booking.time.asc(), Booking.created_at.asc())
-            )
-            .unique()
-            .all()
+    # Получатели — клиент и мастера основной услуги. Допуслуги нужны только
+    # для текста, загружаем их отдельно, чтобы не умножать строки мастеров.
+    eligible = (
+        Booking.deleted_at.is_(None),
+        Booking.status.in_(tuple(BOOKING_REMINDER_ELIGIBLE_STATUSES)),
+    )
+    query = (
+        select(Booking)
+        .options(
+            load_only(Booking.id, Booking.client_id, Booking.client_name, Booking.service,
+                      Booking.date, Booking.time, Booking.box),
+            joinedload(Booking.client).load_only(Client.id, Client.telegram_id),
+            joinedload(Booking.worker_links)
+            .load_only(BookingWorker.worker_id, BookingWorker.worker_name)
+            .joinedload(BookingWorker.worker).load_only(StaffUser.telegram_chat_id),
+            selectinload(Booking.additional_services).load_only(
+                BookingAdditionalService.name, BookingAdditionalService.price,
+                BookingAdditionalService.price_mode, BookingAdditionalService.duration,
+                BookingAdditionalService.is_outsource,
+            ),
         )
+        .where(*eligible)
+        .order_by(Booking.time.asc(), Booking.created_at.asc())
+    )
+    if use_date_filter:
+        bookings = db.scalars(query.where(Booking.date == reminder_date)).unique().all()
     else:
-        # часовой режим: ищем записи где точное время записи ≈ now + reminder_hours (± window)
         if target_dt is None or window is None:
             raise RuntimeError("reminder hourly mode requires target_dt and window")
-        all_candidates = (
-            db.scalars(
-                select(Booking)
-                .options(joinedload(Booking.worker_links), joinedload(Booking.additional_services).joinedload(BookingAdditionalService.worker_links))
-                .where(Booking.deleted_at.is_(None), Booking.status.in_(tuple(BOOKING_REMINDER_ELIGIBLE_STATUSES)))
-                .order_by(Booking.time.asc(), Booking.created_at.asc())
-            )
-            .unique()
-            .all()
-        )
+        # Окно ±40 минут может пересекать полночь. Отбираем даты до загрузки
+        # получателей, сохраняя оба формата и старые записи без ведущих нулей.
+        first = (target_dt - window).date()
+        last = (target_dt + window).date()
+        days = []
+        for raw in db.scalars(select(Booking.date).where(*eligible).distinct()):
+            parsed = _parse_booking_datetime(raw, "00:00")
+            if parsed is not None and first <= parsed.date() <= last:
+                days.append(raw)
         bookings = []
-        for cand in all_candidates:
+        candidates = db.scalars(query.where(Booking.date.in_(days))).unique() if days else ()
+        for cand in candidates:
             dt = _parse_booking_datetime(cand.date, cand.time)
-            if dt is None:
-                continue
-            # _parse_booking_datetime возвращает naive local; сравниваем с naive target_dt
-            delta = abs((dt - target_dt).total_seconds())
-            if delta <= window.total_seconds():
+            if dt is not None and abs(dt - target_dt) <= window:
                 bookings.append(cand)
-
-    worker_ids = {
-
-        link.worker_id for booking in bookings for link in booking.worker_links
-
-    } | {
-
-        link.worker_id for booking in bookings for asvc in (booking.additional_services or []) for link in (asvc.worker_links or [])
-
-    }
-
-    workers_map = (
-
-        {
-
-            worker.id: worker
-
-            for worker in db.scalars(
-
-                select(StaffUser).where(StaffUser.id.in_(worker_ids))
-
-            ).all()
-
-        }
-
-        if worker_ids
-
-        else {}
-
-    )
-
-
 
     for booking in bookings:
 
-        client = db.get(Client, booking.client_id)
+        client = booking.client
 
         if use_date_filter:
             client_key = f"client:{booking.id}:{reminder_date}"
@@ -7915,7 +7724,7 @@ def _dispatch_booking_reminders(
 
                 continue
 
-            worker = workers_map.get(link.worker_id)
+            worker = link.worker
 
             worker_message = _booking_worker_reminder_message(booking, link.worker_name)
 
@@ -7983,6 +7792,29 @@ def _dispatch_booking_reminders(
 
 
 
+def _latest_completed_visits_query():
+    # Как и раньше, выбираем одну запись по created_at, а дату самого визита
+    # проверяем уже после отбора. Старый визит не должен заменить свежий.
+    ranked = (
+        select(
+            Booking.id, Booking.client_id, Booking.date, Booking.time, Booking.car, Booking.created_at,
+            func.row_number().over(
+                partition_by=Booking.client_id, order_by=Booking.created_at.desc()
+            ).label("position"),
+        )
+        .where(
+            Booking.deleted_at.is_(None), Booking.status == "completed", Booking.client_id != "",
+        )
+        .subquery()
+    )
+    return (
+        select(ranked, Client.car.label("client_car"), Client.name, Client.telegram_id)
+        .join(Client, Client.id == ranked.c.client_id)
+        .where(ranked.c.position == 1)
+        .order_by(ranked.c.created_at.desc())
+    )
+
+
 def _dispatch_return_visit_reminders(db: Session) -> int:
 
     reminder_state = _return_reminder_state(db)
@@ -7999,33 +7831,7 @@ def _dispatch_return_visit_reminders(db: Session) -> int:
 
     sent_count = 0
 
-    completed_bookings = db.scalars(
-
-        select(Booking)
-
-        .where(Booking.deleted_at.is_(None), Booking.status == "completed", Booking.client_id.is_not(None))
-
-        .order_by(Booking.created_at.desc())
-
-    ).all()
-
-    latest_by_client: dict[str, Booking] = {}
-
-    for booking in completed_bookings:
-
-        if booking.client_id and booking.client_id not in latest_by_client:
-
-            latest_by_client[booking.client_id] = booking
-
-
-
-    for client_id, booking in latest_by_client.items():
-
-        client = db.get(Client, client_id)
-
-        if client is None:
-
-            continue
+    for booking in db.execute(_latest_completed_visits_query()):
 
         last_visit = _parse_booking_datetime(booking.date, booking.time) or _as_utc(
 
@@ -8037,13 +7843,13 @@ def _dispatch_return_visit_reminders(db: Session) -> int:
 
             continue
 
-        reminder_key = f"return:{client_id}:{booking.id}"
+        reminder_key = f"return:{booking.client_id}:{booking.id}"
 
         if reminder_key in deliveries:
 
             continue
 
-        car_label = booking.car or client.car or "ваша машина"
+        car_label = booking.car or booking.client_car or "ваша машина"
 
         message = (
 
@@ -8063,7 +7869,7 @@ def _dispatch_return_visit_reminders(db: Session) -> int:
 
                 recipient_role="client",
 
-                recipient_id=client.id,
+                recipient_id=booking.client_id,
 
                 message=message,
 
@@ -8075,7 +7881,7 @@ def _dispatch_return_visit_reminders(db: Session) -> int:
 
         )
 
-        _send_telegram_safe(client.telegram_id, message)
+        _send_telegram_safe(booking.telegram_id, message)
 
         deliveries[reminder_key] = _serialize_state_datetime(_now())
 
@@ -9106,7 +8912,7 @@ def execute_owner_database_reset(
 # ── Выборочная очистка БД за период + корзина (30 дней) ────────────────────
 
 
-def _data_cleanup_iso_expr(col):
+def _dmy_key(col):
     return (
         func.substr(col, 7, 4)
         .op("||")(func.substr(col, 4, 2))
@@ -9161,13 +8967,13 @@ def _data_cleanup_collect(db: Session, entities: list[str], period) -> dict[str,
         if parsed_from or parsed_to:
             lower_iso = (parsed_from or date.min).strftime("%Y%m%d")
             upper_iso = (parsed_to or date.max).strftime("%Y%m%d")
-            conds.append(_data_cleanup_iso_expr(col) >= lower_iso)
-            conds.append(_data_cleanup_iso_expr(col) <= upper_iso)
+            conds.append(_dmy_key(col) >= lower_iso)
+            conds.append(_dmy_key(col) <= upper_iso)
         return conds
 
     def _older_filter_dmy(col, cutoff: date):
         iso = cutoff.strftime("%Y%m%d")
-        return [_data_cleanup_iso_expr(col) <= iso]
+        return [_dmy_key(col) <= iso]
 
     if "bookings" in entities:
         q = select(Booking).where(Booking.deleted_at.is_(None))
@@ -9964,7 +9770,7 @@ def _owner_export_file(
 
             select(Booking)
 
-            .options(joinedload(Booking.worker_links))
+            .options(*booking_split_options())
 
             .where(Booking.deleted_at.is_(None))
 
@@ -9982,7 +9788,7 @@ def _owner_export_file(
 
     )
 
-    expenses = db.scalars(
+    all_expenses = db.scalars(
 
         select(Expense).where(Expense.deleted_at.is_(None)).order_by(Expense.created_at.desc(), Expense.date.desc())
 
@@ -9991,7 +9797,7 @@ def _owner_export_file(
     penalties = _load_penalties(db)
 
     repayment_ids = _repayment_expense_ids(db)
-    expenses = [e for e in expenses if e.id not in repayment_ids]
+    expenses = [e for e in all_expenses if e.id not in repayment_ids]
     workers = db.scalars(
         select(StaffUser).where(or_(StaffUser.role == "worker", _owner_master_condition()))
         .order_by(StaffUser.name)
@@ -10020,7 +9826,7 @@ def _owner_export_file(
         select(PayrollEntry).where(payroll_filter).order_by(PayrollEntry.created_at.desc())
     ).all()
 
-    piggy_transactions = _piggy_ledger(db)
+    piggy_transactions = _piggy_ledger(db, expenses=all_expenses, incomes=incomes)
 
 
 
@@ -10165,31 +9971,41 @@ def _owner_export_file(
 BOOKING_BOUND_PIGGY_TX_TYPES = ("deposit_24percent", "material_repayment")
 
 
-def _live_piggy_transactions(db: Session) -> list[PiggyBankTransaction]:
+def _live_piggy_transactions(
+    db: Session, *, types: Iterable[str] | None = None,
+    start: date | None = None, end: date | None = None,
+) -> list[PiggyBankTransaction]:
     """Проводки копилки так, как их считает приложение (GET /piggy-bank).
 
     Вклад записи, которую после завершения отменили или удалили, в баланс
     приложения не входит (_is_live_deposit). Отчёты брали все живые проводки
     и расходились с приложением на сумму таких вкладов.
     """
-    txs = db.scalars(
-        select(PiggyBankTransaction)
-        .where(PiggyBankTransaction.deleted_at.is_(None))
-        .order_by(PiggyBankTransaction.created_at.desc())
-    ).all()
-    completed_ids = set(
-        db.scalars(
+    tx = PiggyBankTransaction
+    query = select(tx).where(
+        tx.deleted_at.is_(None),
+        or_(
+            tx.transaction_type.not_in(BOOKING_BOUND_PIGGY_TX_TYPES),
+            tx.booking_id.is_(None),
+            tx.booking_id == "",
             select(Booking.id).where(
-                Booking.status == "completed", Booking.deleted_at.is_(None)
-            )
-        ).all()
+                Booking.id == tx.booking_id, Booking.status == "completed", Booking.deleted_at.is_(None)
+            ).exists(),
+        ),
     )
-    return [
-        t for t in txs
-        if t.transaction_type not in BOOKING_BOUND_PIGGY_TX_TYPES
-        or not t.booking_id
-        or t.booking_id in completed_ids
-    ]
+    if types is not None:
+        query = query.where(tx.transaction_type.in_(tuple(types)))
+    query = in_period(query, tx.date, start, end)
+    return list(db.scalars(query.order_by(tx.created_at.desc())))
+
+
+def _transaction_bookings(db: Session, transactions, bookings) -> dict[str, Booking]:
+    """Движение и визит могут относиться к разным периодам."""
+    known = {b.id: b for b in bookings}
+    missing = {t.booking_id for t in transactions if t.booking_id and t.booking_id not in known}
+    for ids in id_batches(missing):
+        known.update((b.id, b) for b in db.scalars(select(Booking).where(Booking.id.in_(ids))))
+    return known
 
 
 def _piggy_bank_export_file(
@@ -10459,11 +10275,11 @@ def _send_export_to_telegram(
 
 
 
-def _owner_summary_report(
+def _owner_summary_files(
 
     db: Session, actor_id: str, period: str, segment: str
 
-) -> OwnerSummaryReport:
+) -> tuple[OwnerSummaryReport, GeneratedExport]:
 
     owner = db.get(StaffUser, actor_id)
 
@@ -10519,15 +10335,28 @@ def _owner_summary_report(
 
     )
 
+    from .exports import (
+        _summary_period_bounds,
+        build_owner_summary_export,
+        build_owner_summary_report,
+    )
+
+    now = datetime.now().astimezone()
+    start, end, _ = _summary_period_bounds(period, now)
+    days = [start.date() + timedelta(days=i) for i in range((end.date() - start.date()).days)]
+    raw_dates = [value for day in days for value in (day.isoformat(), _dmy(day))]
     bookings = (
 
         db.scalars(
 
             select(Booking)
 
-            .options(joinedload(Booking.worker_links))
+            .options(*booking_split_options())
 
-            .where(Booking.deleted_at.is_(None))
+            .where(
+                Booking.deleted_at.is_(None),
+                or_(Booking.date.in_(raw_dates), func.length(Booking.date) != 10),
+            )
 
             .order_by(
 
@@ -10545,156 +10374,27 @@ def _owner_summary_report(
 
     services = db.scalars(select(Service).order_by(Service.name)).all()
 
-    expenses = db.scalars(select(Expense).where(Expense.deleted_at.is_(None)).order_by(Expense.created_at.desc())).all()
+    all_expenses = db.scalars(select(Expense).where(Expense.deleted_at.is_(None)).order_by(Expense.created_at.desc())).all()
     repayment_ids = _repayment_expense_ids(db)
-    expenses = [e for e in expenses if e.id not in repayment_ids]
+    expenses = [e for e in all_expenses if e.id not in repayment_ids]
 
     incomes = db.scalars(select(Income).where(Income.deleted_at.is_(None)).order_by(Income.created_at.desc())).all()
 
-    piggy_transactions = _piggy_ledger(db)
-
-    from .exports import build_owner_summary_report
-
-    return build_owner_summary_report(
-
-        company_name=str(company_settings.get("name") or "ATMOSFERA"),
-
-        bookings=bookings,
-
-        services=services,
-
-        expenses=list(expenses),
-
-        incomes=list(incomes),
-
-        piggy_transactions=list(piggy_transactions),
-
-        period=period,
-
-        segment=segment,
-
-    )
-
-
-
-
-
-def _owner_summary_export_file(
-
-    db: Session, actor_id: str, period: str, segment: str
-
-) -> GeneratedExport:
-
-    owner = db.get(StaffUser, actor_id)
-
-    if owner is None or owner.role != "owner":
-
-        raise HTTPException(
-
-            status_code=status.HTTP_404_NOT_FOUND, detail="Owner not found"
-
-        )
-
-    if period not in {"daily", "weekly"}:
-
-        raise HTTPException(
-
-            status_code=status.HTTP_404_NOT_FOUND, detail="Unknown report period"
-
-        )
-
-    if segment not in {"wash", "detailing"}:
-
-        raise HTTPException(
-
-            status_code=status.HTTP_404_NOT_FOUND, detail="Unknown report segment"
-
-        )
-
-
-
-    _mark_overdue_bookings_for_admin_review(db)
-
-    company_settings = _setting(
-
-        db,
-
-        "owner_company",
-
-        {
-
-            "name": "ATMOSFERA",
-
-            "legalName": "",
-
-            "inn": "",
-
-            "address": "",
-
-            "phone": "",
-
-            "email": "",
-
-        },
-
-    )
-
-    bookings = (
-
-        db.scalars(
-
-            select(Booking)
-
-            .options(joinedload(Booking.worker_links))
-
-            .where(Booking.deleted_at.is_(None))
-
-            .order_by(
-
-                Booking.date.desc(), Booking.time.desc(), Booking.created_at.desc()
-
-            )
-
-        )
-
-        .unique()
-
-        .all()
-
-    )
-
-    services = db.scalars(select(Service).order_by(Service.name)).all()
+    piggy_transactions = _piggy_ledger(db, expenses=all_expenses, incomes=incomes)
 
     penalties = db.scalars(select(Penalty).order_by(Penalty.created_at.desc())).all()
-
-    piggy_transactions = _piggy_ledger(db)
-
-    from .exports import build_owner_summary_export
-
-    return build_owner_summary_export(
-
-        owner=owner,
-
-        company_name=str(company_settings.get("name") or "ATMOSFERA"),
-
-        bookings=bookings,
-
-        services=services,
-
-        penalties=penalties,
-
-        piggy_transactions=list(piggy_transactions),
-
-        period=period,
-
-        segment=segment,
-
-        db=db,
-
-    )
-
-
-
+    shared = {
+        "company_name": str(company_settings.get("name") or "ATMOSFERA"),
+        "bookings": bookings,
+        "services": services,
+        "piggy_transactions": piggy_transactions,
+        "period": period,
+        "segment": segment,
+        "now": now,
+    }
+    report = build_owner_summary_report(expenses=expenses, incomes=incomes, **shared)
+    export_file = build_owner_summary_export(owner=owner, penalties=penalties, db=db, **shared)
+    return report, export_file
 
 
 def _send_owner_summary_report(
@@ -10902,8 +10602,7 @@ def send_owner_summary_report_to_telegram(
     db: Session = Depends(get_db),
 ) -> GenericMessage:
     _ensure_staff_role(session_data, {"owner"})
-    report = _owner_summary_report(db, session_data["actorId"], period, segment)
-    export_file = _owner_summary_export_file(db, session_data["actorId"], period, segment)
+    report, export_file = _owner_summary_files(db, session_data["actorId"], period, segment)
     return _send_owner_summary_report(db, session_data["actorId"], report, export_file)
 
 
@@ -13751,16 +13450,18 @@ def _write_off_booking_materials(db: Session, booking: Booking) -> None:
 
 def _booking_materials_cost(
     db: Session, booking: Booking, service_override: Service | None = None,
+    *, catalog: SplitCatalog | None = None,
 ) -> int:
     """Фактическая стоимость материалов по записи; fallback — материалы услуги со склада."""
     override = (booking.money_split_overrides or {}).get("materialsCost")
     if override is not None:
         return max(0, int(override))
-    return _booking_materials_cost_actual(db, booking, service_override)
+    return _booking_materials_cost_actual(db, booking, service_override, catalog=catalog)
 
 
 def _booking_materials_cost_actual(
     db: Session, booking: Booking, service_override: Service | None = None,
+    *, catalog: SplitCatalog | None = None,
 ) -> int:
     """Фактическая стоимость материалов по записи; fallback — материалы услуги со склада."""
     materials_cost = 0
@@ -13770,12 +13471,15 @@ def _booking_materials_cost_actual(
         return materials_cost
     svc = service_override
     if svc is None and booking.service_id:
-        svc = db.get(Service, booking.service_id)
+        svc = split_service(db, booking.service_id, catalog)
     if svc:
         if booking.materials_written_off and svc.materials:
             return 0
         for mat in (svc.materials or []):
-            si = db.get(StockItem, mat.get("stockItemId")) if mat.get("stockItemId") else None
+            stock_id = mat.get("stockItemId") if isinstance(mat, dict) else None
+            if not isinstance(stock_id, str) or not stock_id:
+                continue
+            si = catalog.stock.get(stock_id) if catalog is not None else db.get(StockItem, stock_id)
             if si:
                 materials_cost += money_int((mat.get("qty") or 0) * float(si.unit_price or 0))
         if materials_cost > 0:
@@ -13926,6 +13630,7 @@ def _booking_money_split(
     service_override: Service | None = None,
     validate_overrides: bool = False,
     allocate_owner_ids: bool = True,
+    catalog: SplitCatalog | None = None,
 ) -> dict:
     """Единая модель распределения денег по записи.
 
@@ -13937,7 +13642,7 @@ def _booking_money_split(
     if service_override is not None:
         svc = service_override
     else:
-        svc = db.get(Service, booking.service_id) if booking.service_id else None
+        svc = split_service(db, booking.service_id, catalog)
 
     # Кэш услуг доп. услуг в рамках одного вызова: избегаем N+1 при пакетной
     # обработке завершённых записей на странице зарплат.
@@ -13947,7 +13652,7 @@ def _booking_money_split(
         if asvc.service_id is None:
             return None
         if asvc.service_id not in _asvc_svc_cache:
-            _asvc_svc_cache[asvc.service_id] = db.get(Service, asvc.service_id)
+            _asvc_svc_cache[asvc.service_id] = split_service(db, asvc.service_id, catalog)
         return _asvc_svc_cache[asvc.service_id]
 
     rg = _service_resource_group(svc)
@@ -13955,7 +13660,7 @@ def _booking_money_split(
     main_price = _booking_main_price(booking)
     # Аутсорс основной услуги уходит исполнителю до деления; main_price остаётся валовым.
     main_outsource = _booking_main_outsource(booking, main_price)
-    materials_cost = _booking_materials_cost(db, booking, service_override)
+    materials_cost = _booking_materials_cost(db, booking, service_override, catalog=catalog)
     net = max(0, main_price - main_outsource - materials_cost)
     # Вычитаемые доп услуги уменьшают базу расчёта зп мастера/копилки/владельцев
     subtract_total = sum(
@@ -14017,7 +13722,7 @@ def _booking_money_split(
                 )
                 if service_override is not None and service_override.is_fixed_master:
                     amount = FIXED_MASTER_EARNED
-                elif _is_fixed_master_service_db(db, booking.service_id, booking.service):
+                elif _is_fixed_master_service_db(db, booking.service_id, booking.service, catalog=catalog):
                     amount = FIXED_MASTER_EARNED
                 else:
                     amount = money_int(base * percent / 100)
@@ -14271,7 +13976,9 @@ def _booking_money_split(
             worker_links=[BookingWorker(worker_id=w.worker_id, percent=w.percent, pay_type=w.pay_type)
                           for w in booking.worker_links if w.override_earned is None and w.pay_type != "fixed"],
         )
-        part = _booking_money_split(db, line, complaints_by_worker, allocate_owner_ids=allocate_owner_ids)
+        part = _booking_money_split(
+            db, line, complaints_by_worker, allocate_owner_ids=allocate_owner_ids, catalog=catalog
+        )
         for worker_id, amount in part["master_by_worker"].items():
             master_by_worker[worker_id] = master_by_worker.get(worker_id, 0) + amount
         master_total += part["master_total"]
@@ -14356,7 +14063,7 @@ def _freeze_booking_split(
 
 def _booking_split_auto(
     db: Session, booking: Booking, complaints_by_worker: dict[str, list] | None = None,
-    *, allocate_owner_ids: bool = True,
+    *, allocate_owner_ids: bool = True, catalog: SplitCatalog | None = None,
 ) -> dict:
     """Авто-сплит для чтения: замороженный при наличии, иначе живой расчёт.
 
@@ -14379,7 +14086,7 @@ def _booking_split_auto(
             # настроек услуги — иначе general+ownerPercent история вечно пряталась
             # до ручного PUT-refresh. Новые снапшоты несут ключи с собой.
             if "owner_pay_type" not in snap or "owner_split_enabled" not in snap:
-                _live_svc = db.get(Service, booking.service_id) if booking.service_id else None
+                _live_svc = split_service(db, booking.service_id, catalog)
                 _live_owner_type = (_live_svc.owner_pay_type if _live_svc else "") or ""
                 _live_enabled = (_live_svc.owner_split_enabled if _live_svc else True) is not False
                 _live_custom = (
@@ -14437,7 +14144,7 @@ def _booking_split_auto(
         except (KeyError, TypeError, ValueError):
             pass
     return _booking_money_split(
-        db, booking, complaints_by_worker, allocate_owner_ids=allocate_owner_ids
+        db, booking, complaints_by_worker, allocate_owner_ids=allocate_owner_ids, catalog=catalog
     )
 
 
@@ -17780,7 +17487,8 @@ def _piggy_not_counted_items(
     *,
     booking_id: str | None,
     completed_bookings: list[Booking],
-    services_map: dict[str, Service],
+    catalog: SplitCatalog,
+    tx_bookings: dict[str, Booking],
     complaints_by_worker: dict[str, list],
     all_txs: list[PiggyBankTransaction],
     is_live_deposit: Callable[[Any], bool],
@@ -17848,10 +17556,10 @@ def _piggy_not_counted_items(
                 continue
             if b.payment_settled or (b.payment_type or "") == "credit":
                 continue
-            svc = services_map.get(b.service_id) if b.service_id else None
+            svc = catalog.services.get(b.service_id) if b.service_id else None
             rg = _service_resource_group(svc)
             try:
-                split = _booking_split_auto(db, b, complaints_by_worker, allocate_owner_ids=False)
+                split = _booking_split_auto(db, b, complaints_by_worker, allocate_owner_ids=False, catalog=catalog)
             except Exception:
                 logger.exception("not-in-piggy: split failed for %s", b.id)
                 continue
@@ -17898,7 +17606,7 @@ def _piggy_not_counted_items(
         for (bid, group), amount in dead.items():
             if not amount:
                 continue
-            b = db.get(Booking, bid)
+            b = tx_bookings.get(bid)
             if b is None or b.deleted_at is not None or _before_first_count(group, b):
                 continue
             items.append(
@@ -17932,7 +17640,7 @@ def _piggy_not_counted_items(
                 tx_day = _day(t.date)
                 if tx_day is None or tx_day > last_day:
                     continue
-                fields = _booking_fields(db.get(Booking, t.booking_id) if t.booking_id else None)
+                fields = _booking_fields(tx_bookings.get(t.booking_id))
                 fields["date"] = t.date or ""
                 items.append(
                     PiggyNotCountedItem(
@@ -18122,15 +17830,12 @@ def get_piggy_bank(
     raw_tx = all_tx
     all_completed_bookings = db.scalars(
         select(Booking)
-        .options(
-            joinedload(Booking.worker_links),
-            joinedload(Booking.materials),
-            joinedload(Booking.additional_services).joinedload(BookingAdditionalService.worker_links),
-        )
+        .options(*booking_split_options())
         .where(Booking.status == "completed", Booking.deleted_at.is_(None))
         .order_by(Booking.date.desc())
     ).unique().all()
     _completed_by_id = {b.id: b for b in all_completed_bookings}
+    tx_bookings = _transaction_bookings(db, raw_tx, all_completed_bookings)
 
     def _is_live_deposit(tx: PiggyBankTransaction) -> bool:
         return (tx.transaction_type not in BOOKING_BOUND_PIGGY_TX_TYPES
@@ -18150,7 +17855,7 @@ def get_piggy_bank(
 
         if t.booking_id:
 
-            b = _completed_by_id.get(t.booking_id) or db.get(Booking, t.booking_id)
+            b = tx_bookings.get(t.booking_id)
 
             if b:
 
@@ -18208,15 +17913,8 @@ def get_piggy_bank(
 
 
 
-    services_map = {s.id: s for s in db.scalars(select(Service)).all()}
-    # Для старых заказов материалы могут браться из услуги. Удерживаем ссылки
-    # до конца запроса, чтобы повторные db.get(StockItem) использовали identity map.
-    stock_ids = {
-        mat["stockItemId"] for service in services_map.values()
-        for mat in (service.materials or []) if isinstance(mat, dict) and mat.get("stockItemId")
-    }
-    if stock_ids:
-        _split_stock = db.scalars(select(StockItem).where(StockItem.id.in_(stock_ids))).all()
+    catalog = load_split_catalog(db)
+    services_map = catalog.services
 
     # === Wash breakdown ===
 
@@ -18235,7 +17933,7 @@ def get_piggy_bank(
     detailing_main_revenue = 0
     detailing_main_master = 0
     # Жалобы режут процент мастеров — одна карта на все записи (как в зарплатах).
-    complaints_by_worker = _complaints_by_worker(_load_penalties(db))
+    complaints_by_worker = _complaints_by_worker(_load_penalties(db, details=False))
     for booking in all_completed_bookings:
         if not _in_range(booking.date):
             continue
@@ -18249,7 +17947,7 @@ def get_piggy_bank(
         # Иначе баланс мойки/детейлинга врёт при любом кастомном сплите.
         # Группа — нормализованная (сырой мусор legacy не роняет выручку мимо корзин).
         # Доли владельцев читаются отдельно из проводок, здесь нужны только суммы.
-        split = _booking_split_auto(db, booking, complaints_by_worker, allocate_owner_ids=False)
+        split = _booking_split_auto(db, booking, complaints_by_worker, allocate_owner_ids=False, catalog=catalog)
         main_master = split["master_total"] - split["asvc_master_pay"]
         svc_group = _service_resource_group(svc) if svc is not None else ""
         if svc is not None and svc_group == WASH_RESOURCE_GROUP:
@@ -18441,7 +18139,7 @@ def get_piggy_bank(
 
             continue
 
-        b = db.get(Booking, s.booking_id)
+        b = _completed_by_id.get(s.booking_id)
         # FIX cleanup: доли удалённых записей не висят в копилке.
         # Иначе после очистки bookings Выручка/ЗП уходят, а доли владельцев остаются.
         # Отменённые после завершения — тоже (как вклады, _is_live_deposit).
@@ -18618,7 +18316,8 @@ def get_piggy_bank(
         db,
         booking_id=booking_id,
         completed_bookings=all_completed_bookings,
-        services_map=services_map,
+        catalog=catalog,
+        tx_bookings=tx_bookings,
         complaints_by_worker=complaints_by_worker,
         all_txs=raw_tx,
         is_live_deposit=_is_live_deposit,
@@ -18807,23 +18506,32 @@ def _piggy_expense_day(expense: Expense) -> date | None:
         return created_at.astimezone(_business_tz()).date()
 
 
-def _piggy_budget_movements(db: Session, transactions):
-    """Бюджетные операции, которые входят в остаток копилки ровно один раз."""
-    pairs = {tx.expense_id for tx in transactions if tx.expense_id and tx.transaction_type != "expense"}
+def _payroll_mirror_ids(db: Session) -> tuple[set[str], set[str]]:
     payroll = db.execute(select(PayrollEntry.expense_id, PayrollEntry.income_id).where(
-        PayrollEntry.deleted_at.is_(None)
+        PayrollEntry.deleted_at.is_(None),
+        or_(PayrollEntry.expense_id.is_not(None), PayrollEntry.income_id.is_not(None)),
     )).all()
-    excluded_expenses = pairs | {row.expense_id for row in payroll if row.expense_id}
-    excluded_incomes = {row.income_id for row in payroll if row.income_id}
-    expenses = [e for e in db.scalars(select(Expense).where(Expense.deleted_at.is_(None)))
-                if e.id not in excluded_expenses and is_piggy_budget_expense(e)]
-    incomes = [i for i in db.scalars(select(Income).where(Income.deleted_at.is_(None)))
-               if i.id not in excluded_incomes]
-    return expenses, incomes
+    return ({row.expense_id for row in payroll if row.expense_id},
+            {row.income_id for row in payroll if row.income_id})
+
+
+def _piggy_budget_movements(db: Session, transactions, *, expenses=None, incomes=None):
+    """Бюджетные операции, которые входят в остаток копилки ровно один раз."""
+    excluded_expenses, excluded_incomes = _payroll_mirror_ids(db)
+    excluded_expenses.update(tx.expense_id for tx in transactions if tx.expense_id and tx.transaction_type != "expense")
+    if expenses is None:
+        expenses = db.scalars(select(Expense).where(Expense.deleted_at.is_(None)))
+    if incomes is None:
+        incomes = db.scalars(select(Income).where(Income.deleted_at.is_(None)))
+    return (
+        [e for e in expenses if e.id not in excluded_expenses and is_piggy_budget_expense(e)],
+        [i for i in incomes if i.id not in excluded_incomes],
+    )
 
 
 def _piggy_ledger(
     db: Session, live_tx: list[PiggyBankTransaction] | None = None,
+    *, expenses=None, incomes=None,
 ) -> list[PiggyBankTransaction]:
     """Движения карточки, кошелька, дневной сверки и отчётов.
 
@@ -18833,7 +18541,7 @@ def _piggy_ledger(
     """
     if live_tx is None:
         live_tx = _live_piggy_transactions(db)
-    expenses, incomes = _piggy_budget_movements(db, live_tx)
+    expenses, incomes = _piggy_budget_movements(db, live_tx, expenses=expenses, incomes=incomes)
     mirrors = {t.expense_id: t for t in live_tx if t.transaction_type == "expense" and t.expense_id}
     rows = [t for t in live_tx if t.transaction_type in PIGGY_BUCKET_TX_TYPES]
     for expense in expenses:
@@ -20776,16 +20484,6 @@ def get_wallet(
 
     week_end_iso = friday.isoformat()
 
-    # DD.MM.YYYY -> YYYYMMDD ????? ? SQL (AUDIT-07): ?? ????? ??? ???????
-    # ? ?????? ???? ??????? ?? ??????. ???????? ? SQLite ? PostgreSQL.
-    def _stored_date_iso_expr(column):
-        # "||" ? ????????????; "+" ?? ????????? ???????? ? SQLite ??? ?? ????? ?????
-        return (
-            func.substr(column, 7, 4)
-            .op("||")(func.substr(column, 4, 2))
-            .op("||")(func.substr(column, 1, 2))
-        )
-
     week_iso_min = min(week_start_iso, week_end_iso).replace("-", "")
     week_iso_max = max(week_start_iso, week_end_iso).replace("-", "")
 
@@ -20794,8 +20492,7 @@ def get_wallet(
         .where(
             Income.date.is_not(None),
             Income.deleted_at.is_(None),
-            _stored_date_iso_expr(Income.date) >= week_iso_min,
-            _stored_date_iso_expr(Income.date) <= week_iso_max,
+            _dmy_key(Income.date).between(week_iso_min, week_iso_max),
         )
         .order_by(Income.date.desc(), Income.created_at.desc())
     ).all()
@@ -20805,19 +20502,23 @@ def get_wallet(
         .where(
             Expense.date.is_not(None),
             Expense.deleted_at.is_(None),
-            _stored_date_iso_expr(Expense.date) >= week_iso_min,
-            _stored_date_iso_expr(Expense.date) <= week_iso_max,
+            _dmy_key(Expense.date).between(week_iso_min, week_iso_max),
         )
         .order_by(Expense.date.desc(), Expense.created_at.desc())
     ).all()
 
     completed_bookings = db.scalars(
-        select(Booking).where(
+        select(Booking).options(
+            load_only(Booking.price, Booking.services, Booking.is_outsource, Booking.outsource_amount),
+            selectinload(Booking.additional_services).load_only(
+                BookingAdditionalService.price, BookingAdditionalService.price_mode,
+                BookingAdditionalService.is_outsource, BookingAdditionalService.outsource_amount,
+            ),
+        ).where(
             Booking.status == "completed",
             Booking.deleted_at.is_(None),
             Booking.date.is_not(None),
-            _stored_date_iso_expr(Booking.date) >= week_iso_min,
-            _stored_date_iso_expr(Booking.date) <= week_iso_max,
+            _dmy_key(Booking.date).between(week_iso_min, week_iso_max),
         )
     ).all()
 
@@ -21187,159 +20888,111 @@ def get_own_shift_attendance(
 
 
 
-@app.get(
+def _assigned_to_workers(worker_ids: list[str] | set[str]):
+    # Вложенный EXISTS в SQLite повторно сканировал назначения для каждого визита.
+    # IN сохраняет одну запись и при участии сразу в двух услугах.
+    main_ids = select(BookingWorker.booking_id).where(BookingWorker.worker_id.in_(worker_ids))
+    extra_ids = (
+        select(BookingAdditionalService.booking_id)
+        .join(BookingAdditionalService.worker_links)
+        .where(AdditionalServiceWorker.worker_id.in_(worker_ids))
+    )
+    return Booking.id.in_(main_ids.union_all(extra_ids))
 
-    "/api/worker/calendar",
 
-    response_model=list[WorkerCalendarBookingPayload],
-
-)
-
-def get_worker_calendar_bookings(
-
-    session_data: dict = Depends(_require_session),
-
-    db: Session = Depends(get_db),
-
-) -> list[WorkerCalendarBookingPayload]:
-
+def _worker_bookings_query(db: Session, session_data: dict):
     if session_data.get("role") != "worker":
-
-        raise HTTPException(
-
-            status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden"
-
-        )
-
-
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
 
     worker_id = session_data["actorId"]
-
-    worker = db.get(StaffUser, worker_id)
-
+    worker = db.get(StaffUser, worker_id, options=[load_only(StaffUser.role)])
     if worker is None or worker.role != "worker":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Worker not found")
 
-        raise HTTPException(
+    return select(Booking).where(
+        Booking.deleted_at.is_(None),
+        Booking.status != "cancelled",
+        _assigned_to_workers([worker_id]),
+    )
 
-            status_code=status.HTTP_404_NOT_FOUND, detail="Worker not found"
 
-        )
-
-
-
-    bookings = db.scalars(
-
-        select(Booking)
-
-        .options(
-            selectinload(Booking.worker_links),
-            selectinload(Booking.additional_services).selectinload(
-                BookingAdditionalService.worker_links
-            ),
-        )
-
-        .where(
-
-            Booking.deleted_at.is_(None),
-
-            Booking.status != "cancelled",
-
-            or_(
-                Booking.worker_links.any(BookingWorker.worker_id == worker_id),
-                Booking.additional_services.any(
-                    BookingAdditionalService.worker_links.any(
-                        AdditionalServiceWorker.worker_id == worker_id
+def _worker_calendar_payload(booking: Booking) -> WorkerCalendarBookingPayload:
+    return WorkerCalendarBookingPayload(
+        id=booking.id,
+        clientName=_safe_text(booking.client_name),
+        service=_safe_text(booking.service),
+        serviceId=booking.service_id or "",
+        date=_safe_text(booking.date),
+        time=_safe_text(booking.time),
+        duration=int(booking.duration or 0),
+        status=booking.status,
+        box=_safe_text(booking.box),
+        workers=[
+            BookingWorkerPayload(
+                workerId=link.worker_id,
+                workerName=_safe_text(link.worker_name),
+            )
+            for link in booking.worker_links
+        ],
+        car=_safe_text(booking.car) or None,
+        plate=_safe_text(booking.plate) or None,
+        source=getattr(booking, "source", None) or None,
+        referralSource=getattr(booking, "referral_source", None) or "",
+        isRepeatVisit=bool(getattr(booking, "is_repeat_visit", False)),
+        additionalServices=[
+            AdditionalServicePayload(
+                id=asvc.id,
+                serviceId=asvc.service_id,
+                name=_safe_text(asvc.name),
+                price=int(asvc.price or 0),
+                duration=int(asvc.duration or 0),
+                status=asvc.status or "pending",
+                priceMode=asvc.price_mode or "add",
+                isOutsource=bool(asvc.is_outsource),
+                outsourceAmount=None,
+                createdAt=asvc.created_at,
+                workers=[
+                    AdditionalServiceWorkerPayload(
+                        workerId=w.worker_id,
+                        workerName=_safe_text(w.worker_name),
+                        percent=int(w.percent or 0),
+                        payType=w.pay_type or "percent",
+                        fixedAmount=w.fixed_amount,
                     )
-                ),
-            ),
-
-        )
-
-        .order_by(Booking.date.asc(), Booking.time.asc())
-
-    ).all()
+                    for w in asvc.worker_links
+                ],
+            )
+            for asvc in (booking.additional_services or [])
+        ],
+    )
 
 
-
-    return [
-
-        WorkerCalendarBookingPayload(
-
-            id=booking.id,
-
-            clientName=_safe_text(booking.client_name),
-
-            service=_safe_text(booking.service),
-
-            serviceId=booking.service_id or "",
-
-            date=_safe_text(booking.date),
-
-            time=_safe_text(booking.time),
-
-            duration=int(booking.duration or 0),
-
-            status=booking.status,
-
-            box=_safe_text(booking.box),
-
-            workers=[
-
-                BookingWorkerPayload(
-
-                    workerId=link.worker_id,
-
-                    workerName=_safe_text(link.worker_name),
-
-                )
-
-                for link in booking.worker_links
-
-            ],
-
-            car=_safe_text(booking.car) or None,
-
-            plate=_safe_text(booking.plate) or None,
-
-            source=getattr(booking, "source", None) or None,
-
-            referralSource=getattr(booking, "referral_source", None) or "",
-
-            isRepeatVisit=bool(getattr(booking, "is_repeat_visit", False)),
-
-            additionalServices=[
-                AdditionalServicePayload(
-                    id=asvc.id,
-                    serviceId=asvc.service_id,
-                    name=_safe_text(asvc.name),
-                    price=int(asvc.price or 0),
-                    duration=int(asvc.duration or 0),
-                    status=asvc.status or "pending",
-                    priceMode=asvc.price_mode or "add",
-                    isOutsource=bool(asvc.is_outsource),
-                    outsourceAmount=None,
-                    createdAt=asvc.created_at,
-                    workers=[
-                        AdditionalServiceWorkerPayload(
-                            workerId=w.worker_id,
-                            workerName=_safe_text(w.worker_name),
-                            percent=int(w.percent or 0),
-                            payType=w.pay_type or "percent",
-                            fixedAmount=w.fixed_amount,
-                        )
-                        for w in asvc.worker_links
-                    ],
-                )
-                for asvc in (booking.additional_services or [])
-            ],
-
-        )
-
-        for booking in bookings
-
-    ]
+def _worker_calendar_rows(db: Session, query) -> list[WorkerCalendarBookingPayload]:
+    query = query.options(
+        load_only(
+            Booking.id, Booking.client_name, Booking.service, Booking.service_id,
+            Booking.date, Booking.time, Booking.duration, Booking.status, Booking.box,
+            Booking.car, Booking.plate, Booking.source, Booking.referral_source,
+            Booking.is_repeat_visit,
+        ),
+        selectinload(Booking.worker_links).load_only(
+            BookingWorker.worker_id, BookingWorker.worker_name,
+        ),
+        selectinload(Booking.additional_services).selectinload(
+            BookingAdditionalService.worker_links
+        ),
+    ).execution_options(yield_per=500)
+    with db.scalars(query) as rows:
+        return [_worker_calendar_payload(booking) for booking in rows]
 
 
+@app.get("/api/worker/calendar", response_model=list[WorkerCalendarBookingPayload])
+def get_worker_calendar_bookings(
+    session_data: dict = Depends(_require_session),
+    db: Session = Depends(get_db),
+) -> list[WorkerCalendarBookingPayload]:
+    query = _worker_bookings_query(db, session_data)
+    return _worker_calendar_rows(db, query.order_by(Booking.date.asc(), Booking.time.asc()))
 
 
 _SEARCH_LATIN_TO_CYRILLIC = {
@@ -21376,7 +21029,7 @@ def _search_phone_digits(value: str) -> str:
     return digits[1:] if len(digits) == 11 and digits[0] in "78" else digits
 
 
-def _match_booking_search(bookings: Iterable[Booking], query: str) -> Iterable[Booking]:
+def _booking_search_predicate(query: str) -> Callable[[Any, Iterable[str]], bool]:
     text = _search_text_normalize(query.strip())
     terms = text.split()
     plate = _search_plate_normalize(text)
@@ -21385,30 +21038,60 @@ def _match_booking_search(bookings: Iterable[Booking], query: str) -> Iterable[B
     compact = _search_text_compact(text)
     terms_with_plates = [(term, _search_plate_normalize(term)) for term in terms]
 
-    for booking in bookings:
+    def matches(booking: Any, additional_names: Iterable[str]) -> bool:
         if phone and phone in _search_phone_digits(booking.client_phone or ""):
-            yield booking
-            continue
+            return True
         stored_plate = _search_plate_normalize(booking.plate or "")
         if plate and plate in stored_plate:
-            yield booking
-            continue
+            return True
         if compact and any(compact in _search_text_compact(value or "") for value in (booking.client_name, booking.car)):
-            yield booking
-            continue
+            return True
 
         fields = [
             booking.id, booking.client_name, booking.car, booking.plate, booking.service,
             booking.date, booking.time, booking.box,
             *(item.get("name") for item in booking.services or [] if isinstance(item, dict)),
-            *(item.name for item in booking.additional_services),
+            *additional_names,
         ]
         normalized_fields = [_search_text_normalize(field) for field in fields if isinstance(field, str)]
-        if all(
+        return all(
             any(term in field for field in normalized_fields) or (plate_term and plate_term in stored_plate)
             for term, plate_term in terms_with_plates
-        ):
+        )
+
+    return matches
+
+
+def _match_booking_search(bookings: Iterable[Booking], query: str) -> Iterable[Booking]:
+    matches = _booking_search_predicate(query)
+    for booking in bookings:
+        if matches(booking, (item.name for item in booking.additional_services)):
             yield booking
+
+
+def _worker_car_search_ids(db: Session, query, text: str) -> list[str]:
+    # Нормализация номера и телефона выполняется в Python. Читаем только поля
+    # поиска, без ORM-объектов, расчёток и назначений мастеров всех прошлых визитов.
+    candidates = query.with_only_columns(
+        Booking.id, Booking.client_name, Booking.client_phone, Booking.car, Booking.plate,
+        Booking.service, Booking.date, Booking.time, Booking.box, Booking.services,
+    ).execution_options(yield_per=500)
+    matches = _booking_search_predicate(text)
+    found: list[str] = []
+    with db.execute(candidates) as rows:
+        for batch in rows.partitions():
+            names: dict[str, list[str]] = {}
+            for booking_id, name in db.execute(
+                select(BookingAdditionalService.booking_id, BookingAdditionalService.name)
+                .where(BookingAdditionalService.booking_id.in_([row.id for row in batch]))
+            ):
+                names.setdefault(booking_id, []).append(name)
+            for row in batch:
+                if matches(row, names.get(row.id, ())):
+                    found.append(row.id)
+                    if len(found) == 50:
+                        return found
+    return found
 
 
 @app.get(
@@ -21421,117 +21104,25 @@ def search_worker_cars(
     session_data: dict = Depends(_require_session),
     db: Session = Depends(get_db),
 ) -> list[WorkerCalendarBookingPayload]:
-    if session_data.get("role") != "worker":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden"
-        )
-
-    worker_id = session_data["actorId"]
-    worker = db.get(StaffUser, worker_id)
-    if worker is None or worker.role != "worker":
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Worker not found"
-        )
-
-    query = (
-        select(Booking)
-        .options(
-            selectinload(Booking.worker_links),
-            selectinload(Booking.additional_services).selectinload(
-                BookingAdditionalService.worker_links
-            ),
-        )
-        .where(
-            Booking.deleted_at.is_(None),
-            Booking.status != "cancelled",
-            or_(
-                Booking.worker_links.any(BookingWorker.worker_id == worker_id),
-                Booking.additional_services.any(
-                    BookingAdditionalService.worker_links.any(
-                        AdditionalServiceWorker.worker_id == worker_id
-                    )
-                ),
-            ),
-        )
-    )
-
+    query = _worker_bookings_query(db, session_data)
     normalized = q.strip()
-    date_filter = date.strip() if date and date.strip() else ""
-    if normalized:
-        # Поиск только по СВОИМ авто мастера: основная услуга ИЛИ доп. услуга
-        # (фильтр OR выше). Дата при наличии уточняет поиск, а не игнорируется.
-        # Текстовый фильтр — в Python (нормализация номеров), поэтому сначала
-        # забираем все свои записи (без лимита до фильтра), затем режем выдачу.
-        if date_filter:
-            query = query.where(Booking.date == date_filter)
-    elif date_filter:
+    date_filter = (date or "").strip()
+    if date_filter:
         query = query.where(Booking.date == date_filter)
-    else:
+    elif not normalized:
         query = query.where(Booking.date == _business_now().strftime("%d.%m.%Y"))
 
-    if normalized:
-        bookings = db.scalars(
-            query.order_by(Booking.date.desc(), Booking.time.desc())
-        ).all()
-    else:
-        bookings = db.scalars(
-            query.order_by(Booking.date.desc(), Booking.time.desc()).limit(500)
-        ).all()
+    ordered = query.order_by(Booking.date.desc(), Booking.time.desc())
+    if not normalized:
+        return _worker_calendar_rows(db, ordered.limit(500))
 
-    if normalized:
-        bookings = list(islice(_match_booking_search(bookings, normalized), 50))
-
-    return [
-        WorkerCalendarBookingPayload(
-            id=booking.id,
-            clientName=_safe_text(booking.client_name),
-            service=_safe_text(booking.service),
-            serviceId=booking.service_id or "",
-            date=_safe_text(booking.date),
-            time=_safe_text(booking.time),
-            duration=int(booking.duration or 0),
-            status=booking.status,
-            box=_safe_text(booking.box),
-            workers=[
-                BookingWorkerPayload(
-                    workerId=link.worker_id,
-                    workerName=_safe_text(link.worker_name),
-                )
-                for link in booking.worker_links
-            ],
-            car=_safe_text(booking.car) or None,
-            plate=_safe_text(booking.plate) or None,
-            source=getattr(booking, "source", None) or None,
-            referralSource=getattr(booking, "referral_source", None) or "",
-            isRepeatVisit=bool(getattr(booking, "is_repeat_visit", False)),
-            additionalServices=[
-                AdditionalServicePayload(
-                    id=asvc.id,
-                    serviceId=asvc.service_id,
-                    name=_safe_text(asvc.name),
-                    price=int(asvc.price or 0),
-                    duration=int(asvc.duration or 0),
-                    status=asvc.status or "pending",
-                    priceMode=asvc.price_mode or "add",
-                    isOutsource=bool(asvc.is_outsource),
-                    outsourceAmount=None,
-                    createdAt=asvc.created_at,
-                    workers=[
-                        AdditionalServiceWorkerPayload(
-                            workerId=w.worker_id,
-                            workerName=_safe_text(w.worker_name),
-                            percent=int(w.percent or 0),
-                            payType=w.pay_type or "percent",
-                            fixedAmount=w.fixed_amount,
-                        )
-                        for w in asvc.worker_links
-                    ],
-                )
-                for asvc in (booking.additional_services or [])
-            ],
-        )
-        for booking in bookings
-    ]
+    ids = _worker_car_search_ids(db, ordered, normalized)
+    if not ids:
+        return []
+    # После повторной проверки прав сохраняем порядок совпадений, в т.ч. при равном времени.
+    rows = _worker_calendar_rows(db, query.where(Booking.id.in_(ids)))
+    by_id = {row.id: row for row in rows}
+    return [by_id[booking_id] for booking_id in ids if booking_id in by_id]
 
 
 
@@ -23115,28 +22706,20 @@ def remind_admin_about_inactive_clients(
     недель: уведомление в CRM + Telegram админу
     (test_owner_can_notify_admin_about_inactive_clients)."""
     _ensure_staff_role(session_data, {"owner", "admin"})
-    latest_by_client: dict[str, Booking] = {}
-    for booking in db.scalars(
-        select(Booking)
-        .where(Booking.deleted_at.is_(None), Booking.status == "completed", Booking.client_id.is_not(None))
-        .order_by(Booking.created_at.desc())
-    ):
-        if booking.client_id and booking.client_id not in latest_by_client:
-            latest_by_client[booking.client_id] = booking
     stale_names: list[str] = []
-    for client_id, booking in latest_by_client.items():
-        client = db.get(Client, client_id)
-        if client is None or client.deleted_at is not None:
-            continue
+    visits = _latest_completed_visits_query().where(Client.deleted_at.is_(None))
+    for booking in db.execute(visits):
         last_visit = _parse_booking_datetime(booking.date, booking.time)
         if last_visit is None:
             continue
         if last_visit > datetime.now() - timedelta(days=14):
             continue
-        stale_names.append(client.name or client_id)
+        stale_names.append(booking.name or booking.client_id)
+        if len(stale_names) == 10:
+            break
     if not stale_names:
         return GenericMessage(message="Неактивных клиентов нет")
-    listing = "; ".join(stale_names[:10])
+    listing = "; ".join(stale_names)
     admin_message = (
         f"Неактивные клиенты (не были более двух недель): {listing}. "
         "Стоит напомнить о себе."
@@ -23359,47 +22942,16 @@ def _payroll_period_data(
     """
     date_from_key = date_from[6:10] + date_from[3:5] + date_from[0:2]
     date_to_key = date_to[6:10] + date_to[3:5] + date_to[0:2]
-    booking_options = (
-        joinedload(Booking.worker_links),
-        joinedload(Booking.additional_services).joinedload(BookingAdditionalService.worker_links),
-    )
-    booking_filter = and_(
+    query = select(Booking).options(*booking_split_options()).where(
         Booking.deleted_at.is_(None),
         Booking.status == "completed",
-        or_(
-            Booking.worker_links.any(BookingWorker.worker_id.in_(worker_ids)),
-            Booking.additional_services.any(
-                BookingAdditionalService.worker_links.any(
-                    AdditionalServiceWorker.worker_id.in_(worker_ids)
-                )
-            ),
-        ),
+        _assigned_to_workers(worker_ids),
     )
-    if period == "all":
-        completed_bookings = db.scalars(
-            select(Booking)
-            .options(*booking_options)
-            .where(booking_filter)
-            .order_by(Booking.date.desc(), Booking.time.desc(), Booking.created_at.desc())
-        ).unique().all()
-    else:
-        date_col_key = (
-            func.substr(Booking.date, 7, 4).concat(
-                func.substr(Booking.date, 4, 2)
-            ).concat(
-                func.substr(Booking.date, 1, 2)
-            )
-        )
-        completed_bookings = db.scalars(
-            select(Booking)
-            .options(*booking_options)
-            .where(
-                booking_filter,
-                date_col_key >= date_from_key,
-                date_col_key <= date_to_key,
-            )
-            .order_by(Booking.date.desc(), Booking.time.desc(), Booking.created_at.desc())
-        ).unique().all()
+    if period != "all":
+        query = query.where(_dmy_key(Booking.date).between(date_from_key, date_to_key))
+    completed_bookings = db.scalars(
+        query.order_by(Booking.date.desc(), Booking.time.desc(), Booking.created_at.desc())
+    ).unique().all()
     entries_query = select(PayrollEntry).where(_salary_entry_condition(), PayrollEntry.worker_id.in_(worker_ids))
     if period != "all":
         entries_query = entries_query.where(
@@ -23437,7 +22989,7 @@ def get_admin_workers_payroll(
         db, worker_ids, period=period, date_from=date_from, date_to=date_to,
     )
     payroll_summaries = _worker_payroll_summaries_from_data(
-        db, workers_list, completed_bookings, entries, _complaints_by_worker(_load_penalties(db)),
+        db, workers_list, completed_bookings, entries, _complaints_by_worker(_load_penalties(db, details=False)),
         shift_from=shift_from, shift_to=shift_to, period=period,
     )
     return [
@@ -24453,15 +24005,26 @@ def _parse_booking_date_param(value: str) -> str:
 
 
 
-def _booking_money_split_detail(db: Session, booking: Booking) -> BookingMoneySplitDetail:
+def _booking_money_split_detail(
+    db: Session,
+    booking: Booking,
+    *,
+    report: ReportSplits | None = None,
+    complaints_by_worker: dict[str, list] | None = None,
+) -> BookingMoneySplitDetail:
     """Полная деталь распределения денег по записи: авто-расчёт + фактические значения."""
-    penalties = _load_penalties(db)
-    complaints_by_worker = _complaints_by_worker(penalties)
+    if complaints_by_worker is None:
+        complaints_by_worker = _complaints_by_worker(_load_penalties(db))
+    catalog = report.catalog if report is not None else None
     # Авто-часть заморожена на момент завершения; effective-слой поверх как раньше.
-    split = _booking_split_auto(db, booking, complaints_by_worker)
+    # В отчётах завершённых заказов владельцы получают только фактические доли.
+    # Для карточки заказа нужен также предварительный расчёт по каждому владельцу.
+    split = _booking_split_auto(
+        db, booking, complaints_by_worker, allocate_owner_ids=report is None, catalog=catalog
+    )
 
     overrides = booking.money_split_overrides or {}
-    materials_auto = _booking_materials_cost_actual(db, booking)
+    materials_auto = _booking_materials_cost_actual(db, booking, catalog=catalog)
 
     workers: list[BookingMoneySplitWorkerItem] = []
     master_effective_total = 0
@@ -24485,7 +24048,7 @@ def _booking_money_split_detail(db: Session, booking: Booking) -> BookingMoneySp
             )
         )
 
-    all_txs = db.scalars(
+    all_txs = report.transactions.get(booking.id, []) if report is not None else db.scalars(
         select(PiggyBankTransaction)
         .where(PiggyBankTransaction.deleted_at.is_(None), PiggyBankTransaction.booking_id == booking.id)
         .order_by(PiggyBankTransaction.created_at.asc())
@@ -24499,7 +24062,7 @@ def _booking_money_split_detail(db: Session, booking: Booking) -> BookingMoneySp
 
     owner_shares: list[BookingMoneySplitOwnerItem] = []
     owner_by_owner_effective: dict[str, Decimal] = {}
-    shares = db.scalars(
+    shares = report.shares.get(booking.id, []) if report is not None else db.scalars(
         select(OwnerProfitShare)
         .where(
             OwnerProfitShare.booking_id == booking.id,
@@ -24508,11 +24071,15 @@ def _booking_money_split_detail(db: Session, booking: Booking) -> BookingMoneySp
         .order_by(OwnerProfitShare.created_at.asc())
     ).all()
     for share in shares:
-        owner = db.get(StaffUser, share.owner_id) if share.owner_id else None
+        if report is not None:
+            owner_name = report.owner_names[share.owner_id]
+        else:
+            owner = db.get(StaffUser, share.owner_id) if share.owner_id else None
+            owner_name = owner.name if owner else "Владелец"
         owner_shares.append(
             BookingMoneySplitOwnerItem(
                 ownerId=share.owner_id,
-                ownerName=owner.name if owner else "Владелец",
+                ownerName=owner_name,
                 amount=float(share.amount),
                 status=share.status,
                 shareId=share.id,
@@ -24525,7 +24092,7 @@ def _booking_money_split_detail(db: Session, booking: Booking) -> BookingMoneySp
     if not owner_shares and booking.status != "completed" and not is_credit and _should_persist_owner_shares(split):
         owners_effective = split["owners_total"]
 
-    piggy_svc = db.get(Service, booking.service_id) if booking.service_id else None
+    piggy_svc = split_service(db, booking.service_id, catalog)
     piggy_target = split.get("piggy_target") or ((piggy_svc.piggy_target or "").strip() if piggy_svc else "")
     if piggy_target not in ("detailing", "wash", "general"):
         piggy_target = split["resource_group"]
@@ -24568,6 +24135,12 @@ def _booking_money_split_detail(db: Session, booking: Booking) -> BookingMoneySp
         w.workerId: w.earned - asvc_by_worker.get(w.workerId, 0) for w in workers
     }
 
+    outsourcer_name = ""
+    if booking.is_outsource:
+        outsourcer_name = (
+            report.outsourcers.get(booking.outsourcer_id, "") if report is not None
+            else _outsourcer_name(db, booking.outsourcer_id)
+        )
     return BookingMoneySplitDetail(
         id=booking.id,
         clientName=booking.client_name,
@@ -24584,7 +24157,7 @@ def _booking_money_split_detail(db: Session, booking: Booking) -> BookingMoneySp
         resourceGroup=split["resource_group"],
         mainPrice=main_price,
         mainOutsourceAmount=int(split.get("main_outsource") or 0),
-        mainOutsourcerName=_outsourcer_name(db, booking.outsourcer_id) if booking.is_outsource else "",
+        mainOutsourcerName=outsourcer_name,
         additionalServices=[
             BookingAdditionalServiceItem(
                 name=a.name,
@@ -24684,16 +24257,9 @@ def get_owner_bookings_history(
 
 
     if parsed_from or parsed_to:
-        # DD.MM.YYYY -> YYYYMMDD ????? ? SQL (AUDIT-07)
-        def _iso_expr(col):
-            return (
-                func.substr(col, 7, 4)
-                .op("||")(func.substr(col, 4, 2))
-                .op("||")(func.substr(col, 1, 2))
-            )
         lower = (parsed_from or date.min).strftime("%Y%m%d")
         upper = (parsed_to or date.max).strftime("%Y%m%d")
-        query = query.where(_iso_expr(Booking.date) >= lower, _iso_expr(Booking.date) <= upper)
+        query = query.where(_dmy_key(Booking.date).between(lower, upper))
     if q and q.strip():
         search_query = query.options(
             selectinload(Booking.additional_services),
@@ -24737,19 +24303,9 @@ def get_owner_bookings_history(
     ]
 
 
-def _booking_owner_totals(db: Session, booking_ids: list[str]) -> dict[str, dict]:
+def _booking_owner_totals(rows: Iterable[tuple[OwnerProfitShare, str]]) -> dict[str, dict]:
     """После частичной выплаты на один заказ приходится несколько строк доли."""
     totals: dict[str, dict] = {}
-    if not booking_ids:
-        return totals
-    rows = db.execute(
-        select(OwnerProfitShare, StaffUser.name)
-        .join(StaffUser, StaffUser.id == OwnerProfitShare.owner_id)
-        .where(
-            OwnerProfitShare.booking_id.in_(booking_ids),
-            OwnerProfitShare.owner_id.in_(_active_owner_id_select()),
-        )
-    )
     for share, name in rows:
         row = totals.setdefault(share.owner_id, {
             "name": name, "accrued": Decimal(0), "paid": Decimal(0), "bookings": set(),
@@ -24785,9 +24341,10 @@ def get_owner_bookings_history_totals(
 
     completed_query = (
         select(Booking)
-        .options(joinedload(Booking.worker_links))
+        .options(*booking_split_options())
         .where(Booking.deleted_at.is_(None), Booking.status == "completed")
     )
+    completed_query = in_period(completed_query, Booking.date, parsed_from, parsed_to)
     bookings = db.scalars(completed_query).unique().all()
     if parsed_from or parsed_to:
         lower = parsed_from or date.min
@@ -24822,7 +24379,7 @@ def get_owner_bookings_history_totals(
         workers_list,
         worker_bookings,
         entries,
-        _complaints_by_worker(_load_penalties(db)),
+        _complaints_by_worker(_load_penalties(db, details=False)),
         shift_from=shift_from,
         shift_to=shift_to,
         period="custom" if shift_from and shift_to else "all",
@@ -24863,7 +24420,14 @@ def get_owner_bookings_history_totals(
 
     # ── Владельцы: доли прибыли по завершённым записям периода (к выплате / выплачено) ──
     booking_ids = [b.id for b in bookings]
-    owner_totals = _booking_owner_totals(db, booking_ids)
+    owner_totals = _booking_owner_totals(
+        (share, name) for ids in id_batches(booking_ids)
+        for share, name in db.execute(
+            select(OwnerProfitShare, StaffUser.name)
+            .join(StaffUser, StaffUser.id == OwnerProfitShare.owner_id)
+            .where(OwnerProfitShare.booking_id.in_(ids), StaffUser.role == "owner", StaffUser.active.is_(True))
+        )
+    )
     owners = [
         BookingTotalsOwnerItem(
             ownerId=owner_id,
@@ -24879,10 +24443,12 @@ def get_owner_bookings_history_totals(
     # ── Копилка: вклады по банкам (фактические проводки как в архиве,
     # авто-расчёт только если проводок ещё нет) ──
     piggy_totals: dict[str, dict] = {}
-    if booking_ids:
-        rows = db.scalars(select(PiggyBankTransaction).where(
+    for ids in id_batches(booking_ids):
+        rows = db.execute(select(
+            PiggyBankTransaction.booking_id, PiggyBankTransaction.resource_group, PiggyBankTransaction.amount
+        ).where(
             PiggyBankTransaction.deleted_at.is_(None),
-            PiggyBankTransaction.booking_id.in_(booking_ids),
+            PiggyBankTransaction.booking_id.in_(ids),
             PiggyBankTransaction.transaction_type == "deposit_24percent",
         ))
         for txn in rows:
@@ -24933,33 +24499,24 @@ def get_owner_archive(
     # ── Записи (завершённые) с лёгкой расчёткой ──
     booking_query = (
         select(Booking)
-        .options(joinedload(Booking.worker_links))
+        .options(*booking_split_options())
         .where(Booking.deleted_at.is_(None), Booking.status == "completed")
         .order_by(Booking.date.desc(), Booking.time.desc(), Booking.created_at.desc())
     )
     if parsed_from or parsed_to:
-        # DD.MM.YYYY -> YYYYMMDD ? SQL (AUDIT-07): ?????? ?? ???????? ?????.
-        def _archive_iso_expr(col):
-            return (
-                func.substr(col, 7, 4)
-                .op("||")(func.substr(col, 4, 2))
-                .op("||")(func.substr(col, 1, 2))
-            )
-        lower_iso = (parsed_from or date.min).strftime("%Y%m%d")
-        upper_iso = (parsed_to or date.max).strftime("%Y%m%d")
-        booking_query = booking_query.where(
-            _archive_iso_expr(Booking.date) >= lower_iso,
-            _archive_iso_expr(Booking.date) <= upper_iso,
-        )
+        lower = (parsed_from or date.min).strftime("%Y%m%d")
+        upper = (parsed_to or date.max).strftime("%Y%m%d")
+        booking_query = booking_query.where(_dmy_key(Booking.date).between(lower, upper))
     bookings = db.scalars(booking_query).unique().all()
 
-    penalties = _load_penalties(db)
+    penalties = _load_penalties(db, details=False)
     complaints_by_worker = _complaints_by_worker(penalties)
 
     archive_bookings: list[ArchiveBookingItem] = []
     summary = ArchiveSummary()
+    report = load_report_splits(db, bookings)
     for b in bookings:
-        detail = _booking_money_split_detail(db, b)
+        detail = _booking_money_split_detail(db, b, report=report, complaints_by_worker=complaints_by_worker)
         archive_bookings.append(
             ArchiveBookingItem(
                 id=b.id,
@@ -25026,11 +24583,11 @@ def get_owner_archive(
     summary.bookingCount = len(bookings)
 
     # ── Доходы и расходы за период ──
-    incomes = db.scalars(select(Income).where(Income.deleted_at.is_(None))).all()
-    incomes = [i for i in incomes if i.date and _in_range(i.date)]
+    all_incomes = db.scalars(select(Income).where(Income.deleted_at.is_(None))).all()
+    incomes = [i for i in all_incomes if i.date and _in_range(i.date)]
     incomes.sort(key=lambda i: (i.date, i.created_at), reverse=True)
-    expenses = db.scalars(select(Expense).where(Expense.deleted_at.is_(None))).all()
-    expenses = [e for e in expenses if e.date and _in_range(e.date)]
+    all_expenses = db.scalars(select(Expense).where(Expense.deleted_at.is_(None))).all()
+    expenses = [e for e in all_expenses if e.date and _in_range(e.date)]
     expenses.sort(key=lambda e: (e.date, e.created_at), reverse=True)
 
     summary.totalIncome = float(money(sum(i.amount for i in incomes)))
@@ -25065,14 +24622,15 @@ def get_owner_archive(
 
     # ── Движения копилки за период ──
     piggy_txs = sorted(
-        (t for t in _piggy_ledger(db) if _in_range(t.date)),
+        (t for t in _piggy_ledger(db, expenses=all_expenses, incomes=all_incomes) if _in_range(t.date)),
         key=lambda t: t.created_at, reverse=True,
     )
     summary.piggyTxCount = len(piggy_txs)
 
     piggy_payloads = []
+    tx_bookings = _transaction_bookings(db, piggy_txs, bookings)
     for t in piggy_txs:
-        b = db.get(Booking, t.booking_id) if t.booking_id else None
+        b = tx_bookings.get(t.booking_id)
         piggy_payloads.append(
             PiggyBankTransactionPayload(
                 id=t.id,
@@ -25131,6 +24689,7 @@ def get_owner_archive(
         shift_from=shift_from,
         shift_to=shift_to,
         period="custom" if shift_from and shift_to else "all",
+        catalog=report.catalog,
     )
     archive_payroll = [
         ArchivePayrollItem(
@@ -25166,7 +24725,10 @@ def get_owner_archive(
     archive_payroll.sort(key=lambda item: item.balance, reverse=True)
 
     # ── Доли владельцев по записям периода ──
-    owner_totals = _booking_owner_totals(db, [b.id for b in bookings])
+    owner_totals = _booking_owner_totals(
+        (share, report.owner_names[share.owner_id])
+        for shares in report.shares.values() for share in shares
+    )
     archive_owners = [
         ArchiveOwnerItem(
             ownerId=oid,
@@ -25274,43 +24836,27 @@ def get_owner_money_flow(
     entries: list[MoneyFlowEntry] = []
     summary = MoneyFlowSummary()
 
-    penalties = _load_penalties(db)
+    penalties = _load_penalties(db, details=False)
     complaints_by_worker = _complaints_by_worker(penalties)
-    staff_by_id = {s.id: s for s in db.scalars(select(StaffUser)).all()}
+    staff_by_id = {s.id: s for s in db.scalars(select(StaffUser).order_by(StaffUser.name))}
 
     # Зеркала зарплатных проводок: исключаем из доходов/расходов, чтобы не задваивать
-    payroll_expense_ids = {
-        e.expense_id
-        for e in db.scalars(
-            select(PayrollEntry).where(PayrollEntry.deleted_at.is_(None), PayrollEntry.expense_id.is_not(None))
-        ).all()
-        if e.expense_id
-    }
-    payroll_income_ids = {
-        e.income_id
-        for e in db.scalars(
-            select(PayrollEntry).where(PayrollEntry.deleted_at.is_(None), PayrollEntry.income_id.is_not(None))
-        ).all()
-        if e.income_id
-    }
+    payroll_expense_ids, payroll_income_ids = _payroll_mirror_ids(db)
 
     # ── 1. Завершённые записи: приход выручки + распределение ──
     booking_query = (
         select(Booking)
-        .options(
-            joinedload(Booking.worker_links),
-            joinedload(Booking.additional_services),
-        )
+        .options(*booking_split_options())
         .where(Booking.deleted_at.is_(None), Booking.status == "completed")
         .order_by(Booking.date.desc(), Booking.time.desc(), Booking.created_at.desc())
     )
+    booking_query = in_period(booking_query, Booking.date, parsed_from, parsed_to)
     bookings = db.scalars(booking_query).unique().all()
     bookings = [b for b in bookings if _in_range(b.date)]
 
-    period_booking_ids: set[str] = set()
+    report = load_report_splits(db, bookings)
     for b in bookings:
-        period_booking_ids.add(b.id)
-        detail = _booking_money_split_detail(db, b)
+        detail = _booking_money_split_detail(db, b, report=report, complaints_by_worker=complaints_by_worker)
         outsource_total = sum(
             int(a.outsource_amount or 0)
             for a in (b.additional_services or [])
@@ -25411,7 +24957,8 @@ def get_owner_money_flow(
         summary.allocatedOutsource += outsource_total
 
     # ── 2. Прочие доходы ──
-    incomes = [i for i in db.scalars(select(Income).where(Income.deleted_at.is_(None))).all() if i.date and _in_range(i.date)]
+    income_query = in_period(select(Income).where(Income.deleted_at.is_(None)), Income.date, parsed_from, parsed_to)
+    incomes = [i for i in db.scalars(income_query) if i.date and _in_range(i.date)]
     for i in sorted(incomes, key=lambda x: (x.date, _sort_dt(x.created_at)), reverse=True):
         if i.id in payroll_income_ids:
             continue  # зеркало вычета из зарплаты — не реальный приход
@@ -25432,7 +24979,8 @@ def get_owner_money_flow(
         summary.otherIncome += amount
 
     # ── 3. Расходы ──
-    expenses = [e for e in db.scalars(select(Expense).where(Expense.deleted_at.is_(None))).all() if e.date and _in_range(e.date)]
+    expense_query = in_period(select(Expense).where(Expense.deleted_at.is_(None)), Expense.date, parsed_from, parsed_to)
+    expenses = [e for e in db.scalars(expense_query) if e.date and _in_range(e.date)]
     for e in sorted(expenses, key=lambda x: (x.date, _sort_dt(x.created_at)), reverse=True):
         if e.id in payroll_expense_ids:
             continue  # зеркало премии/аванса/корректировки — учтено в выплатах
@@ -25453,9 +25001,7 @@ def get_owner_money_flow(
         summary.expensesTotal += amount
 
     # ── 4. Зарплатные проводки: выплаты/авансы (касса) и начисления (справочно) ──
-    workers_list = db.scalars(
-        select(StaffUser).where(StaffUser.role == "worker").order_by(StaffUser.name.asc())
-    ).all()
+    workers_list = [s for s in staff_by_id.values() if s.role == "worker"]
     worker_ids = [w.id for w in workers_list]
     shift_from: date | None = None
     shift_to: date | None = None
@@ -25539,15 +25085,17 @@ def get_owner_money_flow(
             )
 
     # ── 5. Депозиты клиентов: пополнения = предоплата ──
-    deposit_txs = [
-        t for t in db.scalars(select(DepositTransaction)).all() if t.date and _in_range(t.date)
-    ]
-    client_names = {
-        c.id: c.name for c in db.scalars(select(Client)).all()
-    }
-    for t in sorted(deposit_txs, key=lambda x: (x.date, _sort_dt(x.created_at)), reverse=True):
+    deposit_query = (
+        select(DepositTransaction, Client.name)
+        .outerjoin(Client, DepositTransaction.client_id == Client.id)
+        .where(DepositTransaction.transaction_type.in_(("topup", "adjust")))
+    )
+    deposit_txs = db.execute(in_period(deposit_query, DepositTransaction.date, parsed_from, parsed_to))
+    for t, name in sorted(deposit_txs, key=lambda x: (x[0].date, _sort_dt(x[0].created_at)), reverse=True):
+        if not t.date or not _in_range(t.date):
+            continue
         amount = float(money(abs(t.amount or 0)))
-        cname = client_names.get(t.client_id, t.client_id)
+        cname = name if name is not None else t.client_id
         ttype = t.transaction_type or ""
         if ttype == "topup":
             entries.append(
@@ -25595,7 +25143,9 @@ def get_owner_money_flow(
         "deposit_return": "piggy_deposit_return",
     }
     piggy_txs = [
-        t for t in _live_piggy_transactions(db) if t.date and _in_range(t.date)
+        t for t in _live_piggy_transactions(
+            db, types=piggy_move_types, start=parsed_from, end=parsed_to
+        ) if t.date and _in_range(t.date)
     ]
     for t in sorted(piggy_txs, key=lambda x: (x.date, _sort_dt(x.created_at)), reverse=True):
         mapped = piggy_move_types.get(t.transaction_type or "")
@@ -25652,7 +25202,7 @@ def get_owner_money_flow(
         )
     ]
     all_worker_entries = [
-        p for p in db.scalars(select(PayrollEntry).where(_salary_entry_condition())).all() if p.worker_id in worker_ids
+        p for p in all_payroll_entries if not p.is_owner_distribution and p.worker_id in worker_ids
     ] if not (date_from and date_to) else payroll_entries
     payroll_summaries = _worker_payroll_summaries_from_data(
         db,
@@ -25663,6 +25213,7 @@ def get_owner_money_flow(
         shift_from=shift_from,
         shift_to=shift_to,
         period="custom" if shift_from and shift_to else "all",
+        catalog=report.catalog,
     )
     for worker in workers_list:
         s = payroll_summaries.get(worker.id)
@@ -25691,13 +25242,7 @@ def get_owner_money_flow(
         )
 
     owner_totals: dict[str, dict] = {}
-    if period_booking_ids:
-        shares = db.scalars(
-            select(OwnerProfitShare).where(
-                OwnerProfitShare.booking_id.in_(period_booking_ids),
-                OwnerProfitShare.owner_id.in_(_active_owner_id_select()),
-            )
-        ).all()
+    for shares in report.shares.values():
         for share in shares:
             row = owner_totals.setdefault(
                 share.owner_id, {"accrued": 0, "paid_shares": 0, "payouts": 0}
@@ -26199,7 +25744,9 @@ def is_fixed_master_service(name: str | None) -> bool:
     return name is not None and name.strip().lower() == FIXED_MASTER_SERVICE_NAME
 
 
-def _is_fixed_master_service_db(db: Session, service_id: str | None, service_name: str | None) -> bool:
+def _is_fixed_master_service_db(
+    db: Session, service_id: str | None, service_name: str | None, *, catalog: SplitCatalog | None = None,
+) -> bool:
     """Определяет, оплачивается ли услуга мастеру фиксированно.
 
     Привязка СТРОГО ПО НАЗВАНИЮ: услуга "подготовка к полировке" всегда фиксированная
@@ -26208,18 +25755,33 @@ def _is_fixed_master_service_db(db: Session, service_id: str | None, service_nam
     """
     if is_fixed_master_service(service_name):
         return True
-    svc = db.get(Service, service_id) if service_id else None
+    svc = split_service(db, service_id, catalog)
     if svc is not None:
         return bool(svc.is_fixed_master)
     return False
 
 
-def _resource_group_for_service(db: Session, service_id: str) -> str:
-
-    svc = db.get(Service, service_id)
-
+def _resource_group_for_service(catalog: SplitCatalog, service_id: str) -> str:
+    svc = catalog.services.get(service_id)
     return svc.resource_group if svc else "wash"
 
+
+
+def _worker_period_bookings(db: Session, worker_id: str, start: str, end: str) -> list[Booking]:
+    """Одна и та же выборка для карточки мастера, расчёта баланса и выплаты."""
+    query = (
+        select(Booking)
+        .options(*booking_split_options())
+        .where(
+            Booking.deleted_at.is_(None), Booking.status == "completed",
+            _assigned_to_workers([worker_id]),
+            _dmy_key(Booking.date).between(
+                start[6:10] + start[3:5] + start[:2], end[6:10] + end[3:5] + end[:2]
+            ),
+        )
+        .order_by(Booking.date.desc(), Booking.time.desc())
+    )
+    return list(db.scalars(query).unique())
 
 
 def _worker_segment_earnings(
@@ -26235,45 +25797,16 @@ def _worker_segment_earnings(
     Используется, чтобы выплата с segment=all легла в ту копилку, где деньги
     реально заработаны, а не молча в wash. Возвращает {"wash": x, "detailing": y}.
     """
-    date_from_key = date_from[6:10] + date_from[3:5] + date_from[0:2]
-    date_to_key = date_to[6:10] + date_to[3:5] + date_to[0:2]
-    date_col_key = (
-        func.substr(Booking.date, 7, 4).concat(
-            func.substr(Booking.date, 4, 2)
-        ).concat(
-            func.substr(Booking.date, 1, 2)
-        )
-    )
-    completed = db.scalars(
-        select(Booking)
-        .options(
-            joinedload(Booking.worker_links),
-            joinedload(Booking.additional_services).joinedload(BookingAdditionalService.worker_links),
-        )
-        .where(
-            Booking.deleted_at.is_(None),
-            or_(
-                Booking.worker_links.any(BookingWorker.worker_id == worker_id),
-                Booking.additional_services.any(
-                    BookingAdditionalService.worker_links.any(
-                        AdditionalServiceWorker.worker_id == worker_id
-                    )
-                ),
-            ),
-            Booking.status == "completed",
-            date_col_key >= date_from_key,
-            date_col_key <= date_to_key,
-        )
-        .order_by(Booking.date.desc(), Booking.time.desc())
-    ).unique().all()
+    completed = _worker_period_bookings(db, worker_id, date_from, date_to)
+    catalog = load_split_catalog(db) if completed else SplitCatalog({}, {})
     earned: dict[str, int] = {"wash": 0, "detailing": 0}
     for b in completed:
-        split = _booking_split_auto(db, b, complaints_by_worker)
+        split = _booking_split_auto(db, b, complaints_by_worker, allocate_owner_ids=False, catalog=catalog)
         # Сплит уже содержит и override, и оплату доп-услуг (P2-14).
         amount = int(split["master_by_worker"].get(worker_id, 0))
         if amount <= 0:
             continue
-        rg = _resource_group_for_service(db, b.service_id)
+        rg = _resource_group_for_service(catalog, b.service_id)
         if rg in earned:
             earned[rg] += amount
     return earned
@@ -26437,47 +25970,15 @@ def _worker_period_balance(
     """Баланс мастера за период — ровно как на странице ЗП: заработанное по записям
     периода (сплит) + оклад (пропорция периоду) + смены + премии/корректировки −
     авансы − удержания − выплаты."""
-    date_from_key = date_from[6:10] + date_from[3:5] + date_from[0:2]  # DD.MM.YYYY → YYYYMMDD
-    date_to_key = date_to[6:10] + date_to[3:5] + date_to[0:2]
-
-    date_col_key = (
-        func.substr(Booking.date, 7, 4).concat(
-            func.substr(Booking.date, 4, 2)
-        ).concat(
-            func.substr(Booking.date, 1, 2)
-        )
-    )
-
-    bookings_query = (
-        select(Booking)
-        .options(
-            joinedload(Booking.worker_links),
-            joinedload(Booking.additional_services).joinedload(BookingAdditionalService.worker_links),
-        )
-        .where(
-            Booking.deleted_at.is_(None),
-            or_(
-                Booking.worker_links.any(BookingWorker.worker_id == worker.id),
-                Booking.additional_services.any(
-                    BookingAdditionalService.worker_links.any(
-                        AdditionalServiceWorker.worker_id == worker.id
-                    )
-                ),
-            ),
-            Booking.status == "completed",
-            date_col_key >= date_from_key,
-            date_col_key <= date_to_key,
-        )
-        .order_by(Booking.date.desc(), Booking.time.desc())
-    )
-    completed_bookings = db.scalars(bookings_query).unique().all()
+    completed_bookings = _worker_period_bookings(db, worker.id, date_from, date_to)
+    catalog = load_split_catalog(db) if completed_bookings else SplitCatalog({}, {})
 
     total_earned = 0
     for b in completed_bookings:
-        rg = _resource_group_for_service(db, b.service_id)
+        rg = _resource_group_for_service(catalog, b.service_id)
         if segment != "all" and rg != segment:
             continue
-        split = _booking_split_auto(db, b, complaints_by_worker)
+        split = _booking_split_auto(db, b, complaints_by_worker, allocate_owner_ids=False, catalog=catalog)
         # Ровно как в salary-detail: сплит включает и ручную сумму, и доп-услуги.
         total_earned += split["master_by_worker"].get(worker.id, 0)
 
@@ -26573,73 +26074,8 @@ def owner_worker_salary_detail(
 
 
 
-    date_from_key = df[6:10] + df[3:5] + df[0:2]  # DD.MM.YYYY → YYYYMMDD
-
-    date_to_key = dt[6:10] + dt[3:5] + dt[0:2]
-
-
-
-    # ── Completed bookings within date range (convert date string for proper comparison) ──
-
-    date_col_key = (
-
-        func.substr(Booking.date, 7, 4).concat(
-
-            func.substr(Booking.date, 4, 2)
-
-        ).concat(
-
-            func.substr(Booking.date, 1, 2)
-
-        )
-
-    )
-
-    bookings_query = (
-
-        select(Booking)
-
-        .options(
-
-            joinedload(Booking.worker_links),
-
-            joinedload(Booking.additional_services).joinedload(BookingAdditionalService.worker_links),
-
-        )
-
-        .where(
-
-            Booking.deleted_at.is_(None),
-
-            or_(
-
-                Booking.worker_links.any(BookingWorker.worker_id == worker_id),
-
-                Booking.additional_services.any(
-
-                    BookingAdditionalService.worker_links.any(
-
-                        AdditionalServiceWorker.worker_id == worker_id
-
-                    )
-
-                ),
-
-            ),
-
-            Booking.status == "completed",
-
-            date_col_key >= date_from_key,
-
-            date_col_key <= date_to_key,
-
-        )
-
-        .order_by(Booking.date.desc(), Booking.time.desc())
-
-    )
-
-    completed_bookings = db.scalars(bookings_query).unique().all()
+    completed_bookings = _worker_period_bookings(db, worker_id, df, dt)
+    catalog = load_split_catalog(db) if completed_bookings else SplitCatalog({}, {})
 
 
 
@@ -26670,7 +26106,7 @@ def owner_worker_salary_detail(
 
         percent, pay_type = _salary_booking_rate(b, worker, worker_link, worker_complaints)
 
-        rg = _resource_group_for_service(db, b.service_id)
+        rg = _resource_group_for_service(catalog, b.service_id)
 
         if segment != "all" and rg != segment:
 
@@ -26678,7 +26114,7 @@ def owner_worker_salary_detail(
 
         # Main + additional services contribution (единая модель распределения)
 
-        split = _booking_split_auto(db, b, complaints_by_worker)
+        split = _booking_split_auto(db, b, complaints_by_worker, allocate_owner_ids=False, catalog=catalog)
 
         # Сплит уже включает ручную сумму и оплату доп-услуг (P2-14).
 
@@ -26978,71 +26414,8 @@ def worker_my_salary_detail(
 
 
 
-    date_from_key = df[6:10] + df[3:5] + df[0:2]
-
-    date_to_key = dt[6:10] + dt[3:5] + dt[0:2]
-
-
-
-    date_col_key = (
-
-        func.substr(Booking.date, 7, 4).concat(
-
-            func.substr(Booking.date, 4, 2)
-
-        ).concat(
-
-            func.substr(Booking.date, 1, 2)
-
-        )
-
-    )
-
-    bookings_query = (
-
-        select(Booking)
-
-        .options(
-
-            joinedload(Booking.worker_links),
-
-            joinedload(Booking.additional_services).joinedload(BookingAdditionalService.worker_links),
-
-        )
-
-        .where(
-
-            Booking.deleted_at.is_(None),
-
-            or_(
-
-                Booking.worker_links.any(BookingWorker.worker_id == worker_id),
-
-                Booking.additional_services.any(
-
-                    BookingAdditionalService.worker_links.any(
-
-                        AdditionalServiceWorker.worker_id == worker_id
-
-                    )
-
-                ),
-
-            ),
-
-            Booking.status == "completed",
-
-            date_col_key >= date_from_key,
-
-            date_col_key <= date_to_key,
-
-        )
-
-        .order_by(Booking.date.desc(), Booking.time.desc())
-
-    )
-
-    completed_bookings = db.scalars(bookings_query).unique().all()
+    completed_bookings = _worker_period_bookings(db, worker_id, df, dt)
+    catalog = load_split_catalog(db) if completed_bookings else SplitCatalog({}, {})
 
 
 
@@ -27069,7 +26442,7 @@ def worker_my_salary_detail(
 
         percent, pay_type = _salary_booking_rate(b, worker, worker_link, worker_complaints)
 
-        rg = _resource_group_for_service(db, b.service_id)
+        rg = _resource_group_for_service(catalog, b.service_id)
 
         if segment != "all" and rg != segment:
 
@@ -27077,7 +26450,7 @@ def worker_my_salary_detail(
 
         # Main + additional services contribution (единая модель распределения)
 
-        split = _booking_split_auto(db, b, complaints_by_worker)
+        split = _booking_split_auto(db, b, complaints_by_worker, allocate_owner_ids=False, catalog=catalog)
 
         # Сплит уже включает ручную сумму и оплату доп-услуг (P2-14).
 
@@ -27608,12 +26981,22 @@ def owner_salary_detail(
     # Зарплата владельца, архив и история привязаны к дате заказа. Дата
     # реального движения денег учитывается отдельно в журнале выплат.
     parsed_from, parsed_to = _owner_salary_period(period, date_from, date_to)
-    live_booking_ids = _live_owner_share_booking_ids(db)
-    period_shares = db.scalars(
-        select(OwnerProfitShare)
-        .where(OwnerProfitShare.owner_id.in_(_active_owner_id_select()))
+    shares_query = (
+        select(OwnerProfitShare, Booking)
+        .outerjoin(Booking, Booking.id == OwnerProfitShare.booking_id)
+        .options(
+            load_only(Booking.service, Booking.client_name, Booking.client_phone, Booking.price,
+                      Booking.time, Booking.car, Booking.plate),
+            selectinload(Booking.worker_links).load_only(BookingWorker.worker_name),
+        )
+        .where(
+            OwnerProfitShare.owner_id.in_(_active_owner_id_select()),
+            or_(OwnerProfitShare.booking_id.is_(None),
+                and_(Booking.status == "completed", Booking.deleted_at.is_(None))),
+        )
         .order_by(OwnerProfitShare.created_at.desc())
-    ).all()
+    )
+    period_shares = db.execute(in_period(shares_query, OwnerProfitShare.date, parsed_from, parsed_to))
 
     total_accrued = 0
 
@@ -27629,9 +27012,7 @@ def owner_salary_detail(
 
 
 
-    for share in period_shares:
-        if not _is_live_owner_share(share, live_booking_ids):
-            continue
+    for share, booking_obj in period_shares:
         if (parsed_from or parsed_to) and not _stored_date_in_range(
             share.date, parsed_from or date.min, parsed_to or date.max
         ):
@@ -27641,8 +27022,6 @@ def owner_salary_detail(
         if share.owner_id not in owner_data:
 
             continue
-
-        booking_obj = db.get(Booking, share.booking_id)
 
         service = booking_obj.service if booking_obj else ""
 
@@ -27658,19 +27037,7 @@ def owner_salary_detail(
 
         plate = booking_obj.plate if booking_obj and booking_obj.plate else ""
 
-        worker_name = ""
-
-        if booking_obj:
-
-            worker_links = db.scalars(
-
-                select(BookingWorker).where(BookingWorker.booking_id == booking_obj.id)
-
-            ).all()
-
-            if worker_links:
-
-                worker_name = ", ".join(wl.worker_name for wl in worker_links)
+        worker_name = ", ".join(wl.worker_name for wl in booking_obj.worker_links) if booking_obj else ""
 
 
 

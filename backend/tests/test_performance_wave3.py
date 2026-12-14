@@ -1,6 +1,6 @@
 """Волна 3: индексы производительности + offset истории.
 
-- test_performance_indexes_exist: свежая БД содержит все 19 ix_-индексов
+- test_performance_indexes_exist: свежая БД содержит все 20 ix_-индексов
   (зеркало __table_args__ <-> add_performance_indexes).
 - test_bookings_history_offset_pages: limit/offset пагинация детерминирована.
 """
@@ -47,7 +47,7 @@ EXPECTED_INDEXES = {
     "booking_workers": ["ix_booking_workers_booking_id", "ix_booking_workers_worker_id"],
     "booking_additional_services": ["ix_bas_booking_id"],
     "booking_materials": ["ix_booking_materials_booking_id"],
-    "additional_service_workers": ["ix_asvc_workers_service_id"],
+    "additional_service_workers": ["ix_asvc_workers_service_id", "ix_asvc_workers_worker_id"],
     "notifications": ["ix_notifications_recipient"],
     "expenses": ["ix_expenses_date", "ix_expenses_booking_id"],
     "incomes": ["ix_incomes_date"],

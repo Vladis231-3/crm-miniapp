@@ -419,6 +419,18 @@ def upgrade_payment_accounting() -> str:
     return "applied"
 
 
+def upgrade_additional_worker_index() -> str:
+    """Поиск назначений мастера на допуслуги в календаре и зарплатах."""
+    from .database import engine
+
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS ix_asvc_workers_worker_id "
+            "ON additional_service_workers (worker_id, additional_service_id)"
+        )
+    return "applied"
+
+
 EXTRA_MIGRATIONS: list[tuple[str, Callable[[], str | None]]] = [
     (SLOT_UNIQUE_ID, upgrade_slot_unique_index),
     (OPKEY_ID, upgrade_op_keys),
@@ -429,4 +441,5 @@ EXTRA_MIGRATIONS: list[tuple[str, Callable[[], str | None]]] = [
     ("2026-11-11-booking-cancel-reason-007", upgrade_booking_cancel_reason),
     ("2026-11-29-deposit-month-wash-snapshot-008", upgrade_deposit_month_wash_snapshot),
     ("2026-11-29-payment-accounting-009", upgrade_payment_accounting),
+    ("2026-12-14-additional-worker-index-010", upgrade_additional_worker_index),
 ]

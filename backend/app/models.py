@@ -377,7 +377,10 @@ class BookingMaterial(Base):
 
 class AdditionalServiceWorker(Base):
     __tablename__ = "additional_service_workers"
-    __table_args__ = (Index("ix_asvc_workers_service_id", "additional_service_id"),)
+    __table_args__ = (
+        Index("ix_asvc_workers_service_id", "additional_service_id"),
+        Index("ix_asvc_workers_worker_id", "worker_id", "additional_service_id"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     additional_service_id: Mapped[str] = mapped_column(

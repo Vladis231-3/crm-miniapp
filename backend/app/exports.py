@@ -591,6 +591,7 @@ def build_owner_summary_export(
         context=context,
 
         penalties=penalties or [],
+        services=services,
 
         db=db,
 
@@ -733,6 +734,7 @@ def _build_owner_summary_export_data(
     owner_name: str,
 
     context: OwnerSummaryContext,
+    services: list[Service] | None = None,
 
     penalties: list[Penalty] | None = None,
 
@@ -793,11 +795,13 @@ def _build_owner_summary_export_data(
     # Единый расчёт заработка мастеров (как на странице ЗП): сплит записи,
     # а не «цена × процент». Ленивый импорт — exports импортируется из main.
     earned_by_booking: dict[str, dict[str, int]] = {}
-    if db is not None:
+    if db is not None and completed:
         from .main import _booking_split_auto
+        from .report_queries import load_split_catalog
 
+        catalog = load_split_catalog(db, services)
         for _booking in completed:
-            _split = _booking_split_auto(db, _booking, complaints_by_worker)
+            _split = _booking_split_auto(db, _booking, complaints_by_worker, allocate_owner_ids=False, catalog=catalog)
             earned_by_booking[_booking.id] = _split["master_by_worker"]
 
     unique_boxes = {booking.box.strip() for booking in bookings if booking.box.strip()}
@@ -2401,9 +2405,12 @@ def _build_export_data(
     # Единый расчёт заработка мастеров (как на странице ЗП): сплит записи,
     # а не «цена × процент». Сплиты считаем один раз на запись.
     earned_by_booking: dict[str, dict[str, int]] = {}
-    if db is not None:
+    if db is not None and completed:
+        from .report_queries import SplitCatalog
+
+        catalog = SplitCatalog(service_map, {item.id: item for item in stock_items})
         for _booking in completed:
-            _split = _booking_split_auto(db, _booking, complaints_by_worker)
+            _split = _booking_split_auto(db, _booking, complaints_by_worker, allocate_owner_ids=False, catalog=catalog)
             earned_by_booking[_booking.id] = _split["master_by_worker"]
 
 
@@ -3747,9 +3754,43 @@ def build_deposit_export_all(
 
     from sqlalchemy import select
 
-    clients = db.scalars(
-        select(Client).where(Client.deleted_at.is_(None), Client.deposit_active.is_(True)).order_by(Client.name.asc())
+    active = (Client.deleted_at.is_(None), Client.deposit_active.is_(True))
+    clients = db.execute(
+        select(Client.id, Client.name, Client.deposit_plan, Client.deposit_monthly, Client.deposit_washes_included)
+        .where(*active)
+        .order_by(Client.name.asc())
     ).all()
+
+    # Баланс считаем в Decimal за всю историю. Период ограничивает только лист движений.
+    balances: dict[str, Decimal] = {}
+    movements: dict[str, list[list[Any]]] = {}
+    transactions = (
+        select(
+            DepositTransaction.client_id, DepositTransaction.date, Client.name,
+            DepositTransaction.transaction_type, DepositTransaction.description,
+            DepositTransaction.amount, DepositTransaction.balance_after,
+        )
+        .join(Client, Client.id == DepositTransaction.client_id)
+        .where(*active)
+        .order_by(DepositTransaction.created_at.asc())
+        .execution_options(yield_per=512)
+    )
+    for t in db.execute(transactions):
+        balances[t.client_id] = balances.get(t.client_id, Decimal(0)) + t.amount
+        if date_from and t.date < date_from:
+            continue
+        if date_to and t.date > date_to:
+            continue
+        movements.setdefault(t.client_id, []).append(
+            [
+                t.date,
+                t.name,
+                DEPOSIT_TYPE_LABELS.get(t.transaction_type, t.transaction_type),
+                t.description or "",
+                float(t.amount),
+                float(t.balance_after),
+            ]
+        )
 
     client_rows = []
     txn_rows = []
@@ -3760,12 +3801,6 @@ def build_deposit_export_all(
         "unlimited": "Безлимит",
     }
     for client in clients:
-        txn = db.scalars(
-            select(DepositTransaction)
-            .where(DepositTransaction.client_id == client.id)
-            .order_by(DepositTransaction.created_at.asc())
-        ).all()
-        balance = sum(t.amount for t in txn) if txn else 0.0
         plan = plan_labels.get(
             (client.deposit_plan or "").strip() or "fee", "Абонплата"
         )
@@ -3775,24 +3810,10 @@ def build_deposit_export_all(
                 plan,
                 client.deposit_monthly or 0,
                 client.deposit_washes_included or 0,
-                balance,
+                balances.get(client.id, Decimal(0)),
             ]
         )
-        for t in txn:
-            if date_from and t.date < date_from:
-                continue
-            if date_to and t.date > date_to:
-                continue
-            txn_rows.append(
-                [
-                    t.date,
-                    client.name,
-                    DEPOSIT_TYPE_LABELS.get(t.transaction_type, t.transaction_type),
-                    t.description or "",
-                    float(t.amount),
-                    float(t.balance_after),
-                ]
-            )
+        txn_rows.extend(movements.pop(client.id, ()))
 
     workbook = Workbook()
     summary = workbook.active
