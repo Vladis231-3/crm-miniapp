@@ -128,7 +128,7 @@ from .audit_log import log_action
 from .authz import authorize_role
 
 if TYPE_CHECKING:
-    from .exports import GeneratedExport, OwnerSummaryReport
+    from .exports import GeneratedExport, OwnerSummaryExportData, OwnerSummaryReport
 
 from .models import (
 
@@ -10319,6 +10319,41 @@ def _send_export_to_telegram(
 
 
 
+@dataclass
+class _OwnerSummaryBatch:
+    """Данные одного запуска. Время и набор операций едины для всех получателей."""
+
+    company_name: str
+    period: str
+    now: datetime
+    bookings: list[Booking]
+    services: list[Service]
+    expenses: list[Expense]
+    incomes: list[Income]
+    piggy_transactions: list[PiggyBankTransaction]
+    penalties: list[Penalty]
+    _prepared: dict[str, OwnerSummaryExportData] = field(default_factory=dict, init=False)
+
+    def report(self, segment: str) -> OwnerSummaryReport:
+        from .exports import build_owner_summary_report
+
+        return build_owner_summary_report(
+            company_name=self.company_name, period=self.period, now=self.now, segment=segment,
+            bookings=self.bookings, services=self.services, piggy_transactions=self.piggy_transactions,
+            expenses=self.expenses, incomes=self.incomes,
+        )
+
+    def export(self, db: Session, owner: StaffUser, segment: str) -> GeneratedExport:
+        from .exports import prepare_owner_summary_export, render_owner_summary_export
+
+        if segment not in self._prepared:
+            self._prepared[segment] = prepare_owner_summary_export(
+                company_name=self.company_name, period=self.period, now=self.now, segment=segment,
+                bookings=self.bookings, services=self.services, db=db, penalties=self.penalties,
+            )
+        return render_owner_summary_export(self._prepared[segment], owner, self.period, segment)
+
+
 def _owner_summary_files(
 
     db: Session, actor_id: str, period: str, segment: str
@@ -10351,7 +10386,12 @@ def _owner_summary_files(
 
         )
 
+    batch = _load_owner_summary_batch(db, period)
+    return batch.report(segment), batch.export(db, owner, segment)
 
+
+def _load_owner_summary_batch(db: Session, period: str) -> _OwnerSummaryBatch:
+    from .exports import _summary_period_bounds
 
     _mark_overdue_bookings_for_admin_review(db)
 
@@ -10377,12 +10417,6 @@ def _owner_summary_files(
 
         },
 
-    )
-
-    from .exports import (
-        _summary_period_bounds,
-        build_owner_summary_export,
-        build_owner_summary_report,
     )
 
     now = datetime.now().astimezone()
@@ -10427,18 +10461,29 @@ def _owner_summary_files(
     piggy_transactions = _piggy_ledger(db, expenses=all_expenses, incomes=incomes)
 
     penalties = db.scalars(select(Penalty).order_by(Penalty.created_at.desc())).all()
-    shared = {
-        "company_name": str(company_settings.get("name") or "ATMOSFERA"),
-        "bookings": bookings,
-        "services": services,
-        "piggy_transactions": piggy_transactions,
-        "period": period,
-        "segment": segment,
-        "now": now,
-    }
-    report = build_owner_summary_report(expenses=expenses, incomes=incomes, **shared)
-    export_file = build_owner_summary_export(owner=owner, penalties=penalties, db=db, **shared)
-    return report, export_file
+    return _OwnerSummaryBatch(
+        company_name=str(company_settings.get("name") or "ATMOSFERA"),
+        period=period, now=now, bookings=bookings, services=services,
+        expenses=expenses, incomes=incomes, piggy_transactions=piggy_transactions, penalties=penalties,
+    )
+
+
+def _send_summary_document(recipient: StaffUser, export_file: GeneratedExport) -> None:
+    send_telegram_document(
+        recipient.telegram_chat_id,
+        file_name=export_file.file_name,
+        content=export_file.content,
+        caption=export_file.telegram_caption,
+        mime_type=export_file.media_type.split(";", 1)[0],
+    )
+
+
+def _notify_owner_summary(db: Session, owners: list[StaffUser], report: OwnerSummaryReport) -> None:
+    for owner in owners:
+        db.add(Notification(
+            id=f"n-{uuid4()}", recipient_role="owner", recipient_id=owner.id,
+            message=report.message, read=False, created_at=_now(),
+        ))
 
 
 def _send_owner_summary_report(
@@ -10463,19 +10508,7 @@ def _send_owner_summary_report(
 
         try:
 
-            send_telegram_document(
-
-                recipient.telegram_chat_id,
-
-                file_name=export_file.file_name,
-
-                content=export_file.content,
-
-                caption=export_file.telegram_caption,
-
-                mime_type=export_file.media_type.split(";", 1)[0],
-
-            )
+            _send_summary_document(recipient, export_file)
 
             results.append(TelegramDeliveryResult(owner_id=recipient.id, success=True, error=None))
 
@@ -10483,29 +10516,7 @@ def _send_owner_summary_report(
 
             results.append(TelegramDeliveryResult(owner_id=recipient.id, success=False, error=str(exc)))
 
-    # Create in-app notifications for ALL active owners (not just Telegram recipients)
-
-    for owner in all_owners:
-
-        db.add(
-
-            Notification(
-
-                id=f"n-{uuid4()}",
-
-                recipient_role="owner",
-
-                recipient_id=owner.id,
-
-                message=report.message,
-
-                read=False,
-
-                created_at=_now(),
-
-            )
-
-        )
+    _notify_owner_summary(db, all_owners, report)
 
     delivered = sum(1 for r in results if r.success)
 

@@ -32,6 +32,7 @@ import json
 import logging
 import re
 from datetime import UTC, datetime, timedelta
+from functools import cached_property
 from typing import Any
 from uuid import uuid4
 
@@ -1495,33 +1496,45 @@ def _parse_event_text_loose(text: Any, service_names: list[str]) -> dict[str, st
     return result
 
 
-def _active_service_names(db: Any) -> list[str]:
-    """Названия активных услуг из каталога — для распознавания в тексте события."""
-    from .models import Service
+class _CalendarPage:
+    """Справочники нужны только при разборе одной страницы ответа Google."""
 
-    return [row.name for row in db.query(Service).filter(Service.active.is_(True)).all()]
+    def __init__(self, db: Any) -> None:
+        self.db = db
 
+    @cached_property
+    def service_names(self) -> list[str]:
+        from .models import Service
 
-def _booking_by_google_event(db: Any, event_id: str) -> Any | None:
-    """Запись по идентификатору события Google из любого подключённого календаря."""
-    from .models import Booking
+        return [name for (name,) in self.db.query(Service.name).filter(Service.active.is_(True))]
 
-    booking = db.query(Booking).filter(Booking.google_event_id == event_id).first()
-    if booking is not None:
-        return booking
-    # События не-основных календарей хранятся в карте google_event_ids.
-    candidates = (
-        db.query(Booking)
-        .filter(Booking.google_event_ids.isnot(None))
-        .order_by(Booking.created_at.desc())
-        .limit(500)
-        .all()
-    )
-    for candidate in candidates:
-        mapping = candidate.google_event_ids
-        if isinstance(mapping, dict) and event_id in {str(v) for v in mapping.values()}:
-            return candidate
-    return None
+    @cached_property
+    def secondary_booking_ids(self) -> dict[str, str]:
+        from .models import Booking
+
+        candidates = (
+            self.db.query(Booking.id, Booking.google_event_ids)
+            .filter(Booking.google_event_ids.isnot(None))
+            .order_by(Booking.created_at.desc())
+            .limit(500)
+        )
+        by_event: dict[str, str] = {}
+        for booking_id, mapping in candidates:
+            if isinstance(mapping, dict):
+                for event_id in mapping.values():
+                    # При повторе идентификатора сохраняем самую новую запись.
+                    by_event.setdefault(str(event_id), booking_id)
+        return by_event
+
+    def booking_by_google_event(self, event_id: str) -> Any | None:
+        from .models import Booking
+
+        # Основной идентификатор может появиться в ходе обработки этой же страницы.
+        booking = self.db.query(Booking).filter(Booking.google_event_id == event_id).first()
+        if booking is not None:
+            return booking
+        booking_id = self.secondary_booking_ids.get(event_id)
+        return self.db.get(Booking, booking_id) if booking_id is not None else None
 
 
 def _event_updated_utc(event: dict[str, Any]) -> datetime | None:
@@ -1555,7 +1568,7 @@ def _event_is_stale(event: dict[str, Any], booking: Any) -> bool:
 
 
 def _update_booking_from_event(
-    db: Any, booking: Any, event: dict[str, Any], settings: Settings
+    page: _CalendarPage, booking: Any, event: dict[str, Any], settings: Settings
 ) -> None:
     """Перенести правки события Google в запись CRM (время + текст).
 
@@ -1597,7 +1610,7 @@ def _update_booking_from_event(
     description_text = event.get("description") or ""
     description_fields = _parse_event_description(description_text)
     event_text_for_loose = f"{event.get('summary') or ''}\n{description_text}"
-    loose = _parse_event_text_loose(event_text_for_loose, _active_service_names(db))
+    loose = _parse_event_text_loose(event_text_for_loose, page.service_names)
 
     from .models import Client
     from .schemas import normalize_phone_digits
@@ -1614,7 +1627,7 @@ def _update_booking_from_event(
 
     fields = description_fields
     updated_fields: set[str] = set()
-    client = db.get(Client, booking.client_id)
+    client = page.db.get(Client, booking.client_id)
 
     new_name = (fields.get("Клиент") or loose.get("name") or "").strip()
     if new_name and new_name != booking.client_name:
@@ -1692,7 +1705,7 @@ def _find_duplicate_booking(
 
 
 def _create_booking_from_event(
-    db: Any, event: dict[str, Any], settings: Settings
+    page: _CalendarPage, event: dict[str, Any], settings: Settings
 ) -> bool:
     """Создать запись CRM (source="google") из события, созданного в Google.
 
@@ -1713,7 +1726,7 @@ def _create_booking_from_event(
     fields = _parse_event_description(event.get("description"))
     description_text = event.get("description") or ""
     event_text = f"{event.get('summary') or ''}\n{description_text}"
-    loose = _parse_event_text_loose(event_text, _active_service_names(db))
+    loose = _parse_event_text_loose(event_text, page.service_names)
     phone = ""
     phone_raw = fields.get("Телефон") or loose.get("phone") or ""
     if phone_raw:
@@ -1730,6 +1743,7 @@ def _create_booking_from_event(
     # Сопоставляем с уже известным клиентом: в первую очередь по телефону
     # (точное совпадение, при неудаче — нормализованное сравнение), затем по
     # имени. Найденного клиента НЕ дублируем, а пополняем карточку данными.
+    db = page.db
     client = None
     if phone:
         client = (
@@ -1814,12 +1828,12 @@ def _create_booking_from_event(
 
 
 def _apply_calendar_event(
-    db: Any, settings: Settings, event: dict[str, Any], result: dict[str, Any]
+    page: _CalendarPage, settings: Settings, event: dict[str, Any], result: dict[str, Any]
 ) -> None:
     """Применить одно событие Google к CRM (создать/обновить/отменить)."""
     event_id = event.get("id")
     if event.get("status") == "cancelled":
-        booking = _booking_by_google_event(db, event_id)
+        booking = page.booking_by_google_event(event_id)
         if booking is not None and booking.status not in {"completed", "cancelled"}:
             booking.status = "cancelled"
             result["cancelled"] += 1
@@ -1830,21 +1844,21 @@ def _apply_calendar_event(
     if crm_booking_id:
         from .models import Booking
 
-        booking = db.get(Booking, crm_booking_id)
+        booking = page.db.get(Booking, crm_booking_id)
         # Событие принадлежит нашей записи: переносим время в CRM, но только
         # если событие действительно наше (google_event_id совпадает/пуст).
         if booking is not None and booking.google_event_id in (None, event_id):
-            _update_booking_from_event(db, booking, event, settings)
+            _update_booking_from_event(page, booking, event, settings)
             if not booking.google_event_id:
                 booking.google_event_id = event_id
             result["updated"] += 1
         return
 
-    booking = _booking_by_google_event(db, event_id)
+    booking = page.booking_by_google_event(event_id)
     if booking is not None:
-        _update_booking_from_event(db, booking, event, settings)
+        _update_booking_from_event(page, booking, event, settings)
         result["updated"] += 1
-    elif _create_booking_from_event(db, event, settings):
+    elif _create_booking_from_event(page, event, settings):
         result["created"] += 1
     else:
         # Дубль уже существующей записи клиента — просто пропускаем.
@@ -1928,8 +1942,9 @@ def _pull_one_calendar(db: Any, settings: Settings, conn: dict[str, Any]) -> dic
                     db, settings, "GET", "calendars/primary/events",
                     params=query, conn=conn,
                 )
+                page_data = _CalendarPage(db)
                 for item in page.get("items", []):
-                    _apply_calendar_event(db, settings, item, result)
+                    _apply_calendar_event(page_data, settings, item, result)
                 page_token = page.get("nextPageToken")
                 if not page_token:
                     break

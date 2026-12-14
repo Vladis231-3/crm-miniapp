@@ -15,11 +15,12 @@ from ..outbox import process_outbox_batch
 from ..schemas import OwnerReminderDispatchPayload
 from ..security import secure_equals
 from ..main import (
-    _all_owner_telegram_recipients,
+    _all_active_owners,
     _dispatch_booking_reminders,
     _dispatch_return_visit_reminders,
-    _owner_summary_files,
-    _send_owner_summary_report,
+    _load_owner_summary_batch,
+    _notify_owner_summary,
+    _send_summary_document,
     logger,
     settings,
 )
@@ -126,18 +127,27 @@ def run_reports_cron(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid cron secret",
         )
-    recipients = _all_owner_telegram_recipients(db)
+    owners = _all_active_owners(db)
+    recipients = [owner for owner in owners if owner.telegram_chat_id]
+    if not recipients:
+        return {"owners": 0, "reportsSent": 0, "reportsFailed": 0}
+    batch = _load_owner_summary_batch(db, "daily")
     sent = 0
     failed = 0
-    seen_owner_ids: set[str] = set()
-    for recipient in recipients:
-        if recipient.id in seen_owner_ids:
+    for segment in ("wash", "detailing"):
+        try:
+            report = batch.report(segment)
+        except Exception:
+            logger.exception("Daily report preparation failed for segment %s", segment)
+            failed += len(recipients)
             continue
-        seen_owner_ids.add(recipient.id)
-        for segment in ("wash", "detailing"):
+        # Одно уведомление на направление для каждого активного владельца.
+        # XLSX содержит имя получателя, его отправляем только в личный чат.
+        _notify_owner_summary(db, owners, report)
+        for recipient in recipients:
             try:
-                report, export_file = _owner_summary_files(db, recipient.id, "daily", segment)
-                _send_owner_summary_report(db, recipient.id, report, export_file)
+                export_file = batch.export(db, recipient, segment)
+                _send_summary_document(recipient, export_file)
                 sent += 1
             except Exception:
                 logger.exception(
@@ -147,4 +157,4 @@ def run_reports_cron(
                 )
                 failed += 1
     db.commit()
-    return {"owners": len(seen_owner_ids), "reportsSent": sent, "reportsFailed": failed}
+    return {"owners": len(recipients), "reportsSent": sent, "reportsFailed": failed}

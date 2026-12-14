@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from io import BytesIO
+from types import SimpleNamespace
 
 import pytest
 from openpyxl import load_workbook
@@ -45,6 +46,68 @@ def _booking(models, client_id, key, day, status="completed", **kwargs):
         service="Мойка", service_id="s1", date=day, time="12:00", duration=30,
         price=100, status=status, box=key, payment_type="cash", **kwargs,
     )
+
+
+def test_daily_cron_prepares_each_segment_once_and_personalizes_delivery(store, monkeypatch):
+    db, main, models, queries = store
+    from app import exports
+    from app.routers import cron
+
+    monkeypatch.setattr(cron, "settings", SimpleNamespace(cron_secret="local-test"))
+    for key, chat in (("Anna", "101"), ("Boris", "102"), ("Offline", ""), ("Disabled", "103")):
+        db.add(models.StaffUser(
+            id=key, login=key, name=key, role="owner", password_hash="",
+            telegram_chat_id=chat, active=key != "Disabled",
+        ))
+    db.commit()
+    queries.clear()
+    prepared = []
+    prepare = exports.prepare_owner_summary_export
+
+    def counted(**kwargs):
+        prepared.append((kwargs["segment"], kwargs["now"]))
+        return prepare(**kwargs)
+
+    deliveries = []
+
+    def send(chat, *, file_name, content, **kwargs):
+        workbook = load_workbook(BytesIO(content), read_only=True)
+        try:
+            owner = workbook.active["A3"].value
+        finally:
+            workbook.close()
+        deliveries.append((chat, file_name.split("-")[3], owner))
+        if chat == "101" and "wash" in file_name:
+            raise RuntimeError("offline")
+
+    monkeypatch.setattr(exports, "prepare_owner_summary_export", counted)
+    monkeypatch.setattr(main, "send_telegram_document", send)
+    result = cron.run_reports_cron(authorization="Bearer local-test", db=db)
+    assert result == {"owners": 2, "reportsSent": 3, "reportsFailed": 1}
+    assert sorted(deliveries) == sorted(
+        (chat, segment, f"Владелец: {name}")
+        for chat, name in (("101", "Anna"), ("102", "Boris"))
+        for segment in ("wash", "detailing")
+    )
+    assert [segment for segment, _ in prepared] == ["wash", "detailing"]
+    assert prepared[0][1] == prepared[1][1]
+    for table in ("expenses", "incomes", "penalties", "services"):
+        assert sum(sql.startswith(f"SELECT {table}.") for sql in queries) == 1
+    notifications = db.scalars(select(models.Notification)).all()
+    assert sorted(n.recipient_id for n in notifications) == [
+        "Anna", "Anna", "Boris", "Boris", "Offline", "Offline",
+    ]
+
+
+def test_daily_cron_skips_report_queries_without_recipients(store, monkeypatch):
+    db, _, _, queries = store
+    from app.routers import cron
+
+    monkeypatch.setattr(cron, "settings", SimpleNamespace(cron_secret="local-test"))
+    queries.clear()
+    result = cron.run_reports_cron(authorization="Bearer local-test", db=db)
+    assert result == {"owners": 0, "reportsSent": 0, "reportsFailed": 0}
+    assert len(queries) == 1
 
 
 def test_upcoming_reminders_load_clients_workers_and_services_in_batches(store):

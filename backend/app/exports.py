@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import io
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from functools import lru_cache
@@ -567,7 +567,18 @@ def build_owner_summary_export(
     db: Session | None = None,
 
 ) -> GeneratedExport:
+    data = prepare_owner_summary_export(
+        company_name=company_name, bookings=bookings, services=services, penalties=penalties,
+        period=period, segment=segment, now=now, db=db,
+    )
+    return render_owner_summary_export(data, owner, period, segment)
 
+
+def prepare_owner_summary_export(
+    *, company_name: str, bookings: list[Booking], services: list[Service],
+    penalties: list[Penalty] | None, period: ReportPeriod, segment: ReportSegment,
+    now: datetime | None, db: Session | None,
+) -> OwnerSummaryExportData:
     context = _build_owner_summary_context(
 
         company_name=company_name,
@@ -584,9 +595,9 @@ def build_owner_summary_export(
 
     )
 
-    data = _build_owner_summary_export_data(
+    return _build_owner_summary_export_data(
 
-        owner_name=owner.name.strip() or owner.login,
+        owner_name="",
 
         context=context,
 
@@ -597,6 +608,11 @@ def build_owner_summary_export(
 
     )
 
+
+def render_owner_summary_export(
+    data: OwnerSummaryExportData, owner: StaffUser, period: ReportPeriod, segment: ReportSegment,
+) -> GeneratedExport:
+    data = replace(data, owner_name=owner.name.strip() or owner.login)
     slug = data.generated_at.strftime("%Y-%m-%d-%H%M")
 
     file_name = f"owner-summary-{period}-{segment}-{slug}.xlsx"
