@@ -20,6 +20,24 @@ export default defineConfig({
   // File types to support raw imports. Never add .css, .tsx, or .ts files to this.
   assetsInclude: ['**/*.svg', '**/*.csv'],
 
+  // Разделяем крупные экраны и библиотеки до минификации. Так esbuild на
+  // Windows не приходится передавать весь интерфейс через временный файл.
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('/node_modules/')) {
+            if (id.includes('/lucide-react/')) return 'icons'
+            if (/\/(recharts|d3-[^/]+|victory-vendor|lodash)\//.test(id)) return 'charts'
+            return 'vendor'
+          }
+          if (id.includes('/components/owner/')) return 'owner'
+          if (id.includes('/components/admin/')) return 'admin'
+        },
+      },
+    },
+  },
+
   // Pre-bundle ALL dependencies in one pass instead of discovering them lazily.
   // Removes the cold-start delay (first request to /src/main.tsx) and the
   // "new dependencies optimized, reloading" hiccup when a dep is first imported.

@@ -23,18 +23,26 @@ BUILD = ROOT / os.getenv("FINANCE_TEST_BUILD", "dist")
 sys.path.insert(0, str(ROOT.parent / "backend"))
 
 
-class OwnerFinanceTests(unittest.TestCase):
+def setUpModule():
+    # FastAPI привязывает движок к базе при первом импорте. Все роли работают
+    # с одной временной базой, перед каждым сценарием возвращаем её к seed.
+    CrmBrowserCase.start()
+
+
+class CrmBrowserCase(unittest.TestCase):
     @classmethod
-    def setUpClass(cls):
+    def start(cls):
         temp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(temp.cleanup)
+        unittest.addModuleCleanup(temp.cleanup)
         cls.db_path = Path(temp.name) / "finance.sqlite3"
+        os.environ.pop("BACKEND_DATABASE_URL", None)
         os.environ.update(
             DATABASE_URL=f"sqlite:///{cls.db_path.as_posix()}",
             PERSISTENT_DATA_DIR=temp.name, PYTHON_DOTENV_DISABLED="1",
             APP_ENV="development", APP_SECRET="test-secret", ALLOW_DEMO_SEED_DATA="true",
             ALLOW_INSECURE_CLIENT_AUTH="true", TELEGRAM_BOT_TOKEN="123456:test-bot-token",
             RUN_EMBEDDED_BOT="false", SYNC_TELEGRAM_WEBHOOK="false",
+            OUTBOX_TG_ENABLED="false", OUTBOX_GOOGLE_ENABLED="false",
         )
         from app.database import SessionLocal, engine
         from app.main import _local_today, app
@@ -48,8 +56,8 @@ class OwnerFinanceTests(unittest.TestCase):
             StaffUser,
         )
 
-        cls.addClassCleanup(engine.dispose)
-        cls.api = cls.enterClassContext(TestClient(app))
+        unittest.addModuleCleanup(engine.dispose)
+        cls.api = unittest.enterModuleContext(TestClient(app))
         cls.today = _local_today().strftime("%d.%m.%Y")
         cls.earlier = (_local_today() - timedelta(days=14)).strftime("%d.%m.%Y")
         cls.week_start = (_local_today() - timedelta(days=(_local_today().weekday() - 5) % 7)).strftime("%d.%m.%Y")
@@ -81,12 +89,12 @@ class OwnerFinanceTests(unittest.TestCase):
         cls.api.headers["Authorization"] = 'user={"id":662244}'
         cls.api.post("/api/auth/consent").raise_for_status()
         cls.seed = sqlite3.connect(":memory:")
-        cls.addClassCleanup(cls.seed.close)
+        unittest.addModuleCleanup(cls.seed.close)
         with closing(sqlite3.connect(cls.db_path)) as db:
             db.backup(cls.seed)
-        playwright = cls.enterClassContext(sync_playwright())
+        playwright = unittest.enterModuleContext(sync_playwright())
         cls.browser = playwright.chromium.launch()
-        cls.addClassCleanup(cls.browser.close)
+        unittest.addModuleCleanup(cls.browser.close)
 
     def serve(self, route):
         request = route.request
@@ -102,18 +110,131 @@ class OwnerFinanceTests(unittest.TestCase):
         else:
             route.abort()
 
-    def setUp(self):
+    def open_crm(self, uid="662244"):
         with closing(sqlite3.connect(self.db_path)) as db:
             self.seed.backup(db)
+        self.api.headers["Authorization"] = 'user={"id":' + uid + '}'
+        self.prepare_session()
         self.page = self.browser.new_page(timezone_id="Europe/Moscow")
         self.addCleanup(self.page.close)
         self.page.set_default_timeout(12000)
         self.page.route("**/*", self.serve)
         self.page.goto("https://crm.test/")
-        self.page.locator("[data-owner-build]").wait_for()
+
+    def prepare_session(self):
+        pass
 
     def button(self, label):
         return self.page.get_by_role("button", name=label, exact=True)
+
+
+class StaffSessionTests(CrmBrowserCase):
+    def prepare_session(self):
+        from app.database import SessionLocal
+        from app.models import Booking, BookingWorker, Client, StaffUser
+
+        with SessionLocal.begin() as db:
+            worker = db.get(StaffUser, self.worker_id)
+            admin = db.scalar(select(StaffUser).where(StaffUser.role == "admin"))
+            worker.telegram_chat_id = "334455"
+            admin.telegram_chat_id = "334456"
+            client = db.get(Client, "test-client")
+            db.add(Booking(
+                id="old-visit", client=client, client_name=client.name, client_phone=client.phone,
+                service_id="s2", service="Архивная полировка", car="Retro", date="31.01.2020",
+                notes="Примечание из архивной карточки",
+                time="12:00", duration=40, price=5000, status="completed", box="Тест",
+                payment_type="cash", payment_settled=True,
+                worker_links=[BookingWorker(worker_id=worker.id, worker_name=worker.name, percent=20)],
+            ))
+        self.api.post("/api/auth/consent").raise_for_status()
+        self.requests = []
+
+    def serve(self, route):
+        url = urlsplit(route.request.url)
+        if url.path.startswith("/api/"):
+            self.requests.append(url)
+        super().serve(route)
+
+    def queries(self, path):
+        return [r.query for r in self.requests if r.path == path]
+
+    def test_worker_profile_history_and_calendar(self):
+        self.open_crm("334455")
+        self.button("Расписание").first.click()
+        with self.page.expect_response("**/api/worker/calendar?month=*"):
+            self.button("Календарь").click()
+        self.assertFalse(self.queries("/api/worker/profile-summary"))
+        with self.page.expect_response("**/api/worker/profile-summary"):
+            self.button("Профиль").click()
+        self.page.get_by_text("Безопасность", exact=True).click()
+        self.button("Назад").click()
+        self.assertFalse(self.queries("/api/auth/session/staff-booking-history"))
+        self.page.get_by_text("История задач", exact=True).click()
+        expect(self.page.get_by_text("Архивная полировка", exact=True)).to_be_visible()
+        self.assertEqual(len(self.queries("/api/worker/profile-summary")), 1)
+        self.assertEqual(len(self.queries("/api/auth/session/staff-booking-history")), 1)
+
+    def test_worker_car_search_can_retry_opening_an_archived_booking(self):
+        self.open_crm("334455")
+        self.button("Поиск по записям").click()
+        self.page.get_by_label("Поиск по записям").fill("Retro")
+        expect(self.page.get_by_text("Retro", exact=True)).to_be_visible()
+        self.assertFalse(self.queries("/api/auth/session/staff-booking-history"))
+        self.page.route(
+            "**/api/auth/session/staff-booking-history?*",
+            lambda route: route.fulfill(status=503, json={"detail": "Temporary failure"}),
+            times=1,
+        )
+        self.button("Открыть запись").click()
+        expect(self.page.get_by_text("Не удалось загрузить историю.", exact=True)).to_be_visible()
+        self.button("Повторить").click()
+        expect(self.page.get_by_text("Примечание из архивной карточки", exact=True)).to_be_visible()
+        self.assertEqual(len(self.queries("/api/auth/session/staff-booking-history")), 1)
+
+    def test_admin_search_and_shift_rate(self):
+        self.open_crm("334456")
+        search = self.page.get_by_label("Поиск по записям")
+        expect(search).to_be_visible()
+        self.assertFalse(self.queries("/api/admin/workers/payroll"))
+        self.assertFalse(self.queries("/api/auth/session/staff-booking-history"))
+        search.fill("Retro")
+        expect(self.page.get_by_text("Найдено записей: 1", exact=True)).to_be_visible()
+        self.assertEqual(len(self.queries("/api/auth/session/staff-booking-history")), 1)
+        self.button("Сотрудники").click()
+        self.page.get_by_placeholder("Поиск мастера").fill("Тестер")
+        self.page.get_by_text("Смена, ₽", exact=True).locator("..").locator("input").fill("1450")
+        with self.page.expect_response(lambda r: r.request.method == "PUT" and "/workers/payroll?" in r.url) as put:
+            self.button("Сохранить сотрудников").click()
+        self.assertIn("include_payroll=false", put.value.url)
+        saved = next(w for w in put.value.json() if w["id"] == self.worker_id)
+        self.assertEqual(saved["salaryPerShift"], 1450)
+        self.assertIsNone(saved["payrollSummary"])
+        self.button("Зарплаты").click()
+        expect(self.page.get_by_text("Тестер", exact=True).first).to_be_visible()
+        self.assertTrue(any("preview_limit=4" in q for q in self.queries("/api/admin/workers/payroll")))
+
+    def test_advance_uses_lifetime_earnings_even_in_day_view(self):
+        self.open_crm("334456")
+        self.button("Зарплаты").click()
+        with self.page.expect_response("**/api/admin/workers/payroll?*period=day*") as day:
+            self.button("День").click()
+        worker = next(w for w in day.value.json() if w["id"] == self.worker_id)
+        self.assertLess(worker["payrollSummary"]["accruedFromBookings"], 1000)
+        card = self.page.locator("div").filter(
+            has=self.page.get_by_text("Тестер", exact=True),
+        ).filter(has=self.page.get_by_placeholder("Сумма", exact=True)).last
+        card.get_by_placeholder("Сумма", exact=True).fill("100")
+        with self.page.expect_response("**/api/payroll/entries") as advance:
+            card.get_by_role("button", name="Аванс мастеру", exact=True).click()
+        self.assertEqual(advance.value.status, 200, advance.value.text())
+        self.assertEqual(advance.value.json()["id"], self.worker_id)
+
+
+class OwnerFinanceTests(CrmBrowserCase):
+    def setUp(self):
+        self.open_crm()
+        self.page.locator("[data-owner-build]").wait_for()
 
     def open_bank(self, name):
         self.button("Копилка").click()

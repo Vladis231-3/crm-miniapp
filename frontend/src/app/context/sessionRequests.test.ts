@@ -1,5 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createSessionRequests, type BookingHistoryPage } from './sessionRequests';
+import { createSessionRequests, mergeBookingHistory, type BookingHistoryPage } from './sessionRequests';
+
+it('keeps current bookings and sorts archive pages by day, time and creation date', () => {
+  const current = { id: 'a', date: '01.02.2026', time: '12:00', createdAt: new Date(5000) };
+  const older = [
+    { ...current, id: 'b', date: '31.01.2026' },
+    { ...current, id: 'c', date: '2026-02-01', time: '13:00' },
+    { ...current, id: 'd', createdAt: new Date(4000) },
+    { ...current, time: '18:00' },
+  ];
+  const merged = mergeBookingHistory([current], older);
+  expect(merged.map(row => row.id)).toEqual(['c', 'a', 'd', 'b']);
+  expect(merged[1]).toBe(current);
+});
 
 const session = { actorId: 'owner', role: 'owner' as const, sessionId: '', displayName: 'Owner' };
 const recent = { session, bookingHistoryFrom: '01.02.2026' };
@@ -24,10 +37,28 @@ describe('session requests', () => {
     r.pages.mockResolvedValueOnce({ ...page, bookings: ['first'], nextAfterId: 'first' });
     await Promise.all([r.loadBookingHistory(), r.loadBookingHistory()]);
     await r.loadBookingHistory();
-    expect(r.pages.mock.calls).toEqual([['01.02.2026', null], ['01.02.2026', 'first']]);
+    expect(r.pages.mock.calls).toEqual([['01.02.2026', null, 'owner'], ['01.02.2026', 'first', 'owner']]);
     expect(r.history).toHaveBeenCalledExactlyOnceWith(['first', 'old']);
     await r.refreshBootstrap();
     expect(r.apply).toHaveBeenLastCalledWith(recent, ['old']);
+  });
+
+  it.each(['admin', 'worker'] as const)('loads %s history on demand again after a refresh', async role => {
+    const actor = { ...session, role };
+    const compact = { ...recent, session: actor };
+    const pages = vi.fn(async () => ({ ...page, session: actor }));
+    const apply = vi.fn();
+    const history = vi.fn();
+    const r = createSessionRequests(async () => compact, pages, apply, history);
+    await r.restore();
+    expect(pages).not.toHaveBeenCalled();
+    await Promise.all([r.loadBookingHistory(), r.loadBookingHistory()]);
+    expect(pages).toHaveBeenCalledExactlyOnceWith(compact.bookingHistoryFrom, null, role);
+    await r.refreshBootstrap();
+    expect(apply).toHaveBeenLastCalledWith(compact);
+    expect(pages).toHaveBeenCalledTimes(1);
+    await r.loadBookingHistory();
+    expect(history).toHaveBeenCalledTimes(2);
   });
 
   it('discards late results after preview or logout', async () => {

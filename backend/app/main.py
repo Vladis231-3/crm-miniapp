@@ -2,6 +2,7 @@ from __future__ import annotations
 
 
 
+import asyncio
 import hmac as hmac_mod
 import html
 import os
@@ -52,7 +53,7 @@ import json as _json_stdlib
 
 from math import isinf as _math_isinf
 
-from sqlalchemy import DateTime, Numeric, String, and_, cast, delete as sa_delete, inspect, or_, select, func, update as sa_update
+from sqlalchemy import DateTime, Numeric, String, and_, case, cast, delete as sa_delete, inspect, or_, select, func, update as sa_update
 
 from sqlalchemy.exc import IntegrityError
 
@@ -495,6 +496,7 @@ from .schemas import (
     WorkerPayrollBookingPayload,
 
     WorkerPayrollSummaryPayload,
+    WorkerProfileSummary,
 
     WorkerPayload,
 
@@ -906,6 +908,10 @@ class AsciiJSONResponse(JSONResponse):
 async def lifespan(app: FastAPI):
     """T1.3-хвост: lifespan вместо deprecated on_event (тихий graceful shutdown)."""
     on_startup()
+    # При одновременной сборке больших ответов SQLite и Python конкурируют
+    # за процессор. Ограничиваем только входы персонала в этом процессе.
+    if engine.dialect.name == "sqlite":
+        app.state.staff_bootstraps = asyncio.Semaphore(2)
     yield
     _shutdown_event.set()
     from .outbox import stop_outbox_worker
@@ -3412,21 +3418,11 @@ app.dependency_overrides[get_db] = get_db_with_text_repair
 
 
 
-def _setting(db: Session, key: str, default: dict) -> dict:
-
+def _setting(db: Session, key: str, default: Any) -> Any:
+    # Вставка при чтении удерживает блокировку SQLite до закрытия сессии,
+    # после чего GET откатывает её. Сохраняем изменения через _upsert_setting.
     row = db.get(AppSetting, key)
-
-    if row:
-
-        return row.value
-
-    row = AppSetting(key=key, value=default)
-
-    db.add(row)
-
-    db.flush()
-
-    return row.value
+    return row.value if row is not None else default
 
 
 
@@ -4667,6 +4663,14 @@ def _payroll_rows(db: Session, query) -> Iterable:
         yield from rows
 
 
+def _booking_date_key():
+    """Ключ ГГГГММДД для ведомости и истории, включая старые даты ISO."""
+    return case(
+        (Booking.date.like("____-__-__"), func.replace(Booking.date, "-", "")),
+        else_=_dmy_key(Booking.date),
+    )
+
+
 def _payroll_bookings_query(worker_ids: list[str] | set[str]):
     # yield_per несовместим с joinedload коллекции верхнего уровня.
     return select(Booking).options(
@@ -4681,7 +4685,7 @@ def _payroll_bookings_query(worker_ids: list[str] | set[str]):
         selectinload(Booking.additional_services).joinedload(BookingAdditionalService.worker_links),
     ).where(
         Booking.deleted_at.is_(None), Booking.status == "completed", _assigned_to_workers(worker_ids),
-    ).order_by(Booking.date.desc(), Booking.time.desc(), Booking.created_at.desc())
+    ).order_by(_booking_date_key().desc(), Booking.time.desc(), Booking.created_at.desc())
 
 
 def _worker_payroll_summaries(
@@ -5550,11 +5554,6 @@ def _settings_payload(db: Session) -> SettingsBundlePayload:
         setting.key: setting.value
         for setting in db.scalars(select(AppSetting).where(AppSetting.key.in_(tuple(defaults))))
     }
-    # Как в _setting, инициализируем отсутствующие значения, но одним пакетом.
-    missing = [key for key in defaults if key not in rows]
-    if missing:
-        db.add_all(AppSetting(key=key, value=defaults[key]) for key in missing)
-        db.flush()
     values = {key: _merge_setting_dict(rows.get(key), default) for key, default in defaults.items()}
     admin_profile = values["admin_profile"]
 
@@ -5831,6 +5830,7 @@ def _build_bootstrap(
     role_preview: RolePreviewState | None = None,
     compact: bool = False,
     include_history: bool = False,
+    defer_history: bool = False,
 ) -> BootstrapPayload:
 
     role = session_data["role"]
@@ -5873,15 +5873,18 @@ def _build_bootstrap(
     expenses: list[ExpensePayload] = []
     stock_rows = []
 
-    skip_payroll = compact and role in {"owner", "accountant"}
+    # Старые клиенты читают полные суммы и историю из compact-сессии.
+    # Новый интерфейс запрашивает расчёт и архив отдельно при открытии экрана.
+    staff_dashboard = compact and defer_history and not include_history and role in {"admin", "worker"}
+    skip_payroll = staff_dashboard or (compact and role in {"owner", "accountant"})
     bookings_query = (
         select(Booking)
         .options(*_session_booking_options(with_payroll=bool(workers) and not skip_payroll))
         .where(Booking.deleted_at.is_(None))
-        .order_by(Booking.date.desc(), Booking.time.desc(), Booking.created_at.desc())
+        .order_by(_booking_date_key().desc(), Booking.time.desc(), Booking.created_at.desc())
     )
     history_from = None
-    if compact and not include_history and role in {"owner", "accountant"}:
+    if staff_dashboard or (compact and not include_history and role in {"owner", "accountant"}):
         # Отказы за 30 дней + запас на разницу часовых поясов.
         history_from = _local_today() - timedelta(days=34)
         bookings_query = bookings_query.where(_compact_booking_condition(history_from))
@@ -6659,6 +6662,7 @@ async def authenticate_via_telegram(
     db: Session = Depends(get_db),
     compact: bool = False,
     include_history: bool = False,
+    defer_history: bool = False,
 ) -> BootstrapPayload:
     _check_rate_limit(_request_ip(request))
     authorization = (request.headers.get("authorization") or "").strip()
@@ -6675,7 +6679,9 @@ async def authenticate_via_telegram(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Аккаунт для этого Telegram ещё не привязан. Сначала завершите регистрацию или привязку профиля.",
         )
-    return _build_bootstrap(db, session_data, compact=compact, include_history=include_history)
+    return _build_bootstrap(
+        db, session_data, compact=compact, include_history=include_history, defer_history=defer_history,
+    )
 
 
 @app.post("/api/auth/staff/link", response_model=BootstrapPayload)
@@ -6685,6 +6691,7 @@ def link_staff_account(
     db: Session = Depends(get_db),
     compact: bool = False,
     include_history: bool = False,
+    defer_history: bool = False,
 ) -> BootstrapPayload:
     client_ip = request.client.host if request.client else "unknown"
     # Брутфорс-защита: как в /api/auth/staff/login.
@@ -6729,6 +6736,7 @@ def link_staff_account(
         },
         compact=compact,
         include_history=include_history,
+        defer_history=defer_history,
     )
 
 
@@ -6779,6 +6787,7 @@ def switch_role(
     session_data: dict = Depends(_require_session),
     db: Session = Depends(get_db),
     compact: bool = False,
+    defer_history: bool = False,
 ) -> BootstrapPayload:
     current_role = session_data["role"]
     if current_role not in {"owner", "admin", "worker", "accountant"}:
@@ -6805,7 +6814,8 @@ def switch_role(
             "sessionId": "",
         },
         compact=compact,
-        include_history=True,
+        include_history=not defer_history,
+        defer_history=defer_history,
     )
 
 
@@ -12214,19 +12224,12 @@ def _normalize_legacy_content(value: dict) -> dict:
     return value
 
 
-def _get_or_create_content(db: Session) -> ContentPayload:
+def _get_content(db: Session) -> ContentPayload:
 
     row = db.get(AppSetting, "content")
 
     if row is None or not isinstance(row.value, dict):
-
-        default = _default_content()
-
-        db.add(AppSetting(key="content", value=default.model_dump()))
-
-        db.flush()
-
-        return default
+        return _default_content()
 
     try:
 
@@ -12262,7 +12265,7 @@ def get_public_content(
 
 ) -> ContentPayload:
 
-    return _get_or_create_content(db)
+    return _get_content(db)
 
 
 
@@ -20973,12 +20976,52 @@ def _worker_calendar_rows(db: Session, query) -> list[WorkerCalendarBookingPaylo
         return [_worker_calendar_payload(booking) for booking in rows]
 
 
+@app.get("/api/worker/profile-summary", response_model=WorkerProfileSummary)
+def get_worker_profile_summary(
+    session_data: dict = Depends(_require_session),
+    db: Session = Depends(get_db),
+) -> WorkerProfileSummary:
+    """Общие показатели профиля без передачи самих записей и расчётных листков."""
+    _ensure_staff_role(session_data, {"worker"})
+    worker = db.get(StaffUser, session_data["actorId"])
+    if worker is None:
+        raise HTTPException(status_code=404, detail="Мастер не найден")
+    task_count = db.scalar(select(func.count()).select_from(Booking).where(
+        Booking.deleted_at.is_(None), _assigned_to_workers([worker.id]),
+    ))
+    summaries = _worker_payroll_summaries(
+        db, [worker], _complaints_by_worker(_load_penalties(db, details=False)), preview_limit=0,
+    )
+    summary = summaries.get(worker.id)
+    return WorkerProfileSummary(
+        taskCount=task_count or 0,
+        completedBookings=summary.completedBookings if summary else 0,
+        accruedFromBookings=summary.accruedFromBookings if summary else 0,
+    )
+
+
 @app.get("/api/worker/calendar", response_model=list[WorkerCalendarBookingPayload])
 def get_worker_calendar_bookings(
     session_data: dict = Depends(_require_session),
     db: Session = Depends(get_db),
+    month: str | None = None,
 ) -> list[WorkerCalendarBookingPayload]:
+    """Записи мастера за месяц YYYY-MM. Без month сохраняется выдача всех дат."""
     query = _worker_bookings_query(db, session_data)
+    if month is not None:
+        from calendar import monthrange
+
+        try:
+            first = parse_date_param(f"{month}-01")
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="Месяц должен быть в формате YYYY-MM") from exc
+        # Равенство по исходному полю сохраняет индекс bookings.date. У старых
+        # записей встречается ISO, у текущих дата имеет формат ДД.ММ.ГГГГ.
+        dates = []
+        for day in range(1, monthrange(first.year, first.month)[1] + 1):
+            current = first.replace(day=day)
+            dates.extend((current.strftime("%d.%m.%Y"), current.isoformat()))
+        query = query.where(Booking.date.in_(dates))
     return _worker_calendar_rows(db, query.order_by(Booking.date.asc(), Booking.time.asc()))
 
 
@@ -22155,7 +22198,7 @@ def save_worker_notifications(
 
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
 
-    current = _setting(db, "worker_notification_settings", {})
+    current = dict(_setting(db, "worker_notification_settings", {}))
 
     current[worker_id] = payload.model_dump()
 
@@ -22926,7 +22969,7 @@ def _payroll_period_data(
     query = _payroll_bookings_query(worker_ids)
     worker_filter = PayrollEntry.worker_id.in_(worker_ids)
     if period != "all":
-        query = query.where(_dmy_key(Booking.date).between(date_from_key, date_to_key))
+        query = query.where(_booking_date_key().between(date_from_key, date_to_key))
         entry_filter = _payroll_entry_period_condition(worker_filter, date_from, date_to)
         shift_from = parse_dmy(date_from)
         shift_to = parse_dmy(date_to)
@@ -22944,6 +22987,7 @@ def get_admin_workers_payroll(
     date_to: str | None = None,
     session_data: dict = Depends(_require_session),
     db: Session = Depends(get_db),
+    preview_limit: Annotated[int | None, Query(ge=0, le=4)] = None,
 ) -> list[WorkerPayload]:
     _ensure_staff_role(session_data, {"admin", "accountant", "owner"})
     date_from, date_to = _validated_salary_period(period, date_from, date_to)
@@ -22958,7 +23002,7 @@ def get_admin_workers_payroll(
     )
     payroll_summaries = _worker_payroll_summaries_from_data(
         db, workers_list, completed_bookings, entries, _complaints_by_worker(_load_penalties(db, details=False)),
-        shift_from=shift_from, shift_to=shift_to, period=period,
+        shift_from=shift_from, shift_to=shift_to, period=period, preview_limit=preview_limit,
     )
     return [
         _worker_payload_with_payroll(w, payroll_summaries) for w in workers_list
@@ -22980,6 +23024,8 @@ def save_admin_worker_payroll(
     session_data: dict = Depends(_require_session),
 
     db: Session = Depends(get_db),
+
+    include_payroll: bool = True,
 
 ) -> list[WorkerPayload]:
 
@@ -23011,6 +23057,9 @@ def save_admin_worker_payroll(
 
         worker.salary_base = max(0, item.salaryBase)
 
+        if "salaryPerShift" in item.model_fields_set:
+            worker.salary_per_shift = max(0, item.salaryPerShift)
+
         worker.active = item.active
 
         worker.available = item.active
@@ -23028,6 +23077,9 @@ def save_admin_worker_payroll(
         .order_by(StaffUser.name.asc())
 
     ).all()
+
+    if not include_payroll:
+        return [_worker_payload(worker) for worker in refreshed]
 
     refreshed_ids = [w.id for w in refreshed]
     completed_bookings, entries, shift_from, shift_to = _payroll_period_data(
@@ -25755,11 +25807,11 @@ def _worker_period_bookings(
         .where(
             Booking.deleted_at.is_(None), Booking.status == "completed",
             _assigned_to_workers([worker_id]),
-            _dmy_key(Booking.date).between(
+            _booking_date_key().between(
                 start[6:10] + start[3:5] + start[:2], end[6:10] + end[3:5] + end[:2]
             ),
         )
-        .order_by(Booking.date.desc(), Booking.time.desc())
+        .order_by(_booking_date_key().desc(), Booking.time.desc(), Booking.created_at.desc())
     )
     if segment != "all":
         # Как в _resource_group_for_service, удалённая из каталога услуга относится к мойке.
@@ -27742,13 +27794,31 @@ def fire_worker(
 
 
 
-@app.get("/api/auth/session", response_model=BootstrapPayload)
-def get_session_bootstrap(
+async def _bootstrap_session(
     request: Request,
     session_data: dict = Depends(_require_session),
     db: Session = Depends(get_db),
+):
+    slots = getattr(request.app.state, "staff_bootstraps", None)
+    if slots is None or session_data["role"] == "client":
+        yield session_data
+        return
+    if slots.locked():
+        # Авторизация закончена, session_data содержит только обычные значения.
+        # Перед ожиданием возвращаем соединение в пул, не занимая поток FastAPI.
+        await asyncio.to_thread(db.rollback)
+    async with slots:
+        yield session_data
+
+
+@app.get("/api/auth/session", response_model=BootstrapPayload)
+def get_session_bootstrap(
+    request: Request,
+    session_data: dict = Depends(_bootstrap_session, scope="function"),
+    db: Session = Depends(get_db),
     compact: bool = False,
     include_history: bool = False,
+    defer_history: bool = False,
 ) -> BootstrapPayload:
     authorization = (request.headers.get("authorization") or "").strip()
     return _build_bootstrap(
@@ -27757,6 +27827,7 @@ def get_session_bootstrap(
         role_preview=_role_preview_state(db, authorization, session_data),
         compact=compact,
         include_history=include_history,
+        defer_history=defer_history,
     )
 
 
@@ -27770,6 +27841,24 @@ def get_session_booking_history(
 ) -> SessionBookingHistoryPayload:
     """Вернуть закрытые записи, пропущенные при компактном входе."""
     _ensure_staff_role(session_data, {"owner", "accountant"})
+    return _session_history_page(db, session_data, before, after_id, limit)
+
+
+@app.get("/api/auth/session/staff-booking-history", response_model=SessionBookingHistoryPayload)
+def get_staff_booking_history(
+    before: str,
+    after_id: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 1000,
+    session_data: dict = Depends(_require_session),
+    db: Session = Depends(get_db),
+) -> SessionBookingHistoryPayload:
+    _ensure_staff_role(session_data, {"admin", "worker"})
+    return _session_history_page(db, session_data, before, after_id, limit)
+
+
+def _session_history_page(
+    db: Session, session_data: dict, before: str, after_id: str | None, limit: int,
+) -> SessionBookingHistoryPayload:
     # Сохраняем границу из bookingHistoryFrom даже при смене дня между запросами.
     try:
         history_from = parse_dmy(before)
@@ -27779,6 +27868,8 @@ def get_session_booking_history(
     query = select(Booking).where(
         Booking.deleted_at.is_(None), ~_compact_booking_condition(history_from),
     )
+    if session_data["role"] == "worker":
+        query = query.where(_assigned_to_workers([session_data["actorId"]]))
     if after_id is not None:
         query = query.where(Booking.id > after_id)
     rows = db.scalars(
@@ -27826,6 +27917,7 @@ def set_role_preview(
     db: Session = Depends(get_db),
     compact: bool = False,
     include_history: bool = False,
+    defer_history: bool = False,
 ) -> BootstrapPayload:
     """Включает/выключает предпросмотр роли. Только для создателя."""
     authorization = (request.headers.get("authorization") or "").strip()
@@ -27871,6 +27963,7 @@ def set_role_preview(
         role_preview=_role_preview_state(db, authorization, real_session),
         compact=compact,
         include_history=include_history,
+        defer_history=defer_history,
     )
 
 

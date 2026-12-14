@@ -15,6 +15,8 @@ import {
 import { apiRequest } from '../../../api';
 import { AttendanceTable } from '../../shared/AttendanceTable';
 
+type ProfileSummary = { taskCount: number; completedBookings: number; accruedFromBookings: number };
+
 export type WorkerProfileSection =
   | null
   | 'personal'
@@ -48,6 +50,8 @@ export function WorkerProfileScreen({
     penalties,
     stockItems,
     bookings,
+    bookingHistoryFrom,
+    loadBookingHistory,
     session,
     saveWorkerProfile,
     saveWorkerNotificationSettings,
@@ -106,10 +110,41 @@ export function WorkerProfileScreen({
   const allMyTasks = useMemo(() => bookings.filter(task => isWorkerTask(task, workerId)), [bookings, workerId]);
   const visibleTasks = useMemo(() => section === 'history' ? searchBookings(allMyTasks, historyQuery) : [],
     [allMyTasks, historyQuery, section]);
+  const [historyFailed, setHistoryFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (section !== 'history' || !bookingHistoryFrom) return;
+    let active = true;
+    setHistoryFailed(false);
+    loadBookingHistory().catch(() => { if (active) setHistoryFailed(true); });
+    return () => { active = false; };
+  }, [bookingHistoryFrom, section, loadBookingHistory, retry]);
+
+  const [cachedSummary, setCachedSummary] = useState<{
+    workerId: typeof workerId;
+    bookings: typeof bookings;
+    staff: typeof staffProfile;
+    data: ProfileSummary;
+  } | null>(null);
+  const summary = cachedSummary?.workerId === workerId && cachedSummary?.bookings === bookings &&
+    cachedSummary?.staff === staffProfile ? cachedSummary?.data : null;
+  const [summaryFailed, setSummaryFailed] = useState(false);
+  const payrollSummary = staffProfile?.payrollSummary;
+  useEffect(() => {
+    if (section || payrollSummary || summary) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setSummaryFailed(false);
+    apiRequest<ProfileSummary>('/api/worker/profile-summary', { signal })
+      .then(data => { if (!signal.aborted) setCachedSummary({ workerId, bookings, staff: staffProfile, data }); })
+      .catch(() => { if (!signal.aborted) setSummaryFailed(true); });
+    return () => controller.abort();
+  }, [section, workerId, staffProfile, payrollSummary, summary, bookings, retry]);
+
   const [earnings, setEarnings] = useState<Map<string, number> | null>(null);
   const [earningsError, setEarningsError] = useState(false);
   useEffect(() => {
-    if (section !== 'history') return;
+    if (section !== 'history' || bookingHistoryFrom) return;
     let active = true;
     setEarnings(null);
     setEarningsError(false);
@@ -119,10 +154,10 @@ export function WorkerProfileScreen({
       })
       .catch(() => { if (active) setEarningsError(true); });
     return () => { active = false; };
-  }, [workerId, section, bookings]);
-  const payrollSummary = staffProfile?.payrollSummary;
-  const earnedForDisplay = payrollSummary?.accruedFromBookings;
-  const completedCount = payrollSummary?.completedBookings ?? allMyTasks.filter((b) => b.status === 'completed').length;
+  }, [workerId, section, bookings, bookingHistoryFrom]);
+  const taskCount = bookingHistoryFrom ? summary?.taskCount : allMyTasks.length;
+  const earnedForDisplay = payrollSummary?.accruedFromBookings ?? summary?.accruedFromBookings;
+  const completedCount = payrollSummary?.completedBookings ?? summary?.completedBookings;
   const myPenalties = (penalties || []).filter((penalty) => penalty.workerId === workerId && isComplaintActive(penalty));
   const complaintState = getComplaintPenaltyState(staffProfile?.defaultPercent || 0, myPenalties);
   const chemistryItems = (stockItems || []).filter((item) => item.category === 'Химия');
@@ -230,8 +265,8 @@ export function WorkerProfileScreen({
 
           <div className="grid grid-cols-3 gap-2">
             {[
-              { label: 'Задач', value: String(allMyTasks.length) },
-              { label: 'Выполнено', value: String(completedCount) },
+              { label: 'Задач', value: String(taskCount ?? '—') },
+              { label: 'Выполнено', value: String(completedCount ?? '—') },
               { label: 'Заработано', value: earnedForDisplay == null ? '—' : `${(earnedForDisplay / 1000).toFixed(1)}к` },
             ].map((s) => (
               <div key={s.label} className="rounded-xl bg-[var(--sunken,#EEEFF3)] p-2.5 text-center dark:bg-white/5">
@@ -240,6 +275,11 @@ export function WorkerProfileScreen({
               </div>
             ))}
           </div>
+          {!payrollSummary && summaryFailed && (
+            <button type="button" className={`mt-2 text-sm ${sub}`} onClick={() => setRetry(n => n + 1)}>
+              Не удалось загрузить показатели. Повторить
+            </button>
+          )}
         </div>
 
         <div className={`${glass} mb-3 rounded-2xl p-4`}>
@@ -259,7 +299,7 @@ export function WorkerProfileScreen({
             { id: 'shift', icon: Check, label: 'Чек-лист смены', desc: 'Химия на начало и конец', color: 'var(--status-success)', bg: 'var(--status-success-soft)' },
             { id: 'attendance', icon: TrendingUp, label: 'Мои выходы', desc: 'Посещаемость за период', color: '#8B5CF6', bg: 'rgba(139,92,246,.15)' },
             { id: 'notifications', icon: Bell, label: 'Уведомления', desc: 'Управление оповещениями', color: 'var(--primary-800)', bg: 'var(--primary-50)' },
-            { id: 'history', icon: History, label: 'История задач', desc: `${allMyTasks.length} всего`, color: 'var(--status-warning)', bg: 'var(--status-warning-soft)' },
+            { id: 'history', icon: History, label: 'История задач', desc: taskCount == null ? '—' : `${taskCount} всего`, color: 'var(--status-warning)', bg: 'var(--status-warning-soft)' },
             { id: 'security', icon: Shield, label: 'Безопасность', desc: 'Пароль и сессии', color: 'var(--status-danger)', bg: 'var(--status-danger-soft)' },
           ].map((item) => (
             <motion.button
@@ -488,8 +528,14 @@ export function WorkerProfileScreen({
         <div className="mb-3">
           <BookingSearchField value={historyQuery} onChange={setHistoryQuery} />
         </div>
-        {earningsError && <p className={sub}>Не удалось загрузить начисления.</p>}
-        {visibleTasks.length === 0 ? (
+        {!bookingHistoryFrom && earningsError && <p className={sub}>Не удалось загрузить начисления.</p>}
+        {bookingHistoryFrom ? (
+          historyFailed ? (
+            <button type="button" className={sub} onClick={() => setRetry(n => n + 1)}>
+              Не удалось загрузить историю. Повторить
+            </button>
+          ) : <p role="status" className={sub}>Загрузка истории задач…</p>
+        ) : visibleTasks.length === 0 ? (
           <div className={`${glass} rounded-2xl p-8 text-center`}>
             <History size={36} strokeWidth={1.75} className={`mx-auto mb-3 ${sub}`} aria-hidden />
             <p className={sub}>{historyQuery.trim() ? 'По этому запросу задач нет' : 'Задач пока нет'}</p>

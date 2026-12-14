@@ -1,6 +1,38 @@
 import type { Booking } from '../../context/AppContext';
+import { parseFlexibleDate } from '../../utils/date';
 import { searchBookings } from '../../utils/bookingSearch';
 import type { WorkerCalendarBooking } from './WorkerCalendar';
+
+export function workerMonthKey(month: Date) {
+  // Используем календарную дату клиента. toISOString() сдвигает 1-е число на предыдущий месяц в Москве.
+  return `${month.getFullYear()}-${String(month.getMonth() + 1).padStart(2, '0')}`;
+}
+
+export function needsCalendarHistory(month: Date, historyFrom: string | null) {
+  if (!historyFrom) return false;
+  const firstLoadedDay = parseFlexibleDate(historyFrom);
+  return !firstLoadedDay || new Date(month.getFullYear(), month.getMonth(), 1) < firstLoadedDay;
+}
+
+type CalendarSource = {
+  workerId: string;
+  monthKey: string;
+  bookings: Booking[];
+  bookingHistoryFrom: string | null;
+};
+
+// При добавлении архива AppContext оставляет загруженные карточки неизменными.
+// Данные выбранного месяца уже включают старые записи. Правки требуют нового GET.
+export function isCalendarHistoryMerge(previous: CalendarSource, current: CalendarSource) {
+  if (!previous.bookingHistoryFrom || current.bookingHistoryFrom ||
+      previous.monthKey !== current.monthKey || previous.workerId !== current.workerId) return false;
+  const rows = new Set(current.bookings);
+  return previous.bookings.every(row => rows.has(row));
+}
+
+function dayLabel(date: string) {
+  return date?.trim().replace(/^(\d{4})-(\d{2})-(\d{2})$/, '$3.$2.$1');
+}
 
 export function isWorkerTask(task: Booking | WorkerCalendarBooking, workerId: string) {
   return task.workers.some(w => w.workerId === workerId) ||
@@ -10,7 +42,7 @@ export function isWorkerTask(task: Booking | WorkerCalendarBooking, workerId: st
 export function upcomingWorkerDays(bookings: Booking[], workerId: string, dates: string[]) {
   const days = new Map(dates.map(date => [date, [] as Booking[]]));
   for (const task of bookings) {
-    const tasks = days.get(task.date);
+    const tasks = days.get(dayLabel(task.date));
     if (tasks && isWorkerTask(task, workerId)) tasks.push(task);
   }
   return Array.from(days, ([date, tasks]) => ({ date, tasks }));
@@ -30,7 +62,7 @@ export function searchWorkerCalendar(calendar: WorkerCalendarBooking[], bookings
 export function groupWorkerCalendar(bookings: WorkerCalendarBooking[], workerId: string) {
   const days: Record<string, WorkerCalendarBooking[]> = Object.create(null);
   for (const booking of bookings) {
-    const date = booking.date?.trim();
+    const date = dayLabel(booking.date);
     if (!date || booking.status === 'cancelled' || !isWorkerTask(booking, workerId)) continue;
     (days[date] ??= []).push(booking);
   }

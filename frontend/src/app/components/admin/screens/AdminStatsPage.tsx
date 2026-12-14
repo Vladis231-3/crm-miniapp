@@ -5,8 +5,9 @@ import {
   Tooltip as RTooltip, XAxis, YAxis,
 } from 'recharts';
 import { useApp } from '../../../context/AppContext';
-import { formatDate, getLastNDates } from '../../../utils/date';
+import { formatDate, getLastNDates, parseFlexibleDate } from '../../../utils/date';
 import { bookingsSince, summarizeBookings } from '../bookingStats';
+import { AdminBookingHistory } from '../shared/AdminBookingHistory';
 import { Money, StatTile } from '../../atmosfera';
 import { CancellationStatsCard } from '../../shared/CancellationStatsCard';
 
@@ -58,8 +59,34 @@ function periodStart(period: Period): Date | null {
  * но никогда не рендерились). Графики recharts на токенах DS.
  */
 export function AdminStatsPage() {
-  const { bookings, services, workers } = useApp();
+  const { bookingHistoryFrom } = useApp();
   const [period, setPeriod] = useState<Period>('month');
+  const start = periodStart(period);
+  const firstLoaded = bookingHistoryFrom ? parseFlexibleDate(bookingHistoryFrom) : null;
+  return (
+    <motion.div key="stats" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="space-y-4 px-4 py-4">
+      <div className="flex gap-1 rounded-xl border border-border bg-[var(--sunken,#EEEFF3)] p-1 dark:bg-white/5">
+        {(['day', 'week', 'month', 'all'] as const).map((p) => (
+          <button
+            key={p}
+            onClick={() => setPeriod(p)}
+            className={`flex-1 rounded-lg py-2 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] ${
+              period === p ? 'bg-[var(--card-raised,var(--card))] text-foreground shadow-sm' : 'text-[var(--fg-secondary,#5A6072)]'
+            }`}
+          >
+            {p === 'day' ? 'День' : p === 'week' ? 'Неделя' : p === 'month' ? 'Месяц' : 'Всё'}
+          </button>
+        ))}
+      </div>
+      <AdminBookingHistory required={!start || !firstLoaded || start < firstLoaded}>
+        <AdminPeriodStats period={period} />
+      </AdminBookingHistory>
+    </motion.div>
+  );
+}
+
+function AdminPeriodStats({ period }: { period: Period }) {
+  const { bookings, services, workers } = useApp();
 
   const todayLabel = formatDate(new Date());
   const filtered = useMemo(() => bookingsSince(bookings, periodStart(period)), [bookings, period, todayLabel]);
@@ -102,22 +129,7 @@ export function AdminStatsPage() {
   };
 
   return (
-    <motion.div key="stats" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="space-y-4 px-4 py-4">
-      {/* Периоды */}
-      <div className="flex gap-1 rounded-xl border border-border bg-[var(--sunken,#EEEFF3)] p-1 dark:bg-white/5">
-        {(['day', 'week', 'month', 'all'] as const).map((p) => (
-          <button
-            key={p}
-            onClick={() => setPeriod(p)}
-            className={`flex-1 rounded-lg py-2 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] ${
-              period === p ? 'bg-[var(--card-raised,var(--card))] text-foreground shadow-sm' : sub
-            }`}
-          >
-            {p === 'day' ? 'День' : p === 'week' ? 'Неделя' : p === 'month' ? 'Месяц' : 'Всё'}
-          </button>
-        ))}
-      </div>
-
+    <>
       {/* KPI */}
       <div className="grid grid-cols-2 gap-3">
         <StatTile label="Всего записей" value={<span className="text-[var(--primary-600)]">{filtered.length}</span>} />
@@ -291,6 +303,6 @@ export function AdminStatsPage() {
           </div>
         </div>
       )}
-    </motion.div>
+    </>
   );
 }

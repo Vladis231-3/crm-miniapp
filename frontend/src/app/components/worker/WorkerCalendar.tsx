@@ -173,6 +173,8 @@ function workerCalendarStatusBadge(status: Booking['status']) {
 }
 
 interface WorkerCalendarProps {
+  month: Date;
+  onMonthChange: (month: Date) => void;
   bookings: WorkerCalendarBooking[];
   loading: boolean;
   workers: Worker[];
@@ -188,6 +190,8 @@ interface WorkerCalendarProps {
 }
 
 export function WorkerCalendar({
+  month,
+  onMonthChange,
   bookings,
   loading,
   schedule,
@@ -201,10 +205,6 @@ export function WorkerCalendar({
   onRefresh,
 }: WorkerCalendarProps) {
   const [view, setView] = useState<'month' | 'day'>('month');
-  const [month, setMonth] = useState(() => {
-    const now = new Date();
-    return new Date(now.getFullYear(), now.getMonth(), 1);
-  });
   const [selectedDate, setSelectedDate] = useState(todayLabel);
 
   const myExtras = (booking: WorkerCalendarBooking, id: string) =>
@@ -263,7 +263,7 @@ export function WorkerCalendar({
             <div className="flex items-center justify-between gap-2 mb-4">
               <button
                 type="button"
-                onClick={() => setMonth((current) => new Date(current.getFullYear(), current.getMonth() - 1, 1))}
+                onClick={() => onMonthChange(new Date(month.getFullYear(), month.getMonth() - 1, 1))}
                 className={`p-2 rounded-xl ${isDark ? 'bg-white/6' : 'bg-black/5'}`}
                 aria-label="Предыдущий месяц"
               >
@@ -285,7 +285,7 @@ export function WorkerCalendar({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setMonth((current) => new Date(current.getFullYear(), current.getMonth() + 1, 1))}
+                  onClick={() => onMonthChange(new Date(month.getFullYear(), month.getMonth() + 1, 1))}
                   className={`p-2 rounded-xl ${isDark ? 'bg-white/6' : 'bg-black/5'}`}
                   aria-label="Следующий месяц"
                 >
@@ -297,7 +297,7 @@ export function WorkerCalendar({
               type="button"
               onClick={() => {
                 const today = parseFlexibleDate(todayLabel) || new Date();
-                setMonth(new Date(today.getFullYear(), today.getMonth(), 1));
+                onMonthChange(new Date(today.getFullYear(), today.getMonth(), 1));
                 setSelectedDate(todayLabel);
                 setView('day');
               }}
@@ -397,7 +397,7 @@ export function WorkerCalendar({
               onClick={() => {
                 setSelectedDate(todayLabel);
                 const today = parseFlexibleDate(todayLabel) || new Date();
-                setMonth(new Date(today.getFullYear(), today.getMonth(), 1));
+                onMonthChange(new Date(today.getFullYear(), today.getMonth(), 1));
               }}
               className="px-3 py-2 rounded-xl text-sm"
               style={{ background: `${primary}18`, color: primary }}

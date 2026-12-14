@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { searchWorkerCalendar, upcomingWorkerDays } from '../workerTasks';
+import { isCalendarHistoryMerge, needsCalendarHistory, searchWorkerCalendar, upcomingWorkerDays, workerMonthKey } from '../workerTasks';
 import { withWorkerTimeout } from '../workerTimers';
 import { BookingSearchField } from '../../shared/BookingSearchField';
 import { searchBookings } from '../../../utils/bookingSearch';
 import { motion } from 'motion/react';
-import type { Booking, ScheduleDay, Worker } from '../../../context/AppContext';
+import { useApp, type Booking, type ScheduleDay, type Worker } from '../../../context/AppContext';
+import { parseFlexibleDate } from '../../../utils/date';
 import { apiRequest } from '../../../api';
 import type { WorkerCalendarBooking } from '../WorkerCalendar';
 import { WorkerCalendar } from '../WorkerCalendar';
@@ -37,33 +38,59 @@ export function WorkerScheduleScreen({
   workers,
   schedule,
 }: WorkerScheduleScreenProps) {
+  const { bookingHistoryFrom, loadBookingHistory } = useApp();
   const [bookingQuery, setBookingQuery] = useState('');
   const [view, setView] = useState<ViewMode>('list');
+  const [month, setMonth] = useState(() => parseFlexibleDate(upcomingDates[0]) ?? new Date());
+  const monthKey = workerMonthKey(month);
+  const searching = Boolean(bookingQuery.trim());
+  // Телефон и часть полей поиска есть только в полной карточке заказа.
+  const needsHistory = view === 'calendar' && searching && needsCalendarHistory(month, bookingHistoryFrom);
+  const [historyFailed, setHistoryFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    setHistoryFailed(false);
+    if (!needsHistory) return;
+    let active = true;
+    void loadBookingHistory().catch(() => { if (active) setHistoryFailed(true); });
+    return () => { active = false; };
+  }, [needsHistory, loadBookingHistory, workerId, attempt]);
+
+  const target = useMemo(() => ({ monthKey, workerId, bookings, bookingHistoryFrom }),
+    [monthKey, workerId, bookings, bookingHistoryFrom]);
   const [calendar, setCalendar] = useState<{
-    source: Booking[];
+    target: typeof target;
     items: WorkerCalendarBooking[];
     error: boolean;
   } | null>(null);
-  const calendarItems = calendar?.source === bookings ? calendar.items : null;
-  const calendarError = calendar?.source === bookings && calendar.error;
-  const loading = useRef(false);
+  const calendarItems = !needsHistory && calendar?.target === target ? calendar.items : null;
+  const calendarError = needsHistory ? historyFailed : calendar?.target === target && calendar.error;
+  const pending = useRef<typeof target | null>(null);
 
   useEffect(() => {
-    // Если записи обновились во время загрузки, старый ответ не показываем.
-    // После завершения запроса эффект подгрузит свежий календарь.
-    if (view !== 'calendar' || calendar?.source === bookings || loading.current) return;
-    loading.current = true;
-    withWorkerTimeout(signal => apiRequest<WorkerCalendarBooking[]>('/api/worker/calendar', { signal })).then(items => {
-      loading.current = false;
-      setCalendar({ source: bookings, items, error: false });
+    // Возврат из списка не дублирует запрос. Ответ за другой месяц или
+    // предыдущую версию записей не должен перезаписать выбранный месяц.
+    if (view !== 'calendar' || needsHistory || calendar?.target === target || pending.current === target) return;
+    if (calendar && !calendar.error && isCalendarHistoryMerge(calendar.target, target)) {
+      pending.current = null;
+      setCalendar({ ...calendar, target });
+      return;
+    }
+    pending.current = target;
+    withWorkerTimeout(signal => apiRequest<WorkerCalendarBooking[]>(
+      `/api/worker/calendar?month=${target.monthKey}`, { signal },
+    )).then(items => {
+      if (pending.current !== target) return;
+      pending.current = null;
+      setCalendar({ target, items, error: false });
     }, error => {
-      loading.current = false;
+      if (pending.current !== target) return;
+      pending.current = null;
       console.error('worker calendar error:', error);
-      setCalendar({ source: bookings, items: [], error: true });
+      setCalendar({ target, items: [], error: true });
     });
-  }, [view, bookings, calendar]);
+  }, [view, target, calendar, needsHistory]);
 
-  const searching = Boolean(bookingQuery.trim());
   const [today, tomorrow, dayAfter] = upcomingDates;
   const days = useMemo(() => upcomingWorkerDays(
     bookings, workerId, [today, tomorrow, dayAfter].filter(date => date != null),
@@ -165,14 +192,17 @@ export function WorkerScheduleScreen({
       ) : (
         <>
           {searching && calendarItems && !calendarError && matchingCalendar.length === 0 && (
-            <p className="mb-3 text-sm text-[var(--fg-secondary)]">В календаре совпадений нет</p>
+            <p className="mb-3 text-sm text-[var(--fg-secondary)]">В этом месяце совпадений нет</p>
           )}
+          {needsHistory && !historyFailed && <p role="status" className="mb-3 text-sm">Загрузка истории для поиска…</p>}
           {calendarError && (
             <div className="mb-3 rounded-xl border border-border bg-[var(--status-danger-soft)] p-3 text-sm text-[var(--status-danger)]">
               Не удалось загрузить календарь. Нажмите «Обновить» в календаре для повтора.
             </div>
           )}
           <WorkerCalendar
+            month={month}
+            onMonthChange={setMonth}
             bookings={matchingCalendar}
             loading={view === 'calendar' && calendarItems === null && !calendarError}
             workers={workers}
@@ -184,7 +214,7 @@ export function WorkerScheduleScreen({
             sub="text-[var(--fg-secondary,#5A6072)]"
             primary="var(--primary-600)"
             accent="var(--status-success)"
-            onRefresh={() => setCalendar(null)}
+            onRefresh={() => needsHistory ? setAttempt(value => value + 1) : setCalendar(null)}
           />
         </>
       )}

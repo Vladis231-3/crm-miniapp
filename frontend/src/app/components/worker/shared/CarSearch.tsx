@@ -4,6 +4,7 @@ import { apiRequest } from '../../../api';
 import { useApp, type Booking } from '../../../context/AppContext';
 import { BookingSearchField } from '../../shared/BookingSearchField';
 import type { WorkerCalendarBooking } from '../WorkerCalendar';
+import { isWorkerTask } from '../workerTasks';
 import { EmptyState } from '../../shared/EmptyState';
 import { SkeletonRows } from '../../shared/Skeleton';
 import { SourceBadge } from '../../shared/SourceBadge';
@@ -22,19 +23,53 @@ export interface CarSearchProps {
  * только записи мастера, клиент дополнительно отсекает чужие.
  * Пустой запрос = свои машины на сегодня. Debounce 300мс.
  */
-export function CarSearch({ workerId, onOpenTask }: CarSearchProps) {
-  const { bookings } = useApp();
+export function CarSearch(props: CarSearchProps) {
+  const { session } = useApp();
+  if (session?.role !== 'worker' || session.actorId !== props.workerId) return null;
+  // Смена сотрудника или режима просмотра сбрасывает поиск и ожидаемое открытие карточки.
+  return <CarSearchPanel key={JSON.stringify([session.sessionId, session.actorId, session.isPreview])} {...props} />;
+}
+
+function CarSearchPanel({ workerId, onOpenTask }: CarSearchProps) {
+  const { bookings, bookingHistoryFrom, loadBookingHistory } = useApp();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<WorkerCalendarBooking[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
+  const [openingId, setOpeningId] = useState<string | null>(null);
+  const [failedId, setFailedId] = useState<string | null>(null);
+
+  // Поиск возвращает сокращённые данные. Карточку открываем только по полной
+  // записи из актуальной сессии, после проверки участия мастера.
+  const requestedTask = openingId && bookings.find(b => b.id === openingId && isWorkerTask(b, workerId));
+  useEffect(() => {
+    if (!openingId) return;
+    if (requestedTask) {
+      setOpeningId(null);
+      onOpenTask(requestedTask);
+      return;
+    }
+    let active = true;
+    const fail = () => {
+      if (!active) return;
+      setFailedId(openingId);
+      setOpeningId(null);
+    };
+    if (bookingHistoryFrom) void loadBookingHistory().catch(fail);
+    else fail();
+    return () => { active = false; };
+  }, [openingId, requestedTask, bookingHistoryFrom, loadBookingHistory, onOpenTask]);
+
+  const requestOpen = (id: string | null) => {
+    setFailedId(null);
+    setOpeningId(id);
+  };
 
   const isMainParticipant = (b: WorkerCalendarBooking) =>
     b.workers.some((w) => w.workerId === workerId);
   const myExtras = (b: WorkerCalendarBooking) =>
     (b.additionalServices || []).filter((as) => (as.workers || []).some((w) => w.workerId === workerId));
-  const isMine = (b: WorkerCalendarBooking) => isMainParticipant(b) || myExtras(b).length > 0;
   const participationLabel = (b: WorkerCalendarBooking) => {
     const isMain = isMainParticipant(b);
     const hasExtras = myExtras(b).length > 0;
@@ -45,7 +80,7 @@ export function CarSearch({ workerId, onOpenTask }: CarSearchProps) {
 
   // Бэкенд уже отдаёт только свои (основная ИЛИ доп), но на всякий случай
   // отсекаем чужие авто и на клиенте — показываем только те, где мастер участвовал.
-  const myResults = results.filter(isMine);
+  const myResults = results.filter(b => isWorkerTask(b, workerId));
 
   useEffect(() => {
     if (!open) return;
@@ -77,7 +112,7 @@ export function CarSearch({ workerId, onOpenTask }: CarSearchProps) {
     <section className="mb-4 rounded-2xl border border-border bg-[var(--card)]">
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => { requestOpen(null); setOpen((v) => !v); }}
         aria-expanded={open}
         className="flex w-full items-center justify-between gap-3 px-4 py-3 outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
       >
@@ -92,7 +127,7 @@ export function CarSearch({ workerId, onOpenTask }: CarSearchProps) {
 
       {open && (
         <div className="px-4 pb-4">
-          <BookingSearchField value={query} onChange={setQuery} />
+          <BookingSearchField value={query} onChange={next => { requestOpen(null); setQuery(next); }} />
           <div className="mt-2 text-xs text-[var(--fg-secondary,#5A6072)]">
             {query.trim()
               ? 'Только ваши авто — где вы основной мастер или делали доп. услуги'
@@ -114,7 +149,6 @@ export function CarSearch({ workerId, onOpenTask }: CarSearchProps) {
               <div className="space-y-3">
                 {myResults.map((b) => {
                   const extras = myExtras(b);
-                  const task = bookings.find((booking) => booking.id === b.id);
                   const isMain = isMainParticipant(b);
                   return (
                     <div key={b.id} className="rounded-2xl border border-border bg-[var(--card-raised,var(--card))] p-4">
@@ -156,9 +190,16 @@ export function CarSearch({ workerId, onOpenTask }: CarSearchProps) {
                           ✓ {participationLabel(b)}
                         </span>
                       </div>
-                      {task && (
-                        <button type="button" className="mt-2 text-sm text-[var(--primary-600)]" onClick={() => onOpenTask(task)}>
-                          Открыть запись
+                      {failedId === b.id && (
+                        <p role="alert" className="mt-2 text-sm text-[var(--status-danger)]">
+                          {bookingHistoryFrom ? 'Не удалось загрузить историю.' : 'Запись больше недоступна.'}
+                        </p>
+                      )}
+                      {(failedId !== b.id || bookingHistoryFrom) && (
+                        <button type="button" disabled={!!openingId} aria-busy={openingId === b.id}
+                          className="mt-2 text-sm text-[var(--primary-600)] disabled:opacity-60"
+                          onClick={() => requestOpen(b.id)}>
+                          {openingId === b.id ? 'Загрузка записи…' : failedId === b.id ? 'Повторить' : 'Открыть запись'}
                         </button>
                       )}
                     </div>

@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import { Calendar, Save } from 'lucide-react';
-import { useApp, type EmployeeSetting, type Worker } from '../../../context/AppContext';
-import { financePath, useFinanceQuery } from '../../../hooks/useFinanceQuery';
+import { useApp, type Worker } from '../../../context/AppContext';
+import { useFinanceQuery } from '../../../hooks/useFinanceQuery';
+import { adminPayrollPath, adminPayrollSetting, type AdminPayrollEdit, type AdminPayrollPeriod } from '../adminPayroll';
 
 type PayrollEntryKind = 'advance' | 'deduction' | 'bonus' | 'payout' | 'adjustment' | 'fine';
 
@@ -28,79 +29,65 @@ function payrollKindLabel(kind: string, note?: string): string {
  * AdminPayrollPage — «Зарплаты» как полноценная страница (§6.2).
  * Устраняет навигационный хак settings→payroll (аудит §2.4, AdminApp:3016–3021).
  * Периоды/данные/операции — self-contained; сохранение процентов/окладов через
- * saveAdminWorkerPayroll, операции через createPayrollEntry (guard ≥1000₽ сохранён).
+ * saveAdminWorkerPayroll, операции через createPayrollEntry.
  */
 export function AdminPayrollPage() {
   const { workers, saveAdminWorkerPayroll, createPayrollEntry } = useApp();
 
-  const [payrollPeriod, setPayrollPeriod] = useState<'day' | 'week' | 'month' | 'all' | 'custom'>('month');
+  const [payrollPeriod, setPayrollPeriod] = useState<AdminPayrollPeriod>('month');
   const [payrollDateFrom, setPayrollDateFrom] = useState('');
   const [payrollDateTo, setPayrollDateTo] = useState('');
-  const { data: payrollData, loading, error: loadError, reload: loadPayrollData } = useFinanceQuery<Worker[]>(
-    financePath('/api/admin/workers/payroll', payrollDateFrom, payrollDateTo, payrollPeriod),
+  // После записи AppContext заменяет workers. Перечитываем только текущий период.
+  const { data: payrollData, loading, error: loadError, reload } = useFinanceQuery<Worker[]>(
+    adminPayrollPath(payrollPeriod, 4, payrollDateFrom, payrollDateTo), workers,
   );
-  const [payrollSettings, setPayrollSettings] = useState<EmployeeSetting[]>([]);
+  const [edits, setEdits] = useState<Record<string, AdminPayrollEdit>>({});
+  const [saving, setSaving] = useState(false);
   const [payrollDrafts, setPayrollDrafts] = useState<Record<string, { kind: PayrollEntryKind; amount: string; note: string }>>({});
   const [payrollEntryLoading, setPayrollEntryLoading] = useState<string | null>(null);
   const [payrollError, setPayrollError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
 
-  useEffect(() => {
-    setPayrollSettings(
-      workers
-        .filter((worker) => worker.role === 'worker' || worker.role === 'owner')
-        .map((worker) => ({
-          id: worker.id,
-          role: 'worker' as const,
-          name: worker.name,
-          percent: worker.defaultPercent,
-          salaryBase: worker.salaryBase,
-          salaryPerShift: worker.salaryPerShift ?? 0,
-          active: worker.active,
-          telegramChatId: worker.telegramChatId || '',
-        })),
-    );
-    setPayrollDrafts((current) =>
-      Object.fromEntries(
-        workers
-          .filter((worker) => worker.role === 'worker' || worker.role === 'owner')
-          .map((worker) => [worker.id, current[worker.id] || { kind: 'advance' as PayrollEntryKind, amount: '', note: '' }]),
-      ),
-    );
-  }, [workers]);
+  const editWorker = (id: string, patch: AdminPayrollEdit) => {
+    setEdits((current) => ({ ...current, [id]: { ...current[id], ...patch } }));
+  };
 
   useEffect(() => {
     setPayrollError(null);
   }, [payrollPeriod]);
 
   const handleSaveSettings = async () => {
+    if (!payrollData?.length || loading || saving || payrollEntryLoading) return;
     try {
+      setSaving(true);
       setPayrollError(null);
       // '' → 0: backend ждёт float (ge=0 le=100), пустая строка даёт 422
       await saveAdminWorkerPayroll(
-        payrollSettings.map((worker) => ({ ...worker, percent: worker.percent === '' ? 0 : worker.percent })),
+        payrollData.map((worker) => {
+          const setting = adminPayrollSetting(worker, edits[worker.id]);
+          return { ...setting, percent: setting.percent === '' ? 0 : setting.percent };
+        }),
         { period: payrollPeriod, dateFrom: payrollDateFrom, dateTo: payrollDateTo },
       );
-      loadPayrollData();
+      setEdits({});
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
     } catch (error) {
       setPayrollError(error instanceof Error ? error.message : 'Не удалось сохранить зарплаты');
+    } finally {
+      setSaving(false);
     }
   };
 
-  const handleCreatePayrollEntry = async (entryWorkerId: string, workerName: string) => {
+  const handleCreatePayrollEntry = async (entryWorkerId: string) => {
     const draft = payrollDrafts[entryWorkerId];
     const amount = Number(draft?.amount || 0);
     if (!draft) return;
     if (!Number.isFinite(amount) || amount === 0) return;
     const liveWorker = payrollData?.find((item) => item.id === entryWorkerId);
-    const accruedFromBookings = liveWorker?.payrollSummary?.accruedFromBookings || 0;
-    if (draft.kind === 'advance' && accruedFromBookings < 1000) {
-      setPayrollError(`Админ не может выдать аванс ${workerName}, пока он не заработал минимум 1000 ₽`);
-      return;
-    }
-
+    if (!liveWorker?.payrollSummary || loading || payrollEntryLoading) return;
+    // Ведомость охватывает выбранный период. Порог аванса 1000 ₽ и доступный
+    // остаток проверяет сервер за всё время непосредственно перед записью.
     try {
       setPayrollError(null);
       setPayrollEntryLoading(entryWorkerId);
@@ -119,7 +106,6 @@ export function AdminPayrollPage() {
         period: payrollPeriod,
         ...(payrollPeriod === 'custom' ? { dateFrom: payrollDateFrom, dateTo: payrollDateTo } : {}),
       });
-      loadPayrollData();
       setPayrollDrafts((current) => ({
         ...current,
         [entryWorkerId]: { kind: draft.kind, amount: '', note: '' },
@@ -188,10 +174,16 @@ export function AdminPayrollPage() {
       )}
 
       {loading && <div className={sub}>Загрузка…</div>}
-      {loadError && <div role="alert">{loadError}</div>}
-      {payrollData && payrollSettings.map((worker, index) => {
-        const liveWorker = payrollData.find((item) => item.id === worker.id);
-        const payrollSummary = liveWorker?.payrollSummary;
+      {loadError && (
+        <div role="alert">
+          {loadError}
+          <button type="button" className="ml-2 underline" onClick={reload}>Повторить</button>
+        </div>
+      )}
+      {!loading && payrollData?.map((liveWorker) => {
+        const worker = adminPayrollSetting(liveWorker, edits[liveWorker.id]);
+        const payrollSummary = liveWorker.payrollSummary;
+        if (!payrollSummary) return <div key={worker.id} role="alert">Расчёт недоступен для сотрудника {worker.name}</div>;
         return (
           <div key={worker.id} className={`${glass} mb-3 rounded-2xl p-4`}>
             <div className="mb-3 flex items-start justify-between gap-3">
@@ -232,25 +224,22 @@ export function AdminPayrollPage() {
                   step="0.00001"
                   min={0}
                   max={100}
-                  value={worker.percent === '' ? '' : worker.percent}
+                  disabled={saving}
+                  value={worker.percent}
                   onChange={(event) => {
                     const r = event.target.value;
                     if (r === '') {
-                      setPayrollSettings((current) => current.map((item, i) => (i === index ? { ...item, percent: '' } : item)));
+                      editWorker(worker.id, { percent: '' });
                       return;
                     }
                     const n = parseFloat(r);
                     if (!isNaN(n)) {
-                      setPayrollSettings((current) =>
-                        current.map((item, i) => (i === index ? { ...item, percent: Math.min(100, Math.max(0, n)) } : item)),
-                      );
+                      editWorker(worker.id, { percent: Math.min(100, Math.max(0, n)) });
                     }
                   }}
-                  onBlur={() =>
-                    setPayrollSettings((current) =>
-                      current.map((item, i) => (i === index ? { ...item, percent: item.percent === '' ? 0 : item.percent } : item)),
-                    )
-                  }
+                  onBlur={() => {
+                    if (worker.percent === '') editWorker(worker.id, { percent: 0 });
+                  }}
                 />
               </div>
               <div>
@@ -259,11 +248,10 @@ export function AdminPayrollPage() {
                   className={inputCls}
                   type="number"
                   min={0}
+                  disabled={saving}
                   value={worker.salaryBase}
                   onChange={(event) =>
-                    setPayrollSettings((current) =>
-                      current.map((item, i) => (i === index ? { ...item, salaryBase: Math.max(0, Number(event.target.value) || 0) } : item)),
-                    )
+                    editWorker(worker.id, { salaryBase: Math.max(0, Number(event.target.value) || 0) })
                   }
                 />
               </div>
@@ -278,9 +266,8 @@ export function AdminPayrollPage() {
                 role="switch"
                 aria-checked={worker.active}
                 aria-label={`Активность: ${worker.name}`}
-                onClick={() =>
-                  setPayrollSettings((current) => current.map((item, i) => (i === index ? { ...item, active: !item.active } : item)))
-                }
+                disabled={saving}
+                onClick={() => editWorker(worker.id, { active: !worker.active })}
                 className="relative h-6 w-11 shrink-0 rounded-full transition-all outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
                 style={{ background: worker.active ? 'var(--primary-600)' : 'var(--switch-background, #D4D4D8)' }}
               >
@@ -347,8 +334,8 @@ export function AdminPayrollPage() {
                 </div>
               )}
               <button
-                onClick={() => { void handleCreatePayrollEntry(worker.id, worker.name); }}
-                disabled={payrollEntryLoading === worker.id || !payrollDrafts[worker.id]?.amount}
+                onClick={() => { void handleCreatePayrollEntry(worker.id); }}
+                disabled={saving || !!payrollEntryLoading || !payrollDrafts[worker.id]?.amount}
                 className="w-full rounded-xl py-2.5 text-sm font-medium text-white disabled:opacity-60"
                 style={{ background: 'var(--primary-600)' }}
               >
@@ -402,11 +389,12 @@ export function AdminPayrollPage() {
 
       <button
         onClick={handleSaveSettings}
-        className="flex w-full items-center justify-center gap-2 rounded-2xl py-3 font-semibold text-white"
+        disabled={loading || saving || !payrollData?.length || !!payrollEntryLoading}
+        className="flex w-full items-center justify-center gap-2 rounded-2xl py-3 font-semibold text-white disabled:opacity-60"
         style={{ background: 'var(--primary-600)' }}
       >
         <Save size={16} strokeWidth={1.75} />
-        {saved ? 'Сохранено!' : 'Сохранить зарплаты'}
+        {saving ? 'Сохраняю...' : saved ? 'Сохранено!' : 'Сохранить зарплаты'}
       </button>
     </motion.div>
   );

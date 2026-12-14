@@ -1,12 +1,12 @@
-import React, { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useVisualViewport } from '../../utils/useVisualViewport';
 import { AttendanceTable } from '../shared/AttendanceTable';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Menu, Bell, Plus, X, Phone, Edit3, Play, CheckCircle, XCircle,
   Users, Sun, Moon, Calendar, Settings, BarChart3, Check, AlertCircle,
-  User, ChevronRight, ArrowLeft, TrendingUp, Clock, Box,
-  Shield, Save, DollarSign, FileText, Search, Package,
+  User, ChevronRight, TrendingUp, Clock, Box,
+  Shield, DollarSign, FileText, Search, Package,
   CalendarDays, UsersRound, ChartNoAxesColumn, Settings2, Wallet
 } from 'lucide-react';
 import { EmptyState } from '../shared/EmptyState';
@@ -24,8 +24,8 @@ import { AdminCalendarDayScreen } from './screens/AdminCalendarDayScreen';
 import { availableMaterials } from '../../utils/availableMaterials';
 import { Sheet, StatusBadge } from '../atmosfera';
 import { AssignWorkersDialog, type AssignedWorkerDraft } from './shared/AssignWorkersDialog';
-import { useApp, Booking, BookingStatus, type AdditionalService, type EmployeeSetting, type PayrollEntryKind, type RegisteredClient, type Role, type Worker } from '../../context/AppContext';
-import { apiRequest } from '../../api';
+import { useApp, Booking, BookingStatus, type AdditionalService, type RegisteredClient, type Role } from '../../context/AppContext';
+import { AdminBookingHistory } from './shared/AdminBookingHistory';
 import { BookingOutsourceEditor, OutsourcerFields, useOutsourcers } from '../shared/OutsourcerFields';
 import { ServiceSearchSelect } from '../shared/ServiceSearchSelect';
 import { formatDate, getScheduleDayIndex, isPastTimeSlot, parseFlexibleDate } from '../../utils/date';
@@ -74,26 +74,9 @@ const NEW_BOOKING_STATUS_OPTIONS: Array<{ value: BookingStatus; label: string }>
   { value: 'scheduled', label: 'Запланирована' },
   { value: 'completed', label: 'Прошлая завершённая' },
 ];
-const PAYROLL_KIND_LABELS: Record<PayrollEntryKind, string> = {
-  advance: 'Аванс',
-  deduction: 'Списание',
-  fine: 'Штраф',
-  bonus: 'Премия',
-  payout: 'Выплата',
-  adjustment: 'Корректировка',
-};
-
-// kind="deduction" общий для штрафа и списания: подпись в списках выбираем
-// по примечанию, чтобы штраф владельца не выглядел у админа "Списанием".
-const isWriteOffNote = (note?: string) => (note || '').trim().toLowerCase().startsWith('списан');
-function payrollKindLabel(kind: string, note?: string): string {
-  if (kind === 'deduction') return isWriteOffNote(note) ? 'Списание' : 'Штраф';
-  return (PAYROLL_KIND_LABELS as Record<string, string>)[kind] || kind;
-}
-
 type AdminPage = 'calendar' | 'stats' | 'clients' | 'stock' | 'payroll' | 'employees' | 'settings';
 
-type SettingsSection = null | 'boxes' | 'schedule' | 'notifications' | 'profile' | 'security' | 'pricing' | 'payroll' | 'shift' | 'attendance' | 'content';
+type SettingsSection = null | 'boxes' | 'schedule' | 'notifications' | 'profile' | 'security' | 'pricing' | 'shift' | 'attendance' | 'content';
 type EditModalMode = 'edit' | 'reschedule';
 const STOCK_UNITS = ['л', 'кг', 'шт', 'фл', 'м', 'п.м', 'уп'];
 function isDetailingService(serviceId: string, services: Array<{ id: string; category: string }>) {
@@ -198,6 +181,7 @@ export function AdminApp() {
     isDark,
     toggleTheme,
     bookings,
+    bookingHistoryFrom,
     clients: registeredClients,
     addClient,
     updateBooking: rawUpdateBooking,
@@ -222,7 +206,6 @@ export function AdminApp() {
     saveSchedule,
     saveAdminProfile,
     saveAdminNotificationSettings,
-    createPayrollEntry,
     createTelegramLinkCode,
     changePassword,
     refreshActiveSessions,
@@ -295,8 +278,6 @@ export function AdminApp() {
   const [password, setPassword] = useState({ current: '', new_: '', confirm: '' });
   const [settingsSaved, setSettingsSaved] = useState(false);
 
-  const [payrollDrafts, setPayrollDrafts] = useState<Record<string, { kind: PayrollEntryKind; amount: string; note: string }>>({});
-  const [payrollEntryLoading, setPayrollEntryLoading] = useState<string | null>(null);
   const [securitySaved, setSecuritySaved] = useState(false);
   const [securityError, setSecurityError] = useState<string | null>(null);
   const [telegramLinkCode, setTelegramLinkCode] = useState<{ code: string; expiresAt: Date; linked: boolean } | null>(null);
@@ -309,12 +290,6 @@ export function AdminApp() {
   const [editBookingDraft, setEditBookingDraft] = useState({ status: 'scheduled' as BookingStatus, date: tomorrowLabel, time: '10:00', box: liveBoxes[0]?.name || 'Бокс 1', notes: '', car: '', plate: '', plateType: 'russian' as PlateType, clientName: '', clientPhone: '', serviceId: '', price: 0, duration: 30, referralSource: '' });
   const [editBookingSaving, setEditBookingSaving] = useState(false);
   const [editBookingError, setEditBookingError] = useState<string | null>(null);
-  const [payrollSettings, setPayrollSettings] = useState<EmployeeSetting[]>([]);
-  const [payrollError, setPayrollError] = useState<string | null>(null);
-  const [payrollPeriod, setPayrollPeriod] = useState<'day' | 'week' | 'month' | 'all' | 'custom'>('month');
-  const [payrollDateFrom, setPayrollDateFrom] = useState('');
-  const [payrollDateTo, setPayrollDateTo] = useState('');
-  const [payrollData, setPayrollData] = useState<Worker[] | null>(null);
   const masterWorkers = useMemo(
     () => workers.filter((worker) => worker.role === 'worker' || worker.role === 'owner'),
     [workers],
@@ -390,28 +365,6 @@ export function AdminApp() {
   useEffect(() => setNotifSettings(settings.adminNotificationSettings), [settings.adminNotificationSettings]);
   useEffect(() => setProfile(settings.adminProfile), [settings.adminProfile]);
   useEffect(() => {
-    setPayrollSettings(
-      masterWorkers.map((worker) => ({
-        id: worker.id,
-        role: 'worker',
-        name: worker.name,
-        percent: worker.defaultPercent,
-        salaryBase: worker.salaryBase,
-        salaryPerShift: worker.salaryPerShift,
-        active: worker.active,
-        telegramChatId: worker.telegramChatId,
-      })),
-    );
-    setPayrollDrafts((current) =>
-      Object.fromEntries(
-        masterWorkers.map((worker) => [worker.id, current[worker.id] || { kind: 'advance', amount: '', note: '' }]),
-      ),
-    );
-  }, [masterWorkers]);
-  useEffect(() => {
-    setPayrollError(null);
-  }, [settingsSection]);
-  useEffect(() => {
     if (page === 'settings' && settingsSection === 'security') {
       void refreshActiveSessions();
     }
@@ -451,6 +404,7 @@ export function AdminApp() {
       <AdminCalendarDayScreen
         todayBookings={todayBookings}
         otherBookings={otherBookings}
+        bookingHistoryFrom={bookingHistoryFrom}
         services={services}
         unreadCount={unreadCount}
         todayLabel={todayLabel}
@@ -461,7 +415,7 @@ export function AdminApp() {
         onOpenBooking={(booking) => { setSelectedBooking(booking); setShowSlideOver(true); }}
       />
     );
-  }, [page, bookings, todayLabel, services, unreadCount]);
+  }, [page, bookings, bookingHistoryFrom, todayLabel, services, unreadCount]);
 
   const glass = isDark ? 'bg-white/5 backdrop-blur-md border border-white/10' : 'bg-white/70 backdrop-blur-md border border-white/50 shadow-sm';
   const bg = isDark ? 'bg-[#131316]' : 'bg-[#F7F7F8]';
@@ -1094,24 +1048,6 @@ export function AdminApp() {
     }
   };
 
-  const loadPayrollData = useCallback(() => {
-    if (page !== 'settings' || settingsSection !== 'payroll') return;
-    if (payrollPeriod === 'custom' && (!payrollDateFrom || !payrollDateTo)) {
-      setPayrollData(null);
-      return;
-    }
-    const params = new URLSearchParams({ period: payrollPeriod });
-    if (payrollPeriod === 'custom') {
-      params.set('date_from', payrollDateFrom);
-      params.set('date_to', payrollDateTo);
-    }
-    apiRequest<Worker[]>(`/api/admin/workers/payroll?${params.toString()}`)
-      .then(setPayrollData)
-      .catch(() => setPayrollData(null));
-  }, [page, settingsSection, payrollPeriod, payrollDateFrom, payrollDateTo]);
-
-  useEffect(() => { loadPayrollData(); }, [loadPayrollData]);
-
   const handleSaveSettings = async () => {
     if (settingsSection === 'security') {
       setSecurityError(null);
@@ -1150,49 +1086,6 @@ export function AdminApp() {
 
   const handleGenerateTelegramCode = async () => {
     setTelegramLinkCode(await createTelegramLinkCode());
-  };
-
-  const handleCreatePayrollEntry = async (workerId: string, workerName: string) => {
-    const draft = payrollDrafts[workerId];
-    const amount = Number(draft?.amount || 0);
-    if (!draft) return;
-    if (!Number.isFinite(amount) || amount === 0) {
-      return;
-    }
-    const liveWorker = workers.find((item) => item.id === workerId);
-    const accruedFromBookings = liveWorker?.payrollSummary?.accruedFromBookings || 0;
-    if (draft.kind === 'advance' && accruedFromBookings < 1000) {
-      setPayrollError(`Админ не может выдать аванс ${workerName}, пока он не заработал минимум 1000 ₽`);
-      return;
-    }
-
-    try {
-      setPayrollError(null);
-      setPayrollEntryLoading(workerId);
-      const rawNote = (draft.note || '').trim();
-      const noteToSend = draft.kind === 'deduction'
-        ? (!rawNote ? 'Списание' : rawNote.toLowerCase().startsWith('списан') ? rawNote : `Списание: ${rawNote}`)
-        : rawNote;
-      await createPayrollEntry({
-        workerId,
-        kind: draft.kind,
-        amount: Math.round(amount),
-        note: noteToSend,
-        period: payrollPeriod,
-        ...(payrollPeriod === 'custom' ? { dateFrom: payrollDateFrom, dateTo: payrollDateTo } : {}),
-      });
-      loadPayrollData();
-      setPayrollDrafts((current) => ({
-        ...current,
-        [workerId]: { kind: draft.kind, amount: '', note: '' },
-      }));
-      setSettingsSaved(true);
-      setTimeout(() => setSettingsSaved(false), 2000);
-    } catch (error) {
-      setPayrollError(error instanceof Error ? error.message : 'Не удалось сохранить операцию по зарплате');
-    } finally {
-      setPayrollEntryLoading(null);
-    }
   };
 
   const openCompleteModal = (booking: Booking) => {
@@ -1283,10 +1176,12 @@ export function AdminApp() {
 
           {/* CLIENTS */}
           {page === 'clients' && (
-            <AdminClientsPage
-              onAddPastBooking={openNewBookingForClient}
-              onOpenBooking={(booking) => { setSelectedBooking(booking); setShowSlideOver(true); }}
-            />
+            <AdminBookingHistory>
+              <AdminClientsPage
+                onAddPastBooking={openNewBookingForClient}
+                onOpenBooking={(booking) => { setSelectedBooking(booking); setShowSlideOver(true); }}
+              />
+            </AdminBookingHistory>
           )}
 
           {/* STOCK */}
@@ -1295,10 +1190,9 @@ export function AdminApp() {
           {/* EMPLOYEES — управление мастерами для админа */}
           {page === 'employees' && <AdminEmployeesPage onOpenPayroll={() => setPage('payroll')} />}
 
-          {/* SETTINGS */}
-          {/* PAYROLL PAGE  -  реальная страница вместо settings-хака (§6.2) */}
           {page === 'payroll' && <AdminPayrollPage />}
 
+          {/* SETTINGS */}
           {page === 'settings' && !settingsSection && (
             <motion.div key="settings-main" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="px-4 py-4">
               <h2 className="font-semibold mb-4">Настройки</h2>
@@ -1408,204 +1302,6 @@ export function AdminApp() {
               onBack={() => setSettingsSection(null)}
               onSave={handleSaveSettings}
             />
-          )}
-
-          {page === 'settings' && settingsSection === 'payroll' && (
-            <motion.div key="settings-payroll" initial={{ opacity: 0, x: 30 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -30 }} className="px-4 py-4">
-              <button onClick={() => setSettingsSection(null)} className={`flex items-center gap-2 ${sub} mb-4 text-sm`}><ArrowLeft size={16} strokeWidth={1.75} />Назад</button>
-              <h2 className="font-semibold mb-1">Контроль зарплат мастеров</h2>
-              <p className={`text-xs ${sub} mb-2`}>Администратор может менять процент, оклад, активность и вести операции по зарплате мастеров с примечанием</p>
-              <div className="flex gap-1 rounded-xl p-1 mb-2" style={{ background: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.05)' }}>
-                {(['day', 'week', 'month', 'all', 'custom'] as const).map((p) => (
-                  <button key={p} onClick={() => setPayrollPeriod(p)} aria-pressed={payrollPeriod === p}
-                    className={`flex-1 py-1.5 rounded-lg text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] ${payrollPeriod === p ? '' : sub}`}
-                    style={payrollPeriod === p ? { background: primary, color: '#fff', boxShadow: '0 1px 2px rgba(0,0,0,0.2)' } : undefined}>
-                    {p === 'day' ? 'День' : p === 'week' ? 'Неделя' : p === 'month' ? 'Месяц' : p === 'all' ? 'Всё' : 'Свой'}
-                  </button>
-                ))}
-              </div>
-              {payrollPeriod === 'custom' && (
-                <div className={`${glass} rounded-xl p-3 mb-4`}>
-                  <div className="flex items-center gap-2 mb-2">
-                    <Calendar size={14} strokeWidth={1.75} className={sub} />
-                    <span className={`text-xs ${sub}`}>Выберите период</span>
-                  </div>
-                  <div className="flex gap-2">
-                    <div className="flex-1">
-                      <label className={`text-[11px] ${sub} block mb-1`}>От</label>
-                      <input type="date" value={payrollDateFrom} onChange={(e) => setPayrollDateFrom(e.target.value)}
-                        className={`w-full ${inputCls} rounded-xl px-3 py-2 text-sm`} />
-                    </div>
-                    <div className="flex-1">
-                      <label className={`text-[11px] ${sub} block mb-1`}>До</label>
-                      <input type="date" value={payrollDateTo} onChange={(e) => setPayrollDateTo(e.target.value)}
-                        className={`w-full ${inputCls} rounded-xl px-3 py-2 text-sm`} />
-                    </div>
-                  </div>
-                </div>
-              )}
-              {payrollSettings.map((worker, index) => {
-                const liveWorker = (payrollData ?? workers).find((item) => item.id === worker.id) ?? workers.find((item) => item.id === worker.id);
-                const payrollSummary = liveWorker?.payrollSummary;
-                return (
-                  <div key={worker.id} className={`${glass} rounded-2xl p-4 mb-3`}>
-                    <div className="flex items-start justify-between gap-3 mb-3">
-                      <div>
-                        <div className="font-medium">{worker.name}</div>
-                        <div className={`text-xs ${sub}`}>{payrollSummary?.completedBookings || 0} завершённых записей</div>
-                      </div>
-                      <div className={`text-right text-xs ${sub}`}>
-                        <div className="font-semibold text-sm" style={{ color: accent }}>{(payrollSummary?.balance || 0).toLocaleString('ru')} ₽</div>
-                        <div>к выплате сейчас</div>
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2 mb-3">
-                      <div className={`${glass} rounded-xl p-3`}>
-                        <div className={`text-[11px] ${sub} mb-1`}>Начислено всего</div>
-                        <div className="text-sm font-semibold">{(payrollSummary?.totalAccrued || 0).toLocaleString('ru')} ₽</div>
-                        <div className={`text-[11px] ${sub} mt-1`}>
-                          С заказов: {(payrollSummary?.accruedFromBookings || 0).toLocaleString('ru')} ₽ · Оклад: {(payrollSummary?.baseSalary || worker.salaryBase).toLocaleString('ru')} ₽
-                        </div>
-                      </div>
-                      <div className={`${glass} rounded-xl p-3`}>
-                        <div className={`text-[11px] ${sub} mb-1`}>Списания и выплаты</div>
-                        <div className="text-sm font-semibold">{(payrollSummary?.totalDeducted || 0).toLocaleString('ru')} ₽</div>
-                        <div className={`text-[11px] ${sub} mt-1`}>
-                          Авансы: {(payrollSummary?.advanceTotal || 0).toLocaleString('ru')} ₽ · Удержания: {(payrollSummary?.deductionTotal || 0).toLocaleString('ru')} ₽
-                        </div>
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className={`text-xs ${sub} block mb-1`}>Процент мастера</label>
-                        <input className={inputCls} type="number" step="0.00001" min={0} max={100} value={worker.percent === '' ? '' : worker.percent} onChange={(event) => { const r = event.target.value; if (r === '') { setPayrollSettings((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, percent: '' } : item)); return; } const n = parseFloat(r); if (!isNaN(n)) { setPayrollSettings((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, percent: Math.min(100, Math.max(0, n)) } : item)); } }} onBlur={() => setPayrollSettings((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, percent: item.percent === '' ? 0 : item.percent } : item))} />
-                      </div>
-                      <div>
-                        <label className={`text-xs ${sub} block mb-1`}>Оклад</label>
-                        <input className={inputCls} type="number" min={0} value={worker.salaryBase} onChange={(event) => setPayrollSettings((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, salaryBase: Math.max(0, Number(event.target.value) || 0) } : item))} />
-                      </div>
-                    </div>
-                    <div className="mt-3 flex items-center justify-between">
-                      <div>
-                        <div className="text-sm font-medium">Активен в расписании</div>
-                        <div className={`text-xs ${sub}`}>Отключенный мастер не будет доступен для назначения</div>
-                      </div>
-                      <button
-                        onClick={() => setPayrollSettings((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, active: !item.active } : item))}
-                        className="w-11 h-6 rounded-full relative transition-all"
-                        style={{ background: worker.active ? primary : isDark ? 'rgba(255,255,255,0.15)' : '#D4D4D8' }}
-                      >
-                        <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${worker.active ? 'left-6' : 'left-1'}`} />
-                      </button>
-                    </div>
-                    <div className={`${glass} rounded-xl p-3 mt-3`}>
-                      <div className="grid grid-cols-2 gap-2 mb-2">
-                        <select
-                          className={selectCls}
-                          value={payrollDrafts[worker.id]?.kind || 'advance'}
-                          onChange={(event) => setPayrollDrafts((current) => ({
-                            ...current,
-                            [worker.id]: {
-                              ...(current[worker.id] || { amount: '', note: '' }),
-                              kind: event.target.value as PayrollEntryKind,
-                            },
-                          }))}
-                        >
-                          <option value="advance">Аванс</option>
-                          <option value="deduction">Списание</option>
-                          <option value="fine">Штраф</option>
-                          <option value="bonus">Премия</option>
-                          <option value="payout">Выплата</option>
-                          <option value="adjustment">Корректировка +/-</option>
-                        </select>
-                        <input
-                          className={inputCls}
-                          type="number"
-                          value={payrollDrafts[worker.id]?.amount || ''}
-                          onChange={(event) => setPayrollDrafts((current) => ({
-                            ...current,
-                            [worker.id]: {
-                              ...(current[worker.id] || { kind: 'advance', note: '' }),
-                              amount: event.target.value,
-                            },
-                          }))}
-                          placeholder="Сумма"
-                        />
-                      </div>
-                      <textarea
-                        className={`${inputCls} h-20 resize-none mb-2`}
-                        value={payrollDrafts[worker.id]?.note || ''}
-                        onChange={(event) => setPayrollDrafts((current) => ({
-                          ...current,
-                          [worker.id]: {
-                            ...(current[worker.id] || { kind: 'advance', amount: '' }),
-                            note: event.target.value,
-                          },
-                        }))}
-                        placeholder="Примечание к авансу, списанию или выплате"
-                      />
-                      {payrollError && (
-                        <div className="mb-2 rounded-xl border border-red-500/20 bg-red-500/10 px-3 py-2 text-xs text-red-500">
-                          {payrollError}
-                        </div>
-                      )}
-                      <button
-                        onClick={() => { void handleCreatePayrollEntry(worker.id, worker.name); }}
-                        disabled={payrollEntryLoading === worker.id || !payrollDrafts[worker.id]?.amount}
-                        className="w-full py-2.5 rounded-xl text-sm font-medium text-white disabled:opacity-60"
-                        style={{ background: primary }}
-                      >
-                        {payrollEntryLoading === worker.id ? 'Сохраняю...' : `${PAYROLL_KIND_LABELS[payrollDrafts[worker.id]?.kind || 'advance']} мастеру`}
-                      </button>
-                    </div>
-                    {(payrollSummary?.bookingItems?.length || 0) > 0 && (
-                      <div className="mt-3 space-y-2">
-                        {payrollSummary?.bookingItems.slice(0, 4).map((item) => (
-                          <div key={item.bookingId} className={`${glass} rounded-xl p-3 flex items-center justify-between gap-3`}>
-                            <div className="min-w-0">
-                              <div className="text-sm font-medium truncate">{item.service}</div>
-                              <div className={`text-[11px] ${sub}`}>{item.date} · {item.time}</div>
-                              {(item.car || item.plate) && (
-                                <div className={`text-[11px] ${sub} mt-0.5`}>
-                                  {[item.car, item.plate].filter(Boolean).join(' · ')}
-                                </div>
-                              )}
-                            </div>
-                            <div className="text-right shrink-0">
-                              <div className="text-sm font-semibold">+{item.earned.toLocaleString('ru')} ₽</div>
-                              <div className={`text-[11px] ${sub}`}>{item.percent}%</div>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                    {(payrollSummary?.entries?.length || 0) > 0 && (
-                      <div className="mt-3 space-y-2">
-                        {payrollSummary?.entries.slice(0, 4).map((entry) => {
-                          return (
-                          <div key={entry.id} className={`${glass} rounded-xl p-3`}>
-                            <div className="flex items-center justify-between gap-3">
-                              <div className="text-sm font-medium">
-                                {entry.kindLabel ?? payrollKindLabel(entry.kind, entry.note)}
-                              </div>
-                              <div className="text-sm font-semibold">{entry.amount > 0 ? '+' : ''}{entry.amount.toLocaleString('ru')} ₽</div>
-                            </div>
-                            <div className={`text-[11px] ${sub} mt-1`}>
-                              {entry.createdByName} · {entry.createdAt.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
-                            </div>
-                            {entry.note && <div className={`text-xs ${sub} mt-1`}>{entry.note}</div>}
-                          </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-              <button onClick={handleSaveSettings} className="w-full py-3 rounded-2xl text-white font-semibold flex items-center justify-center gap-2" style={{ background: primary }}>
-                <Save size={16} strokeWidth={1.75} />{settingsSaved ? 'Сохранено!' : 'Сохранить зарплаты'}
-              </button>
-            </motion.div>
           )}
         </AnimatePresence>
         </Suspense>

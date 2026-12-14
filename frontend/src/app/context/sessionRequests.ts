@@ -1,4 +1,23 @@
 import type { SessionInfo } from './AppContext';
+import { parseFlexibleDate } from '../utils/date';
+
+type DatedBooking = { id: string; date: string; time: string; createdAt: Date };
+
+export function mergeBookingHistory<T extends DatedBooking>(current: T[], older: T[]): T[] {
+  // При смене статуса запись может попасть и в сессию, и в архив.
+  const rows = new Map(current.map(row => [row.id, row]));
+  for (const row of older) {
+    if (!rows.has(row.id)) rows.set(row.id, row);
+  }
+  // Такой же порядок, как при входе. Преобразуем дату один раз на день.
+  const days = new Map<string, number>();
+  const day = (value: string) => {
+    if (!days.has(value)) days.set(value, parseFlexibleDate(value)?.getTime() ?? 0);
+    return days.get(value)!;
+  };
+  return [...rows.values()].sort((a, b) => day(b.date) - day(a.date)
+    || b.time.localeCompare(a.time) || b.createdAt.getTime() - a.createdAt.getTime());
+}
 
 type SessionResponse = {
   session: SessionInfo;
@@ -30,7 +49,7 @@ function checkSession(expected: SessionInfo, actual: SessionInfo) {
 // не должен показывать итоги или результаты поиска по части истории.
 export function createSessionRequests<T extends SessionResponse, Row>(
   fetchSession: () => Promise<T>,
-  fetchPage: (before: string, afterId: string | null) => Promise<BookingHistoryPage<Row>>,
+  fetchPage: (before: string, afterId: string | null, role: SessionInfo['role']) => Promise<BookingHistoryPage<Row>>,
   applySession: (data: T, history?: Row[]) => void,
   applyHistory: (rows: Row[]) => void,
 ) {
@@ -70,7 +89,7 @@ export function createSessionRequests<T extends SessionResponse, Row>(
     const rows: Row[] = [];
     let afterId: string | null = null;
     do {
-      const page = await fetchPage(before, afterId);
+      const page = await fetchPage(before, afterId, current.session.role);
       if (active !== current || current.revision !== revision) return null;
       checkSession(current.session, page.session);
       rows.push(...page.bookings);
@@ -113,7 +132,10 @@ export function createSessionRequests<T extends SessionResponse, Row>(
         checkSession(current.session, data.session);
         if (current.revision !== revision) continue;
         const from = data.bookingHistoryFrom;
-        if (!current.from && from) {
+        // Экраны администратора и мастера запрашивают архив только пока он
+        // нужен. Сохранение зарплаты или профиля не должно скачивать его снова.
+        const keepFullHistory = current.session.role === 'owner' || current.session.role === 'accountant';
+        if (keepFullHistory && !current.from && from) {
           const rows = await readPages(current, from, revision);
           if (current !== active || current.refresh !== request) return;
           if (!rows || current.revision !== revision) continue;

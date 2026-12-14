@@ -4,6 +4,7 @@ import { Calendar, ChevronDown, ChevronRight, Package, Plus, Search } from 'luci
 import type { Booking, Service } from '../../../context/AppContext';
 import { searchBookings } from '../../../utils/bookingSearch';
 import { BookingSearchField } from '../../shared/BookingSearchField';
+import { AdminBookingHistory } from '../shared/AdminBookingHistory';
 import { SourceBadge } from '../../shared/SourceBadge';
 import { Money, StatusBadge } from '../../atmosfera';
 import { statusTone } from '../../atmosfera/statusMap';
@@ -18,6 +19,7 @@ const TONE_BAR: Record<string, string> = {
 };
 
 const EASE = [0.2, 0.8, 0.2, 1] as const;
+const OTHER_PAGE_SIZE = 100;
 
 const heroVariants: Variants = {
   hidden: {},
@@ -61,6 +63,7 @@ function AnimatedNumber({ value, duration = 0.7 }: { value: number; duration?: n
 export interface AdminCalendarDayScreenProps {
   todayBookings: Booking[];
   otherBookings: Booking[];
+  bookingHistoryFrom: string | null;
   services: Service[];
   unreadCount: number;
   todayLabel: string;
@@ -75,6 +78,7 @@ export interface AdminCalendarDayScreenProps {
 export function AdminCalendarDayScreen({
   todayBookings,
   otherBookings,
+  bookingHistoryFrom,
   services,
   unreadCount,
   todayLabel,
@@ -87,6 +91,8 @@ export function AdminCalendarDayScreen({
   const sub = 'text-[var(--fg-secondary,#5A6072)]';
   const [listOpen, setListOpen] = useState(false);
   const [bookingQuery, setBookingQuery] = useState('');
+  const [includeArchive, setIncludeArchive] = useState(false);
+  const [limit, setLimit] = useState(OTHER_PAGE_SIZE);
   const searching = Boolean(bookingQuery.trim());
   const visibleToday = useMemo(() => searchBookings(todayBookings, bookingQuery), [todayBookings, bookingQuery]);
   const visibleOther = useMemo(() => searchBookings(otherBookings, bookingQuery), [otherBookings, bookingQuery]);
@@ -108,6 +114,7 @@ export function AdminCalendarDayScreen({
       <div className="mb-3">
         <BookingSearchField value={bookingQuery} onChange={(value) => {
           setBookingQuery(value);
+          setLimit(OTHER_PAGE_SIZE);
           if (value.trim()) setListOpen(true);
         }} />
       </div>
@@ -222,7 +229,7 @@ export function AdminCalendarDayScreen({
         </div>
       </motion.section>
 
-      {searching && (
+      {searching && !bookingHistoryFrom && (
         <p role="status" className={`mb-2 text-sm ${sub}`}>Найдено записей: {visibleToday.length + visibleOther.length}</p>
       )}
       {/* ── Записи дня: сворачиваемый блок, чтобы не занимал весь экран ── */}
@@ -284,16 +291,29 @@ export function AdminCalendarDayScreen({
                 )}
               </motion.div>
 
-              {visibleOther.length > 0 && (
-                <div className="px-4 pb-4">
-                  <h3 className={`mb-3 text-sm font-medium ${sub}`}>Другие записи</h3>
-                  <motion.div variants={listVariants} initial="hidden" animate="show" className="space-y-3">
-                    {visibleOther.map((booking) => (
-                      <OtherBookingRow key={booking.id} booking={booking} onOpen={onOpenBooking} />
-                    ))}
-                  </motion.div>
-                </div>
-              )}
+              <AdminBookingHistory required={searching || includeArchive}>
+                {bookingHistoryFrom && (
+                  <button type="button" className="px-4 pb-4 text-sm underline" onClick={() => setIncludeArchive(true)}>
+                    Загрузить закрытые записи до {bookingHistoryFrom}
+                  </button>
+                )}
+                {visibleOther.length > 0 && (
+                  <div className="px-4 pb-4">
+                    <h3 className={`mb-3 text-sm font-medium ${sub}`}>Другие записи</h3>
+                    <motion.div variants={listVariants} initial="hidden" animate="show" className="space-y-3">
+                      {visibleOther.slice(0, limit).map((booking) => (
+                        <OtherBookingRow key={booking.id} booking={booking} onOpen={onOpenBooking} />
+                      ))}
+                    </motion.div>
+                    {visibleOther.length > limit && (
+                      <button type="button" className="mt-3 w-full rounded-xl border border-border p-3 text-sm"
+                        onClick={() => setLimit(n => n + OTHER_PAGE_SIZE)}>
+                        Показать ещё {Math.min(OTHER_PAGE_SIZE, visibleOther.length - limit)}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </AdminBookingHistory>
             </motion.div>
           )}
         </AnimatePresence>

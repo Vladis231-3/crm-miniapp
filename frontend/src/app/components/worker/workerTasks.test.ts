@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Booking } from '../../context/AppContext';
 import type { WorkerCalendarBooking } from './WorkerCalendar';
-import { groupWorkerCalendar, searchWorkerCalendar, upcomingWorkerDays } from './workerTasks';
+import { groupWorkerCalendar, isCalendarHistoryMerge, needsCalendarHistory, searchWorkerCalendar, upcomingWorkerDays, workerMonthKey } from './workerTasks';
 
 const worker = { workerId: 'w1', workerName: 'А', percent: 40 };
 const other = { ...worker, workerId: 'w2' };
@@ -18,6 +18,33 @@ const extra = {
 const foreign = { ...task, id: 'c', workers: [other] };
 
 describe('расписание мастера', () => {
+  it('передаёт локальный месяц и проверяет начало периода, включая переход года', () => {
+    const january = new Date(2027, 0, 1);
+    const december = new Date(2027, -1, 31);
+    expect(workerMonthKey(january)).toBe('2027-01');
+    expect(workerMonthKey(december)).toBe('2026-12');
+    expect(needsCalendarHistory(january, '01.01.2027')).toBe(false);
+    expect(needsCalendarHistory(january, '02.01.2027')).toBe(true);
+    expect(needsCalendarHistory(december, '31.12.2026')).toBe(true);
+    expect(needsCalendarHistory(december, null)).toBe(false);
+  });
+
+  it('относит записи со старой ISO-датой к тому же дню', () => {
+    const iso = { ...task, date: '2026-12-14' };
+    expect(groupWorkerCalendar([iso], 'w1')[today]).toEqual([iso]);
+    expect(upcomingWorkerDays([iso], 'w1', [today])).toEqual([{ date: today, tasks: [iso] }]);
+  });
+
+  it('переиспользует месяц после подгрузки истории, но не после правок или смены мастера', () => {
+    const before = { monthKey: '2026-11', workerId: 'w1', bookings: [task], bookingHistoryFrom: '10.11.2026' };
+    const after = { ...before, bookings: [extra, task], bookingHistoryFrom: null };
+    expect(isCalendarHistoryMerge(before, after)).toBe(true);
+    expect(isCalendarHistoryMerge(before, { ...after, bookings: [extra, { ...task, time: '11:00' }] })).toBe(false);
+    expect(isCalendarHistoryMerge(before, { ...after, workerId: 'w2' })).toBe(false);
+    expect(isCalendarHistoryMerge(before, { ...after, monthKey: '2026-12' })).toBe(false);
+    expect(isCalendarHistoryMerge(after, { ...after, bookings: [extra] })).toBe(false);
+  });
+
   it('сохраняет порядок записей и пустые дни, учитывает работу по допуслуге', () => {
     const records = [task, foreign, extra, { ...task, date: '20.12.2026' }];
     expect(upcomingWorkerDays(records, 'w1', [today, tomorrow])).toEqual([

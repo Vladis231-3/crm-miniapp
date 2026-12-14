@@ -338,6 +338,12 @@ class WorkerPayrollBookingPayload(BaseModel):
     plate: str | None = None
 
 
+class WorkerProfileSummary(BaseModel):
+    taskCount: int
+    completedBookings: int
+    accruedFromBookings: int
+
+
 class WorkerPayrollSummaryPayload(BaseModel):
     completedBookings: int = 0
     completedRevenue: int = 0

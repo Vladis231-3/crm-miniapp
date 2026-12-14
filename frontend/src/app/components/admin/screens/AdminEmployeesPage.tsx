@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import { Check, Save, Search, UserRound, Users, Wallet } from 'lucide-react';
 import { useApp, type EmployeeSetting, type Worker } from '../../../context/AppContext';
+import { useFinanceQuery } from '../../../hooks/useFinanceQuery';
+import { adminPayrollPath } from '../adminPayroll';
 
 /**
  * AdminEmployeesPage — «Сотрудники» для админа (ранее кнопка отсутствовала вовсе).
@@ -27,6 +29,9 @@ function toEmployeeSetting(worker: Worker): EmployeeSetting {
 
 export function AdminEmployeesPage({ onOpenPayroll }: { onOpenPayroll?: () => void }) {
   const { workers, saveAdminWorkerPayroll } = useApp();
+  const { data: payroll, loading, error: loadError, reload } = useFinanceQuery<Worker[]>(
+    adminPayrollPath('all', 0), workers,
+  );
   const sub = 'text-[var(--fg-secondary,#5A6072)]';
 
   const [masters, setMasters] = useState<EmployeeSetting[]>([]);
@@ -36,12 +41,9 @@ export function AdminEmployeesPage({ onOpenPayroll }: { onOpenPayroll?: () => vo
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    setMasters(
-      workers
-        .filter((worker) => worker.role === 'worker' || worker.role === 'owner')
-        .map(toEmployeeSetting),
-    );
-  }, [workers]);
+    if (payroll) setMasters(payroll.map(toEmployeeSetting));
+  }, [payroll]);
+  const totals = useMemo(() => new Map(payroll?.map(row => [row.id, row.payrollSummary])), [payroll]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -90,7 +92,7 @@ export function AdminEmployeesPage({ onOpenPayroll }: { onOpenPayroll?: () => vo
         <div>
           <h2 className="text-xl font-semibold">Сотрудники</h2>
           <p className={`mt-0.5 text-xs ${sub}`}>
-            {masters.length} мастеров · {activeCount} на смене
+            {payroll && `${masters.length} мастеров · ${activeCount} на смене`}
           </p>
         </div>
         <div className="grid size-11 place-items-center rounded-2xl" style={{ background: 'color-mix(in srgb, var(--primary) 12%, transparent)' }}>
@@ -111,16 +113,21 @@ export function AdminEmployeesPage({ onOpenPayroll }: { onOpenPayroll?: () => vo
 
       {/* Карточки мастеров */}
       <motion.div layout className="space-y-3">
-        {filtered.length === 0 ? (
+        {loading ? (
+          <div role="status" className={sub}>Загрузка сотрудников…</div>
+        ) : loadError ? (
+          <div role="alert">
+            {loadError}
+            <button type="button" className="ml-2 underline" onClick={reload}>Повторить</button>
+          </div>
+        ) : filtered.length === 0 ? (
           <div className="rounded-2xl border border-border bg-[var(--card)] p-8 text-center">
             <UserRound size={32} strokeWidth={1.75} className={`mx-auto mb-2 ${sub}`} />
             <p className={`text-sm ${sub}`}>{masters.length === 0 ? 'Мастеров пока нет' : 'Ничего не найдено'}</p>
           </div>
         ) : (
           filtered.map((master, index) => {
-            const live = workers.find((w) => w.id === master.id);
-            const completed = live?.payrollSummary?.completedBookings ?? 0;
-            const balance = live?.payrollSummary?.balance ?? 0;
+            const summary = totals.get(master.id);
             return (
               <motion.div
                 key={master.id}
@@ -139,11 +146,11 @@ export function AdminEmployeesPage({ onOpenPayroll }: { onOpenPayroll?: () => vo
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-semibold">{master.name}</div>
-                    <div className={`text-xs ${sub}`}>{completed} завершённых записей</div>
+                    <div className={`text-xs ${sub}`}>{summary ? `${summary.completedBookings} завершённых записей` : 'Расчёт недоступен'}</div>
                   </div>
                   <div className="shrink-0 text-right">
                     <div className="text-sm font-semibold tabular-nums" style={{ color: 'var(--status-success)' }}>
-                      {balance.toLocaleString('ru')} ₽
+                      {summary ? `${summary.balance.toLocaleString('ru')} ₽` : '—'}
                     </div>
                     <div className={`text-[11px] ${sub}`}>к выплате</div>
                   </div>
@@ -233,7 +240,7 @@ export function AdminEmployeesPage({ onOpenPayroll }: { onOpenPayroll?: () => vo
       {/* Сохранение */}
       <button
         onClick={() => { void handleSave(); }}
-        disabled={saving || masters.length === 0}
+        disabled={saving || !payroll || loading || masters.length === 0}
         className="mt-3 flex w-full items-center justify-center gap-2 rounded-2xl py-3 font-semibold text-white disabled:opacity-60"
         style={{ background: 'var(--primary-600)' }}
       >

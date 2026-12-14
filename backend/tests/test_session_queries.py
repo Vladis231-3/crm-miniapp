@@ -299,3 +299,120 @@ def test_compact_other_roles_keep_visits_and_payroll_totals(database, role):
     assert len(before.bookingItems) == len(before.entries) == 6
     assert after.bookingItems == before.bookingItems[:limit]
     assert after.entries == before.entries[:limit]
+
+
+@pytest.mark.parametrize(("role", "actor"), [
+    ("admin", "admin"), ("worker", "worker"), ("worker", "other"), ("worker", "unassigned"),
+])
+def test_staff_dashboard_and_scoped_history_cover_full_session(database, monkeypatch, role, actor):
+    app, engine = database
+    monkeypatch.setattr(app, "_local_today", lambda: date(2026, 2, 9))
+    add_bookings(database, 0, 7)
+    with Session(engine) as db:
+        db.get(app.Booking, "b-0").status = "cancelled"
+        db.get(app.Booking, "b-1").status = "admin_review"
+        db.get(app.Booking, "b-2").deleted_at = datetime(2026, 2, 1, tzinfo=UTC)
+        db.get(app.Booking, "b-3").is_outsource = True
+        db.commit()
+    initial, reads = bootstrap(database, role, actor, compact=True, defer_history=True)
+    assert initial.bookingHistoryFrom == "06.01.2026"
+    assert not any("FROM payroll_entries " in sql or "bookings.money_split_" in sql for sql, _ in reads)
+    assert all(w.payrollSummary is None for w in [initial.staffProfile, *initial.workers])
+    full, _ = bootstrap(database, role, actor, compact=True)
+    expanded, _ = bootstrap(database, role, actor, compact=True, defer_history=True, include_history=True)
+    assert expanded == full
+    assert {row.id for row in initial.bookings} == (
+        set() if actor == "unassigned" else {"b-1", "b-4", "b-5", "b-6"}
+    )
+    session = {"actorId": actor, "role": role, "displayName": role}
+    older, cursor = [], None
+    with Session(engine) as db:
+        for _ in range(3):
+            page = app.get_staff_booking_history(
+                before=initial.bookingHistoryFrom, after_id=cursor, limit=1, session_data=session, db=db,
+            )
+            assert page.session == initial.session
+            older.extend(page.bookings)
+            cursor = page.nextAfterId
+            if cursor is None:
+                break
+        assert cursor is None
+        assert len(older) + len(initial.bookings) == len(full.bookings)
+        assert {b.id: b for b in [*older, *initial.bookings]} == {b.id: b for b in full.bookings}
+        if role == "worker":
+            summary = app.get_worker_profile_summary(session_data=session, db=db)
+            assert summary.taskCount == len(full.bookings)
+            assert summary.completedBookings == full.staffProfile.payrollSummary.completedBookings
+            assert summary.accruedFromBookings == full.staffProfile.payrollSummary.accruedFromBookings
+
+
+@pytest.mark.parametrize("role", ["client", "owner", "accountant"])
+def test_staff_history_and_personal_summary_require_correct_role(database, role):
+    app, engine = database
+    session = {"actorId": role, "role": role, "displayName": role}
+    with Session(engine) as db:
+        with pytest.raises(app.HTTPException) as exc:
+            app.get_staff_booking_history(before="01.02.2026", session_data=session, db=db)
+        assert exc.value.status_code == 403
+        with pytest.raises(app.HTTPException) as exc:
+            app.get_worker_profile_summary(session_data=session, db=db)
+        assert exc.value.status_code == 403
+
+
+@pytest.mark.parametrize("limit", [0, 4])
+def test_admin_payroll_preview_keeps_full_totals(database, limit):
+    app, engine = database
+    add_bookings(database, 0, 9)
+    session = {"actorId": "admin", "role": "admin"}
+    with Session(engine) as db:
+        full = app.get_admin_workers_payroll(period="all", session_data=session, db=db)
+        preview = app.get_admin_workers_payroll(period="all", session_data=session, db=db, preview_limit=limit)
+    assert [row.id for row in full] == [row.id for row in preview]
+    assert any(len(row.payrollSummary.bookingItems) > limit for row in full)
+    for row, short in zip(full, preview):
+        complete = row.payrollSummary
+        assert short.payrollSummary == complete.model_copy(update={
+            "bookingItems": complete.bookingItems[:limit], "entries": complete.entries[:limit],
+        })
+
+
+def test_payroll_save_keeps_omitted_shift_rate_and_can_skip_recalculation(database, monkeypatch):
+    app, engine = database
+    session = {"actorId": "admin", "role": "admin"}
+    fields = {"id": "worker", "name": "worker", "salaryBase": 10000, "active": True, "percent": 30}
+    with Session(engine) as db:
+        def save(**changes):
+            payload = app.EmployeeSettingPayload(**fields, **changes)
+            result = app.save_admin_worker_payroll(
+                [payload], session_data=session, db=db, include_payroll=False,
+            )
+            return next(row for row in result if row.id == "worker")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(app, "_payroll_period_data", lambda *a, **kw: pytest.fail("unexpected recalculation"))
+            assert save(salaryPerShift=1450).payrollSummary is None
+            assert save().salaryPerShift == 1450
+        rows = app.get_admin_workers_payroll(period="all", session_data=session, db=db)
+        assert next(row for row in rows if row.id == "worker").salaryPerShift == 1450
+        assert save(salaryPerShift=0).salaryPerShift == 0
+
+
+def test_payroll_orders_by_calendar_date_and_counts_both_formats(database):
+    app, engine = database
+    add_bookings(database, 0, 4)
+    with Session(engine) as db:
+        for i, day in enumerate(["31.01.2026", "2026-02-01", "02.02.2026", "2026-02-03"]):
+            db.get(app.Booking, f"b-{i}").date = day
+        db.commit()
+        rows = app.get_admin_workers_payroll(
+            period="custom", date_from="31.01.2026", date_to="02.02.2026",
+            preview_limit=2, session_data={"actorId": "admin", "role": "admin"}, db=db,
+        )
+        total = next(row for row in rows if row.id == "worker").payrollSummary
+        assert total.completedBookings == 3
+        assert [row.bookingId for row in total.bookingItems] == ["b-2", "b-1"]
+        details = app._worker_period_bookings(db, "worker", "31.01.2026", "02.02.2026")
+        assert [row.id for row in details] == ["b-2", "b-1", "b-0"]
+    initial, _ = bootstrap(database, "worker")
+    items = initial.staffProfile.payrollSummary.bookingItems
+    assert [row.bookingId for row in items] == ["b-3", "b-2", "b-1", "b-0"]

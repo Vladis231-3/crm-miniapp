@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { reconcileNotifications } from './notifications';
 import { apiDownload, apiRequest, getTelegramWebApp } from '../api';
-import { createSessionRequests, type BookingHistoryPage } from './sessionRequests';
+import { createSessionRequests, mergeBookingHistory, type BookingHistoryPage } from './sessionRequests';
 import { formatDate, getScheduleDayIndex, getUpcomingDates, isPastTimeSlot, parseFlexibleDate } from '../utils/date';
 
 export type Role = 'client' | 'admin' | 'worker' | 'owner' | 'accountant';
@@ -768,6 +768,8 @@ export interface EmployeeSetting {
   telegramChatId: string;
 }
 
+export type AdminPayrollSetting = Omit<EmployeeSetting, 'salaryPerShift'> & { salaryPerShift?: number };
+
 export interface WorkerCreateInput {
   role: 'admin' | 'worker' | 'accountant';
   name: string;
@@ -979,7 +981,7 @@ interface AppContextType {
   saveOwnerIntegrations: (settings: OwnerIntegrations) => Promise<void>;
   saveOwnerSecurity: (settings: OwnerSecurity) => Promise<void>;
   saveWorkerSettings: (settings: EmployeeSetting[]) => Promise<void>;
-  saveAdminWorkerPayroll: (settings: EmployeeSetting[], period?: { period: string; dateFrom?: string; dateTo?: string }) => Promise<void>;
+  saveAdminWorkerPayroll: (settings: AdminPayrollSetting[], period?: { period: string; dateFrom?: string; dateTo?: string }) => Promise<void>;
   setOwnerMasterRole: (ownerId: string, worksAsMaster: boolean) => Promise<Worker>;
   saveContent: (content: ContentData) => Promise<void>;
   content: ContentData;
@@ -1098,14 +1100,6 @@ function normalizeBooking(booking: BookingResponse) {
   };
 }
 
-function mergeBookingHistory(current: Booking[], older: BookingResponse[]) {
-  const ids = new Set(current.map(booking => booking.id));
-  // Запись могла сменить статус между входом и чтением архива.
-  const merged = [...current, ...older.filter(row => !ids.has(row.id)).map(normalizeBooking)];
-  return merged.sort((a, b) => b.date.localeCompare(a.date) || b.time.localeCompare(a.time)
-    || b.createdAt.getTime() - a.createdAt.getTime());
-}
-
 function normalizeBootstrap(bootstrap: BootstrapPayload) {
   return {
     ...bootstrap,
@@ -1204,7 +1198,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setClientProfile(normalized.clientProfile || EMPTY_CLIENT_PROFILE);
     setStaffProfile(normalized.staffProfile || null);
     setClients(normalized.clients);
-    setBookings(history ? mergeBookingHistory(normalized.bookings, history) : normalized.bookings);
+    setBookings(history ? mergeBookingHistory(normalized.bookings, history.map(normalizeBooking)) : normalized.bookings);
     setBookingHistoryFrom(history ? null : normalized.bookingHistoryFrom ?? null);
     setNotifications(normalized.notifications);
     setStockItems(normalized.stockItems);
@@ -1231,15 +1225,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
 
   const [sessionRequests] = useState(() => createSessionRequests<BootstrapPayload, BookingResponse>(
-    () => apiRequest<BootstrapPayload>('/api/auth/session?compact=true'),
-    (before, afterId) => {
+    () => apiRequest<BootstrapPayload>('/api/auth/session?compact=true&defer_history=true'),
+    (before, afterId, role) => {
       const params = new URLSearchParams({ before });
       if (afterId) params.set('after_id', afterId);
+      if (role === 'admin' || role === 'worker') {
+        return apiRequest<BookingHistoryPage<BookingResponse>>(`/api/auth/session/staff-booking-history?${params}`);
+      }
       return apiRequest<BookingHistoryPage<BookingResponse>>(`/api/auth/session/booking-history?${params}`);
     },
     applyBootstrap,
     rows => {
-      setBookings(current => mergeBookingHistory(current, rows));
+      const older = rows.map(normalizeBooking);
+      setBookings(current => mergeBookingHistory(current, older));
       setBookingHistoryFrom(null);
     },
   ));
@@ -1249,7 +1247,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       setAuthLoading(true);
       setError(null);
-      const bootstrap = await apiRequest<BootstrapPayload>('/api/auth/role-preview?compact=true', {
+      const bootstrap = await apiRequest<BootstrapPayload>('/api/auth/role-preview?compact=true&defer_history=true', {
         method: 'POST',
         body: { role: targetRole, actorId: actorId ?? null },
       });
@@ -1266,7 +1264,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       setAuthLoading(true);
       setError(null);
-      const bootstrap = await apiRequest<BootstrapPayload>('/api/auth/role-preview?compact=true', {
+      const bootstrap = await apiRequest<BootstrapPayload>('/api/auth/role-preview?compact=true&defer_history=true', {
         method: 'POST',
         body: { role: null, actorId: null },
       });
@@ -1381,7 +1379,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       setAuthLoading(true);
       setError(null);
-      const bootstrap = await apiRequest<BootstrapPayload>('/api/auth/staff/link?compact=true', {
+      const bootstrap = await apiRequest<BootstrapPayload>('/api/auth/staff/link?compact=true&defer_history=true', {
         method: 'POST',
         body: { login, password },
       });
@@ -1399,7 +1397,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       setAuthLoading(true);
       setError(null);
-      const bootstrap = await apiRequest<BootstrapPayload>('/api/auth/switch-role?compact=true', {
+      const bootstrap = await apiRequest<BootstrapPayload>('/api/auth/switch-role?compact=true&defer_history=true', {
         method: 'POST',
         body: { targetRole },
       });
@@ -1889,10 +1887,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setWorkers(saved.map((worker) => normalizeWorker(worker)));
   }
 
-  async function saveAdminWorkerPayroll(nextSettings: EmployeeSetting[], period?: { period: string; dateFrom?: string; dateTo?: string }) {
-    // Период в query — чтобы ответные сводки совпадали с просматриваемым
-    // периодом (иначе all-time сводки briefly затирали month/week в сторе).
-    const params = new URLSearchParams({ period: period?.period || 'all' });
+  async function saveAdminWorkerPayroll(nextSettings: AdminPayrollSetting[], period?: { period: string; dateFrom?: string; dateTo?: string }) {
+    // После изменения workers открытый экран сам перечитает сводку за выбранный период.
+    const params = new URLSearchParams({ period: period?.period || 'all', include_payroll: 'false' });
     if ((period?.period || 'all') === 'custom') {
       if (period?.dateFrom) params.set('date_from', period.dateFrom);
       if (period?.dateTo) params.set('date_to', period.dateTo);
