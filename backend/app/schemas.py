@@ -1164,6 +1164,8 @@ class BootstrapPayload(BaseModel):
     staffProfile: WorkerPayload | None = None
     clients: list[ClientSummaryPayload]
     bookings: list[BookingPayload]
+    # При наличии границы старые закрытые записи запрашиваются через include_history.
+    bookingHistoryFrom: str | None = None
     notifications: list[NotificationPayload]
     stockItems: list[StockItemPayload]
     stockCategories: list[StockCategoryPayload]

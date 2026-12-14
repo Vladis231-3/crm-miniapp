@@ -5821,6 +5821,8 @@ def _build_bootstrap(
     db: Session,
     session_data: dict,
     role_preview: RolePreviewState | None = None,
+    compact: bool = False,
+    include_history: bool = False,
 ) -> BootstrapPayload:
 
     role = session_data["role"]
@@ -5869,6 +5871,17 @@ def _build_bootstrap(
         .where(Booking.deleted_at.is_(None))
         .order_by(Booking.date.desc(), Booking.time.desc(), Booking.created_at.desc())
     )
+    history_from = None
+    if compact and not include_history and role in {"owner", "accountant"}:
+        # Отказы за 30 дней + запас на разницу часовых поясов. Незакрытые
+        # записи и «На уточнении» входят в счётчики за всё время.
+        history_from = _local_today() - timedelta(days=34)
+        bookings_query = bookings_query.where(or_(
+            Booking.status.not_in(("completed", "cancelled", "no_show")),
+            # Сохраняем старые записи с нестандартной датой, в том числе ISO.
+            ~Booking.date.like("__.__.____"),
+            _dmy_key(Booking.date) >= history_from.strftime("%Y%m%d"),
+        ))
 
     notifications_query = select(Notification).where(Notification.deleted_at.is_(None)).order_by(Notification.created_at.desc())
 
@@ -5974,8 +5987,9 @@ def _build_bootstrap(
             stock_rows = db.scalars(stock_query).all()
             stock_items = [_stock_payload(item) for item in stock_rows]
 
-            repayment_ids = _repayment_expense_ids(db)
-            expenses = [_expense_payload(item, repayment_ids) for item in db.scalars(expense_query)]
+            if not compact or role != "admin":
+                repayment_ids = _repayment_expense_ids(db)
+                expenses = [_expense_payload(item, repayment_ids) for item in db.scalars(expense_query)]
 
     booking_rows = db.scalars(bookings_query).unique().all()
     # Проценты по основной услуге зависят и от жалоб на других мастеров записи.
@@ -5994,8 +6008,9 @@ def _build_bootstrap(
     elif role == "worker":
         penalties = [_penalty_payload(item) for item in complaints_by_worker.get(actor_id, [])]
 
-    payroll_summaries = {}
-    if workers:
+    # Владелец и бухгалтер запрашивают ведомость за выбранный период на экране зарплат.
+    payroll_summaries = None if compact and role in {"owner", "accountant"} else {}
+    if workers and payroll_summaries is not None:
         completed = [row for row in booking_rows if row.status == "completed"]
         catalog = None
         if completed:
@@ -6006,6 +6021,13 @@ def _build_bootstrap(
         payroll_summaries = _worker_payroll_summaries(
             db, workers, complaints_by_worker, loaded_bookings=completed, catalog=catalog,
         )
+        if compact:
+            # Итоги считаются по всем записям. Администратор видит четыре последних
+            # операции, мастер открывает детализацию через /api/worker/salary-detail.
+            preview_size = 4 if role == "admin" else 0
+            for summary in payroll_summaries.values():
+                summary.bookingItems = summary.bookingItems[:preview_size]
+                summary.entries = summary.entries[:preview_size]
     bookings = [
 
         _hide_outsource_for_role(_booking_payload(item, complaints_by_worker), role)
@@ -6037,6 +6059,7 @@ def _build_bootstrap(
         clients=clients,
 
         bookings=bookings,
+        bookingHistoryFrom=history_from.strftime("%d.%m.%Y") if history_from else None,
 
         notifications=notifications,
 
@@ -6048,7 +6071,7 @@ def _build_bootstrap(
                 parentId=cat.parent_id,
             )
             for cat in db.scalars(select(StockCategory).order_by(StockCategory.name)).all()
-        ],
+        ] if not compact or role not in {"client", "worker"} else [],
         expenses=expenses,
         incomes=[
             _income_payload(item)
@@ -6500,6 +6523,8 @@ def register_or_login_client(
     payload: ClientRegisterRequest,
     request: Request,
     db: Session = Depends(get_db),
+    compact: bool = False,
+    include_history: bool = False,
 ) -> BootstrapPayload:
     _check_rate_limit(_request_ip(request))
     authorization = (request.headers.get("authorization") or "").strip()
@@ -6551,6 +6576,8 @@ def register_or_login_client(
                     "displayName": existing.name,
                     "sessionId": "",
                 },
+                compact=compact,
+                include_history=include_history,
             )
 
     if payload.phone:
@@ -6602,6 +6629,8 @@ def register_or_login_client(
                     "displayName": phone_owner.name,
                     "sessionId": "",
                 },
+                compact=compact,
+                include_history=include_history,
             )
 
     client = Client(
@@ -6625,6 +6654,8 @@ def register_or_login_client(
             "displayName": client.name,
             "sessionId": "",
         },
+        compact=compact,
+        include_history=include_history,
     )
 
 
@@ -6682,6 +6713,8 @@ def staff_login(
 async def authenticate_via_telegram(
     request: Request,
     db: Session = Depends(get_db),
+    compact: bool = False,
+    include_history: bool = False,
 ) -> BootstrapPayload:
     _check_rate_limit(_request_ip(request))
     authorization = (request.headers.get("authorization") or "").strip()
@@ -6698,7 +6731,7 @@ async def authenticate_via_telegram(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Аккаунт для этого Telegram ещё не привязан. Сначала завершите регистрацию или привязку профиля.",
         )
-    return _build_bootstrap(db, session_data)
+    return _build_bootstrap(db, session_data, compact=compact, include_history=include_history)
 
 
 @app.post("/api/auth/staff/link", response_model=BootstrapPayload)
@@ -6706,6 +6739,8 @@ def link_staff_account(
     payload: StaffLinkRequest,
     request: Request,
     db: Session = Depends(get_db),
+    compact: bool = False,
+    include_history: bool = False,
 ) -> BootstrapPayload:
     client_ip = request.client.host if request.client else "unknown"
     # Брутфорс-защита: как в /api/auth/staff/login.
@@ -6748,6 +6783,8 @@ def link_staff_account(
             "displayName": staff.name,
             "sessionId": "",
         },
+        compact=compact,
+        include_history=include_history,
     )
 
 
@@ -6755,6 +6792,8 @@ def link_staff_account(
 def authenticate_primary_owner_via_telegram(
     request: Request,
     db: Session = Depends(get_db),
+    compact: bool = False,
+    include_history: bool = False,
 ) -> BootstrapPayload:
     authorization = (request.headers.get("authorization") or "").strip()
     telegram_id = _extract_telegram_id_from_init_data(authorization)
@@ -6785,6 +6824,8 @@ def authenticate_primary_owner_via_telegram(
             "displayName": owner.name,
             "sessionId": "",
         },
+        compact=compact,
+        include_history=include_history,
     )
 
 
@@ -6793,6 +6834,7 @@ def switch_role(
     payload: SwitchRoleRequest,
     session_data: dict = Depends(_require_session),
     db: Session = Depends(get_db),
+    compact: bool = False,
 ) -> BootstrapPayload:
     current_role = session_data["role"]
     if current_role not in {"owner", "admin", "worker", "accountant"}:
@@ -6818,6 +6860,8 @@ def switch_role(
             "displayName": staff.name,
             "sessionId": "",
         },
+        compact=compact,
+        include_history=True,
     )
 
 
@@ -27800,12 +27844,16 @@ def get_session_bootstrap(
     request: Request,
     session_data: dict = Depends(_require_session),
     db: Session = Depends(get_db),
+    compact: bool = False,
+    include_history: bool = False,
 ) -> BootstrapPayload:
     authorization = (request.headers.get("authorization") or "").strip()
     return _build_bootstrap(
         db,
         session_data,
         role_preview=_role_preview_state(db, authorization, session_data),
+        compact=compact,
+        include_history=include_history,
     )
 
 
@@ -27830,6 +27878,8 @@ def set_role_preview(
     request: Request,
     session_data: dict = Depends(_require_session),
     db: Session = Depends(get_db),
+    compact: bool = False,
+    include_history: bool = False,
 ) -> BootstrapPayload:
     """Включает/выключает предпросмотр роли. Только для создателя."""
     authorization = (request.headers.get("authorization") or "").strip()
@@ -27873,6 +27923,8 @@ def set_role_preview(
         db,
         effective,
         role_preview=_role_preview_state(db, authorization, real_session),
+        compact=compact,
+        include_history=include_history,
     )
 
 

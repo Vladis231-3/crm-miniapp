@@ -54,7 +54,6 @@ export function ClientApp() {
     upcomingDates,
     schedule,
     getBookingAvailabilityForDate,
-    refreshBootstrap,
     session,
   } = useApp();
   const [page, setPage] = useState<Page>('catalog');
@@ -99,13 +98,15 @@ export function ClientApp() {
     setSelectedSlot(null);
   }, [selectedDate, selectedService?.id, boxRentalHours]);
 
+  // AppContext пересоздаёт функцию при каждом рендере, в том числе при смене темы.
+  // Актуальные слоты и тарифы запрашиваем только при изменении параметров записи.
+  const availabilityRef = useRef(getBookingAvailabilityForDate);
   useEffect(() => {
-    if (page !== 'slots' || session?.role !== 'client') return;
-    void refreshBootstrap().catch(() => undefined);
-  }, [page, selectedDate, session?.role]);
+    availabilityRef.current = getBookingAvailabilityForDate;
+  }, [getBookingAvailabilityForDate]);
 
   useEffect(() => {
-    if (!selectedService || page !== 'slots') {
+    if (!selectedService || !selectedDate || page !== 'slots') {
       setSlotAvailability([]);
       setSlotsLoading(false);
       return;
@@ -121,10 +122,11 @@ export function ClientApp() {
     const loadAvailability = async () => {
       try {
         setSlotsLoading(true);
+        setSlotAvailability([]);
         const durationMinutes = isBoxRentalService(selectedService)
           ? boxRentalHours * 60
           : selectedService.duration;
-        const nextSlots = await getBookingAvailabilityForDate(selectedDate, {
+        const nextSlots = await availabilityRef.current(selectedDate, {
           durationMinutes,
           serviceId: selectedService.id,
           resourceGroup: serviceResourceGroup(selectedService),
@@ -143,7 +145,7 @@ export function ClientApp() {
     return () => {
       cancelled = true;
     };
-  }, [boxRentalHours, getBookingAvailabilityForDate, page, selectedDate, selectedService]);
+  }, [boxRentalHours, page, selectedDate, selectedService]);
 
   useEffect(() => {
     // Сброс выбора авто для флоу записи при обновлении профиля

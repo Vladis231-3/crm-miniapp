@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { apiDownload, apiRequest, getTelegramWebApp } from '../api';
+import { createSessionRequests } from './sessionRequests';
 import { getScheduleDayIndex, getUpcomingDates, isPastTimeSlot, parseFlexibleDate } from '../utils/date';
 
 export type Role = 'client' | 'admin' | 'worker' | 'owner' | 'accountant';
@@ -849,6 +850,7 @@ export interface SettingsBundle {
 
 interface BootstrapPayload {
   session: SessionInfo;
+  bookingHistoryFrom?: string | null;
   clientProfile: ClientProfile | null;
   staffProfile: Worker | null;
   clients: Array<Omit<RegisteredClient, 'createdAt'> & { createdAt: string }>;
@@ -993,6 +995,8 @@ interface AppContextType {
   approveOwnerDatabaseReset: (requestId: string, creatorCode: string, confirmationPhrase: string) => Promise<OwnerDatabaseResetApproval>;
   executeOwnerDatabaseReset: (requestId: string) => Promise<OwnerDatabaseResetResult>;
   refreshBootstrap: () => Promise<void>;
+  bookingHistoryFrom: string | null;
+  loadBookingHistory: () => Promise<void>;
   refreshActiveSessions: () => Promise<void>;
   checkConsent: () => Promise<boolean>;
   submitConsent: () => Promise<void>;
@@ -1073,18 +1077,22 @@ function normalizeWorker(worker: Worker) {
   };
 }
 
+function normalizeBookings(bookings: BootstrapPayload['bookings']) {
+  return bookings.map((booking) => ({
+    ...booking,
+    createdAt: new Date(booking.createdAt),
+    additionalServices: (booking.additionalServices || []).map((as) => ({
+      ...as,
+      createdAt: new Date(as.createdAt),
+    })),
+  }));
+}
+
 function normalizeBootstrap(bootstrap: BootstrapPayload) {
   return {
     ...bootstrap,
     clients: bootstrap.clients.map((client) => ({ ...client, createdAt: new Date(client.createdAt) })),
-    bookings: bootstrap.bookings.map((booking) => ({
-      ...booking,
-      createdAt: new Date(booking.createdAt),
-      additionalServices: (booking.additionalServices || []).map((as) => ({
-        ...as,
-        createdAt: new Date(as.createdAt),
-      })),
-    })),
+    bookings: normalizeBookings(bootstrap.bookings),
     notifications: bootstrap.notifications.map((notification) => ({ ...notification, createdAt: new Date(notification.createdAt) })),
     penalties: bootstrap.penalties.map((penalty) => ({
       ...penalty,
@@ -1137,6 +1145,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [staffProfile, setStaffProfile] = useState<Worker | null>(null);
   const [clients, setClients] = useState<RegisteredClient[]>([]);
   const [bookings, setBookings] = useState<Booking[]>([]);
+  const [bookingHistoryFrom, setBookingHistoryFrom] = useState<string | null>(null);
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [stockItems, setStockItems] = useState<StockItem[]>([]);
   const [stockCategories, setStockCategories] = useState<StockCategory[]>([]);
@@ -1161,6 +1170,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setStaffProfile(normalized.staffProfile || null);
     setClients(normalized.clients);
     setBookings(normalized.bookings);
+    setBookingHistoryFrom(normalized.bookingHistoryFrom ?? null);
     setNotifications(normalized.notifications);
     setStockItems(normalized.stockItems);
     setStockCategories(normalized.stockCategories || []);
@@ -1185,20 +1195,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setRolePreview(normalized.rolePreview ?? null);
   }
 
-  async function refreshBootstrap() {
-    const bootstrap = await apiRequest<BootstrapPayload>('/api/auth/session');
-    applyBootstrap(bootstrap);
-  }
+  const [sessionRequests] = useState(() => createSessionRequests<BootstrapPayload>(
+    includeHistory => apiRequest<BootstrapPayload>(
+      includeHistory ? '/api/auth/session?compact=true&include_history=true' : '/api/auth/session?compact=true',
+    ),
+    applyBootstrap,
+    data => {
+      setBookings(normalizeBookings(data.bookings));
+      setBookingHistoryFrom(null);
+    },
+  ));
+  const { refreshBootstrap, loadBookingHistory } = sessionRequests;
 
   async function startRolePreview(targetRole: Role, actorId?: string) {
     try {
       setAuthLoading(true);
       setError(null);
-      const bootstrap = await apiRequest<BootstrapPayload>('/api/auth/role-preview', {
+      const bootstrap = await apiRequest<BootstrapPayload>('/api/auth/role-preview?compact=true', {
         method: 'POST',
         body: { role: targetRole, actorId: actorId ?? null },
       });
-      applyBootstrap(bootstrap);
+      sessionRequests.start(bootstrap);
     } catch (nextError) {
       handleError(nextError);
       throw nextError;
@@ -1211,11 +1228,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       setAuthLoading(true);
       setError(null);
-      const bootstrap = await apiRequest<BootstrapPayload>('/api/auth/role-preview', {
+      const bootstrap = await apiRequest<BootstrapPayload>('/api/auth/role-preview?compact=true', {
         method: 'POST',
         body: { role: null, actorId: null },
       });
-      applyBootstrap(bootstrap);
+      sessionRequests.start(bootstrap);
     } catch (nextError) {
       handleError(nextError);
       throw nextError;
@@ -1232,8 +1249,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   async function restoreSession() {
     try {
-      const bootstrap = await apiRequest<BootstrapPayload>('/api/auth/session');
-      applyBootstrap(bootstrap);
+      await sessionRequests.restore();
     } catch {
       setSession(null);
     } finally {
@@ -1278,6 +1294,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const logout = useCallback(async () => {
+    sessionRequests.clear();
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' });
     } catch {
@@ -1289,6 +1306,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setStaffProfile(null);
     setClients([]);
     setBookings([]);
+    setBookingHistoryFrom(null);
     setNotifications([]);
     setStockItems([]);
     setExpenses([]);
@@ -1307,11 +1325,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       setAuthLoading(true);
       setError(null);
-      const bootstrap = await apiRequest<BootstrapPayload>('/api/auth/client', {
+      const bootstrap = await apiRequest<BootstrapPayload>('/api/auth/client?compact=true', {
         method: 'POST',
         body: profile,
       });
-      applyBootstrap(bootstrap);
+      sessionRequests.start(bootstrap);
       return bootstrap.session.role;
     } catch (nextError) {
       handleError(nextError);
@@ -1325,11 +1343,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       setAuthLoading(true);
       setError(null);
-      const bootstrap = await apiRequest<BootstrapPayload>('/api/auth/staff/link', {
+      const bootstrap = await apiRequest<BootstrapPayload>('/api/auth/staff/link?compact=true', {
         method: 'POST',
         body: { login, password },
       });
-      applyBootstrap(bootstrap);
+      sessionRequests.start(bootstrap);
       return bootstrap.session.role;
     } catch (nextError) {
       handleError(nextError);
@@ -1343,11 +1361,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       setAuthLoading(true);
       setError(null);
-      const bootstrap = await apiRequest<BootstrapPayload>('/api/auth/switch-role', {
+      const bootstrap = await apiRequest<BootstrapPayload>('/api/auth/switch-role?compact=true', {
         method: 'POST',
         body: { targetRole },
       });
-      applyBootstrap(bootstrap);
+      sessionRequests.start(bootstrap);
       window.location.reload();
     } catch (nextError) {
       handleError(nextError);
@@ -2255,6 +2273,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       approveOwnerDatabaseReset,
       executeOwnerDatabaseReset,
       refreshBootstrap,
+      bookingHistoryFrom,
+      loadBookingHistory,
       refreshActiveSessions,
       checkConsent,
       submitConsent,

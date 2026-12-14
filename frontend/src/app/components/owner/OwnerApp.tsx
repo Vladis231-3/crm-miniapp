@@ -15,6 +15,7 @@ import {
 } from 'recharts';
 import { apiRequest } from '../../api';
 import { DEBT_REPAYMENT_NOTE, piggyDepositLabel, piggyTransactionLabel } from './financeLabels';
+import { hasMissingPiggyBookings, needsEarlierBookings, needsStatusHistory, revenueDay } from './bookingHistory';
 import { financePath, useFinanceQuery } from '../../hooks/useFinanceQuery';
 import { useApp, type AdditionalService, type AdminShiftInspection, type Booking, type BookingStatus, type EmployeeSetting, type Expense, type Income, type OwnerDatabaseResetPreview, type OwnerExportParams, type PayrollEntry, type RegisteredClient, type Role, type ScheduleDay, type Service, type ShiftChecklist, type Worker } from '../../context/AppContext';
 import { BookingSearchField } from '../shared/BookingSearchField';
@@ -78,6 +79,37 @@ type KpiModalData =
   | { kind: 'expenses'; title: string; color: string; total: number; expenses: Expense[] }
   | { kind: 'services'; title: string; color: string; services: KpiServiceItem[] }
   | { kind: 'finance'; title: string; color: string; revenue: number; incomes: number; expenses: number; outsource: number; profit: number };
+
+function BookingHistoryNotice({ onBack }: { onBack: () => void }) {
+  const { loadBookingHistory, session } = useApp();
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setFailed(false);
+    void loadBookingHistory().catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [loadBookingHistory, session, attempt]);
+
+  return (
+    <div className="p-5 text-center text-sm">
+      {failed ? (
+        <p role="alert">Не удалось загрузить историю записей.</p>
+      ) : (
+        <p role="status">Загружаем историю записей…</p>
+      )}
+      <div className="mt-3 flex justify-center gap-2">
+        <button type="button" className="rounded-xl border px-4 py-2" onClick={onBack}>Назад</button>
+        {failed && (
+          <button type="button" className="rounded-xl bg-indigo-600 px-4 py-2 text-white"
+            onClick={() => setAttempt(value => value + 1)}>
+            Повторить
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
 
 function sumDayRevenue(bookings: Booking[]) {
   const amounts = { total: 0, cash: 0, cardOrTransfer: 0 };
@@ -941,6 +973,7 @@ export function OwnerApp() {
     session,
     isDark,
     bookings,
+    bookingHistoryFrom,
     schedule,
     clients,
     expenses,
@@ -1031,10 +1064,9 @@ export function OwnerApp() {
   const [piggyBookingSplit, setPiggyBookingSplit] = useState<MoneySplitDetail | null>(null);
   const [piggyBookingSplitLoading, setPiggyBookingSplitLoading] = useState(false);
   const [showStatusList, setShowStatusList] = useState<BookingStatus | null>(null);
-  const [kpiModal, setKpiModal] = useState<KpiModalData | null>(null);
+  const [kpiSelection, setKpiModal] = useState<KpiModalData | { kind: 'revenue'; date: string } | null>(null);
   const [kpiBookingQuery, setKpiBookingQuery] = useState('');
-  const visibleKpiBookings = kpiModal?.kind === 'bookings' ? searchBookings(kpiModal.bookings, kpiBookingQuery) : [];
-  useEffect(() => { if (!kpiModal) setKpiBookingQuery(''); }, [kpiModal]);
+  useEffect(() => { if (!kpiSelection) setKpiBookingQuery(''); }, [kpiSelection]);
   const [expenseAdded, setExpenseAdded] = useState(false);
   const [exportSuccess, setExportSuccess] = useState<{ title: string; subtitle: string } | null>(null);
   const [exportingKind, setExportingKind] = useState<OwnerExportKind | null>(null);
@@ -2056,7 +2088,8 @@ export function OwnerApp() {
     inProgress: weeklyBookings.filter((booking) => booking.status === 'in_progress').length,
     noShow: weeklyBookings.filter((booking) => booking.status === 'no_show').length,
   };
-  const statusListItems = showStatusList
+  const waitingForStatus = needsStatusHistory(bookingHistoryFrom, showStatusList);
+  const statusListItems = showStatusList && !waitingForStatus
     ? bookings.filter((booking) => booking.status === showStatusList)
       .slice()
       .sort((left, right) => (left.date || '').localeCompare(right.date || '') || left.time.localeCompare(right.time))
@@ -4378,10 +4411,12 @@ paymentSettled: false,
     }
   };
 
-  const openRevenueDay = (dateLabel: string) => {
-    const dayBookings = bookings
-      .filter((b) => b.date === dateLabel && b.status === 'completed')
-      .sort((a, b) => a.time.localeCompare(b.time));
+  // Храним выбранную дату, чтобы после загрузки истории пересчитать и сумму, и список.
+  const openRevenueDay = (date: string) => setKpiModal({ kind: 'revenue', date });
+  const kpiModal = useMemo((): KpiModalData | { kind: 'loading'; title: string } | null => {
+    if (kpiSelection?.kind !== 'revenue') return kpiSelection;
+    const dateLabel = kpiSelection.date;
+    if (needsEarlierBookings(bookingHistoryFrom, dateLabel)) return { kind: 'loading', title: `Выручка ${dateLabel}` };
     const yesterday = parseFlexibleDate(todayLabel);
     yesterday?.setDate(yesterday.getDate() - 1);
     const title = dateLabel === todayLabel
@@ -4389,16 +4424,16 @@ paymentSettled: false,
       : yesterday && dateLabel === formatDate(yesterday)
         ? 'Выручка вчера'
         : `Выручка ${dateLabel}`;
-    setKpiModal({
+    return {
       kind: 'bookings',
       title,
       color: primary,
       totalLabel: 'завершено',
-      total: dayBookings.reduce((sum, b) => sum + b.price, 0),
-      bookings: dayBookings,
+      ...revenueDay(bookings, dateLabel),
       revenueDate: dateLabel,
-    });
-  };
+    };
+  }, [kpiSelection, bookingHistoryFrom, bookings, primary, todayLabel]);
+  const visibleKpiBookings = kpiModal?.kind === 'bookings' ? searchBookings(kpiModal.bookings, kpiBookingQuery) : [];
   const isFutureDay = (day: Date) => {
     const today = parseFlexibleDate(todayLabel);
     return today ? day > today : false;
@@ -4510,10 +4545,14 @@ paymentSettled: false,
     });
   }, [bookings, dayLabel]);
   const topServiceName = [...byService].sort((left, right) => right.revenue - left.revenue)[0]?.name || 'Нет данных';
+  const waitingForCalendar = page === 'calendar' && !!bookingHistoryFrom && (
+    !!calendarBookingQuery.trim() ||
+    needsEarlierBookings(bookingHistoryFrom, ownerCalendarView === 'month' ? ownerCalendarMonth : selectedCalendarDate)
+  );
   const { ownerCalendarBookingsByDate, ownerCalendarUndatedBookings } = useMemo(() => {
     const byDate: Record<string, Booking[]> = Object.create(null);
     const undated: Booking[] = [];
-    if (page === 'calendar') {
+    if (page === 'calendar' && !waitingForCalendar) {
       for (const booking of bookings) {
         if (booking.status === 'cancelled') continue;
         const date = booking.date?.trim();
@@ -4523,8 +4562,8 @@ paymentSettled: false,
       for (const day of Object.values(byDate)) day.sort((a, b) => a.time.localeCompare(b.time));
     }
     return { ownerCalendarBookingsByDate: byDate, ownerCalendarUndatedBookings: undated };
-  }, [bookings, page]);
-  const visibleCalendarBookings = page === 'calendar' && calendarBookingQuery.trim() ? searchBookings(bookings, calendarBookingQuery) : [];
+  }, [bookings, page, waitingForCalendar]);
+  const visibleCalendarBookings = page === 'calendar' && !waitingForCalendar && calendarBookingQuery.trim() ? searchBookings(bookings, calendarBookingQuery) : [];
   const visibleTodayBookings = page === 'dashboard' ? searchBookings(todayBookings, todayBookingQuery) : [];
   const visibleArchiveBookings = useMemo(() => searchBookings(archiveData?.bookings ?? [], archiveBookingQuery), [archiveData, archiveBookingQuery]);
   const ownerCalendarMonthCells = ownerBuildMonthCells(ownerCalendarMonth);
@@ -4547,7 +4586,11 @@ paymentSettled: false,
     month: 'long',
   }) || selectedCalendarDate;
   const ownerCalendarLoadColors = OWNER_CALENDAR_LOAD_COLORS;
-  const reportsOpen = page === 'reports';
+  const waitingForPiggy = useMemo(() => page === 'piggy-bank' && !!bookingHistoryFrom && !!piggyBank &&
+    hasMissingPiggyBookings(bookings, piggyTab, piggyBankTxs, piggyBank.notInPiggy ?? []),
+  [page, bookingHistoryFrom, bookings, piggyTab, piggyBankTxs, piggyBank]);
+  const waitingForClients = !!bookingHistoryFrom && !isAccountant && page === 'settings' && settingsSection === 'clients';
+  const reportsOpen = page === 'reports' && !bookingHistoryFrom;
   const clientInsights = useMemo(() => {
     if (!reportsOpen) return [];
     const byClient = new Map<string, Booking[]>();
@@ -4679,6 +4722,9 @@ paymentSettled: false,
       <div className="flex-1 overflow-y-auto pb-20">
         <Suspense fallback={<div role="status" className="p-4 text-sm">Загрузка...</div>}>
         <AnimatePresence mode="wait">
+          {(waitingForClients || waitingForPiggy || (page === 'reports' && bookingHistoryFrom)) && (
+            <BookingHistoryNotice key="booking-history" onBack={() => { setSettingsSection(null); setPage('dashboard'); }} />
+          )}
 
           {/* в”Ђв”Ђ CALENDAR в”Ђв”Ђ */}
           {page === 'calendar' && (
@@ -4686,7 +4732,15 @@ paymentSettled: false,
               <div className="mb-4">
                 <BookingSearchField value={calendarBookingQuery} onChange={setCalendarBookingQuery} />
               </div>
-              {calendarBookingQuery.trim() ? (
+              {waitingForCalendar ? (
+                <BookingHistoryNotice onBack={() => {
+                  setCalendarBookingQuery('');
+                  const today = parseFlexibleDate(todayLabel) || new Date();
+                  setOwnerCalendarMonth(new Date(today.getFullYear(), today.getMonth(), 1));
+                  setSelectedCalendarDate(todayLabel);
+                  setOwnerCalendarView('month');
+                }} />
+              ) : calendarBookingQuery.trim() ? (
                 <div className="space-y-2">
                   {visibleCalendarBookings.length === 0 && <p className={`text-sm ${sub}`}>По этому запросу записей нет</p>}
                   {visibleCalendarBookings.map((booking) => (
@@ -6340,7 +6394,7 @@ paymentSettled: false,
           )}
 
           {/* в”Ђв”Ђ PIGGY BANK / FINANCE HUB в”Ђв”Ђ */}
-          {page === 'piggy-bank' && (
+          {page === 'piggy-bank' && !waitingForPiggy && (
             <OwnerPiggyBankScreen
               piggyBank={piggyBank}
               piggyBankBalance={piggyBankBalance}
@@ -6375,7 +6429,7 @@ paymentSettled: false,
           )}
 
           {/* в”Ђв”Ђ REPORTS в”Ђв”Ђ */}
-          {page === 'reports' && (
+          {reportsOpen && (
             (() => {
               // Сводка, отчёт и кошелёк используют одну неделю, с субботы по пятницу.
               const piggyMovement = (type: string) => piggyBankTxs
@@ -8241,7 +8295,7 @@ paymentSettled: false,
           )}
 
           {/* в”Ђв”Ђ SETTINGS: CLIENTS в”Ђв”Ђ */}
-          {!isAccountant && page === 'settings' && settingsSection === 'clients' && (
+          {!isAccountant && page === 'settings' && settingsSection === 'clients' && !waitingForClients && (
             <OwnerClientsScreen
               settingsClientId={settingsClientId}
               setSettingsClientId={setSettingsClientId}
@@ -11560,11 +11614,13 @@ paymentSettled: false,
               <div className="flex justify-between items-center mb-4">
                 <h3 className="font-semibold">{ownerStatusLabel(showStatusList)}</h3>
                 <div className="flex items-center gap-2">
-                  <span className={`text-xs px-2 py-1 rounded-full ${ownerStatusBadge(showStatusList)}`}>{statusListItems.length} записей</span>
+                  {!waitingForStatus && <span className={`text-xs px-2 py-1 rounded-full ${ownerStatusBadge(showStatusList)}`}>{statusListItems.length} записей</span>}
                   <button onClick={() => setShowStatusList(null)} className={`p-1.5 rounded-lg ${glass}`}><X size={16} strokeWidth={1.75} /></button>
                 </div>
               </div>
-              {statusListItems.length === 0 ? (
+              {waitingForStatus ? (
+                <BookingHistoryNotice onBack={() => setShowStatusList(null)} />
+              ) : statusListItems.length === 0 ? (
                 <div className={`${glass} rounded-2xl p-8 text-center`}>
                   <CalendarDays size={36} strokeWidth={1.75} className={`mx-auto mb-3 ${sub}`} />
                   <p className={sub}>Нет записей со статусом «{ownerStatusLabel(showStatusList)}»</p>
@@ -11644,6 +11700,7 @@ paymentSettled: false,
                 </div>
               </div>
 
+              {kpiModal.kind === 'loading' && <BookingHistoryNotice onBack={() => setKpiModal(null)} />}
               {kpiModal.kind === 'bookings' && kpiModal.revenueDate && (() => {
                 const revenueDate = kpiModal.revenueDate;
                 const isToday = revenueDate === todayLabel;

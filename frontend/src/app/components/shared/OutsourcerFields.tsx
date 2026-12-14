@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiRequest } from '../../api';
 
 export interface Outsourcer {
@@ -12,18 +12,32 @@ export interface Outsourcer {
 // Справочник для выбора исполнителя в записи (бэк: GET/POST /api/outsourcers).
 export function useOutsourcers() {
   const [outsourcers, setOutsourcers] = useState<Outsourcer[]>([]);
+  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  // Все формы одной роли используют один запрос, в том числе при пустом списке.
+  const request = useRef<Promise<Outsourcer[]> | null>(null);
   const reload = useCallback(() => {
-    apiRequest<Outsourcer[]>('/api/outsourcers')
-      .then(setOutsourcers)
-      .catch(() => setOutsourcers([]));
+    setStatus('loading');
+    const next = apiRequest<Outsourcer[]>('/api/outsourcers');
+    request.current = next;
+    next.then((items) => {
+      if (request.current !== next) return;
+      setOutsourcers(items);
+      setStatus('ready');
+    }).catch(() => {
+      if (request.current !== next) return;
+      request.current = null;
+      setStatus('error');
+    });
   }, []);
-  useEffect(() => { reload(); }, [reload]);
+  const ensureLoaded = useCallback(() => {
+    if (!request.current) reload();
+  }, [reload]);
   const create = useCallback(async (name: string) => {
     const created = await apiRequest<Outsourcer>('/api/outsourcers', { method: 'POST', body: { name } });
     setOutsourcers((current) => [...current, created].sort((a, b) => a.name.localeCompare(b.name, 'ru')));
     return created;
   }, []);
-  return { outsourcers, reload, create };
+  return { outsourcers, status, ensureLoaded, reload, create };
 }
 
 export type OutsourcersApi = ReturnType<typeof useOutsourcers>;
@@ -46,6 +60,7 @@ export function OutsourcerFields({
   const [adding, setAdding] = useState(false);
   const [newName, setNewName] = useState('');
   const [error, setError] = useState<string | null>(null);
+  useEffect(api.ensureLoaded, [api.ensureLoaded]);
   const options = api.outsourcers.filter((item) => item.active || item.id === outsourcerId);
   const left = (Number(price) || 0) - (Number(amount) || 0);
 
@@ -68,11 +83,15 @@ export function OutsourcerFields({
       <div>
         <div className="flex items-center justify-between mb-1">
           <label className={`text-xs ${sub} block`}>Аутсорсер</label>
-          <button type="button" className={`text-xs ${sub} underline min-h-[32px]`} onClick={() => setAdding((v) => !v)}>
+          <button type="button" className={`text-xs ${sub} underline min-h-[32px]`} disabled={api.status !== 'ready'} onClick={() => setAdding((v) => !v)}>
             {adding ? 'Отмена' : '+ новый'}
           </button>
         </div>
-        {adding ? (
+        {api.status === 'error' ? (
+          <button type="button" className={`text-xs ${sub} underline min-h-[32px]`} onClick={api.reload}>
+            Не удалось загрузить список. Повторить
+          </button>
+        ) : adding ? (
           <div className="flex gap-2">
             <input
               className={inputCls}
@@ -83,15 +102,15 @@ export function OutsourcerFields({
             <button
               type="button"
               className={`${inputCls} !w-auto shrink-0 font-medium`}
-              disabled={!newName.trim()}
+              disabled={!newName.trim() || api.status !== 'ready'}
               onClick={() => { void handleCreate(); }}
             >
               Добавить
             </button>
           </div>
         ) : (
-          <select className={inputCls} value={outsourcerId} onChange={(event) => onOutsourcerChange(event.target.value)}>
-            <option value="">Выберите аутсорсера</option>
+          <select className={inputCls} value={outsourcerId} disabled={api.status === 'loading'} onChange={(event) => onOutsourcerChange(event.target.value)}>
+            <option value="">{api.status === 'loading' ? 'Загрузка…' : 'Выберите аутсорсера'}</option>
             {options.map((item) => (
               <option key={item.id} value={item.id}>{item.name}{item.active ? '' : ' (отключён)'}</option>
             ))}
@@ -144,7 +163,13 @@ export function BookingOutsourceEditor({ api, booking, onSave, inputCls, sub, pr
     (sum, item) => sum + (item.priceMode === 'subtract' ? 0 : Number(item.price) || 0), 0,
   );
   const mainPrice = Math.max(0, (Number(booking.price) || 0) - additionalTotal);
-  const name = api.outsourcers.find((item) => item.id === booking.outsourcerId)?.name;
+  useEffect(() => {
+    if (booking.isOutsource && booking.outsourcerId) api.ensureLoaded();
+  }, [api.ensureLoaded, booking.isOutsource, booking.outsourcerId]);
+  const missingName = api.status === 'loading' ? 'Загрузка…' : 'имя недоступно';
+  const name = booking.outsourcerId
+    ? api.outsourcers.find((item) => item.id === booking.outsourcerId)?.name || missingName
+    : 'без исполнителя';
 
   const open = () => {
     setDraftId(booking.outsourcerId || '');
@@ -172,7 +197,7 @@ export function BookingOutsourceEditor({ api, booking, onSave, inputCls, sub, pr
         {booking.isOutsource ? (
           <span>
             <span className={sub}>Аутсорс: </span>
-            {name || 'без исполнителя'} · {(Number(booking.outsourceAmount) || 0).toLocaleString('ru')} ₽
+            {name} · {(Number(booking.outsourceAmount) || 0).toLocaleString('ru')} ₽
             <span className={sub}> · остаётся {(mainPrice - (Number(booking.outsourceAmount) || 0)).toLocaleString('ru')} ₽</span>
           </span>
         ) : (

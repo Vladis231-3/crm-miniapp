@@ -1,6 +1,6 @@
 """Проверки SQL при сборке сессий на отдельной SQLite в памяти."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from sqlalchemy import create_engine, event
@@ -75,7 +75,7 @@ def add_bookings(database, first, count):
         db.commit()
 
 
-def bootstrap(database, role, actor=None):
+def bootstrap(database, role, actor=None, **options):
     app, engine = database
     reads = []
     with Session(engine) as db:
@@ -85,7 +85,7 @@ def bootstrap(database, role, actor=None):
                 reads.append((" ".join(statement.split()), params))
 
         payload = app._build_bootstrap(
-            db, {"actorId": actor or role, "role": role, "displayName": role},
+            db, {"actorId": actor or role, "role": role, "displayName": role}, **options,
         )
     return payload, reads
 
@@ -149,3 +149,73 @@ def test_extra_worker_sees_adjusted_percent_but_only_own_complaints(database):
     assert not unassigned.bookings
     assert len(unassigned.penalties) == 3
     assert {item.workerId for item in unassigned.penalties} == {"unassigned"}
+
+
+@pytest.mark.parametrize("role", ["owner", "accountant"])
+def test_compact_dashboard_keeps_recent_future_and_unresolved_visits(database, monkeypatch, role):
+    app, engine = database
+    monkeypatch.setattr(app, "_local_today", lambda: date(2026, 2, 9))
+    monkeypatch.setattr(app, "_mark_overdue_bookings_for_admin_review", lambda db: None)
+    add_bookings(database, 0, 10)
+    with Session(engine) as db:
+        for i, status in enumerate(("completed", "no_show", "cancelled", "admin_review", "scheduled")):
+            db.get(app.Booking, f"b-{i}").status = status
+        db.get(app.Booking, "b-4").date = "31.12.2025"
+        db.get(app.Booking, "b-5").date = "06.01.2026"
+        db.get(app.Booking, "b-6").date = "01.03.2026"
+        db.get(app.Booking, "b-7").date = ""
+        db.get(app.Booking, "b-8").date = "2026-02-01"
+        db.get(app.Booking, "b-9").deleted_at = datetime(2026, 1, 25, tzinfo=UTC)
+        db.commit()
+
+    full, _ = bootstrap(database, role)
+    initial, reads = bootstrap(database, role, compact=True)
+    expanded, _ = bootstrap(database, role, compact=True, include_history=True)
+    assert full.bookingHistoryFrom is None and expanded.bookingHistoryFrom is None
+    assert initial.bookingHistoryFrom == "06.01.2026"
+    assert {row.id for row in full.bookings} == {f"b-{i}" for i in range(9)}
+    assert initial.bookings == [row for row in full.bookings if row.id not in {"b-0", "b-1", "b-2"}]
+    assert expanded.bookings == full.bookings
+    assert initial.clients == full.clients
+    assert initial.penalties == full.penalties
+    assert not any("FROM payroll_entries " in sql for sql, _ in reads)
+    assert all(w.payrollSummary is None for w in [initial.staffProfile, *initial.workers])
+    assert next(w for w in full.workers if w.id == "worker").payrollSummary is not None
+
+
+@pytest.mark.parametrize("role", ["client", "worker", "admin"])
+def test_compact_other_roles_keep_visits_and_payroll_totals(database, role):
+    app, engine = database
+    add_bookings(database, 0, 6)
+    with Session(engine) as db:
+        db.add(app.StockCategory(id="cat", name="Wash"))
+        db.add(app.Expense(id="e", title="Soap", category="wash", date="01.01.2026", amount=10))
+        for i in range(5):
+            db.add(app.PayrollEntry(id=f"bonus-{i}", worker_id="worker", actor_id="admin",
+                                    actor_role="admin", kind="bonus", amount=10))
+        db.commit()
+    full, _ = bootstrap(database, role)
+    initial, reads = bootstrap(database, role, compact=True)
+    assert initial.bookingHistoryFrom is None and initial.bookings == full.bookings
+    if role == "admin":
+        assert initial.stockCategories == full.stockCategories
+        assert full.expenses and not initial.expenses
+        assert not any("FROM expenses " in sql for sql, _ in reads)
+    else:
+        assert full.stockCategories and not initial.stockCategories
+        assert not any("FROM stock_categories " in sql for sql, _ in reads)
+    if role == "client":
+        assert not initial.staffProfile and not initial.workers
+        return
+
+    def payroll(data):
+        worker = data.staffProfile if role == "worker" else next(w for w in data.workers if w.id == "worker")
+        return worker.payrollSummary
+
+    before, after = payroll(full), payroll(initial)
+    details = {"bookingItems", "entries"}
+    assert after.model_dump(exclude=details) == before.model_dump(exclude=details)
+    limit = 4 if role == "admin" else 0
+    assert len(before.bookingItems) == len(before.entries) == 6
+    assert after.bookingItems == before.bookingItems[:limit]
+    assert after.entries == before.entries[:limit]

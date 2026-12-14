@@ -1,6 +1,6 @@
 # PROJECT_MAP — карта проекта
 
-> Автосгенерировано 2026-12-14 09:03 UTC. **НЕ РЕДАКТИРОВАТЬ ВРУЧНУЮ.**
+> Автосгенерировано 2026-12-14 09:14 UTC. **НЕ РЕДАКТИРОВАТЬ ВРУЧНУЮ.**
 
 **Обновление:**
 
@@ -12,9 +12,9 @@ python scripts/generate_project_map.py --install-hook  # git pre-commit хук (
 
 ## Статистика
 
-- Файлов кода: **525**
-- Строк кода: **183 496**
-- По расширениям: `.js`: 3, `.mjs`: 5, `.py`: 147, `.ts`: 48, `.tsx`: 322
+- Файлов кода: **529**
+- Строк кода: **183 967**
+- По расширениям: `.js`: 3, `.mjs`: 5, `.py`: 147, `.ts`: 52, `.tsx`: 322
 
 ## Архитектура
 
@@ -352,6 +352,8 @@ snapshot/
 │   │   │   │   │   │   ├── OwnerWalletScreen.tsx
 │   │   │   │   │   │   ├── PiggyDailyReconciliation.tsx
 │   │   │   │   │   │   └── PiggyNotCountedCard.tsx
+│   │   │   │   │   ├── bookingHistory.test.ts
+│   │   │   │   │   ├── bookingHistory.ts
 │   │   │   │   │   ├── DepositPanel.tsx
 │   │   │   │   │   ├── financeLabels.ts
 │   │   │   │   │   ├── MoneyRecalcCard.tsx
@@ -392,7 +394,9 @@ snapshot/
 │   │   │   │   ├── cancelReasons.ts
 │   │   │   │   └── referralSources.ts
 │   │   │   ├── context/
-│   │   │   │   └── AppContext.tsx
+│   │   │   │   ├── AppContext.tsx
+│   │   │   │   ├── sessionRequests.test.ts
+│   │   │   │   └── sessionRequests.ts
 │   │   │   ├── hooks/
 │   │   │   │   ├── useFinanceQuery.ts
 │   │   │   │   ├── useTelegramBackButton.ts
@@ -855,172 +859,172 @@ snapshot/
 - `_pull_one_calendardef _pull_one_calendar(db: Any, settings: Settings, conn: dict[str, Any]) -> dict[str, Any]: """Обратная синхронизация одного календаря. Возвращает свою статистику. result["ok"]=Fa` (стр. 1899)
 - `_pull_calendar_changes_impldef _pull_calendar_changes_impl(db: Any, settings: Settings) -> dict[str, Any]: result = _empty_pull_result() if not is_configured(settings, db):` (стр. 1953)
 
-### backend/app/main.py (28000 строк)
+### backend/app/main.py (28052 строк)
 
 Роуты (161):
 
 ```
-  `POST /api/auth/client` -> `register_or_login_client` (декоратор: стр. 6498)
-  `POST /api/auth/staff/login` -> `staff_login` (декоратор: стр. 6631)
-  `POST /api/auth/telegram` -> `authenticate_via_telegram` (декоратор: стр. 6681)
-  `POST /api/auth/staff/link` -> `link_staff_account` (декоратор: стр. 6704)
-  `POST /api/auth/telegram-owner` -> `authenticate_primary_owner_via_telegram` (декоратор: стр. 6754)
-  `POST /api/auth/switch-role` -> `switch_role` (декоратор: стр. 6791)
-  `POST /api/owner/database-reset/start` -> `start_owner_database_reset` (декоратор: стр. 8740)
-  `POST /api/owner/database-reset/approve` -> `approve_owner_database_reset` (декоратор: стр. 8808)
-  `POST /api/owner/database-reset/execute` -> `execute_owner_database_reset` (декоратор: стр. 8869)
-  `POST /api/owner/data-cleanup/preview` -> `preview_data_cleanup` (декоратор: стр. 9310)
-  `POST /api/owner/data-cleanup/execute` -> `execute_data_cleanup` (декоратор: стр. 9320)
-  `GET /api/owner/data-cleanup/batches` -> `list_data_cleanup_batches` (декоратор: стр. 9395)
-  `GET /api/owner/trash` -> `list_trash` (декоратор: стр. 9445)
-  `GET /api/owner/audit-log` -> `list_audit_log` (декоратор: стр. 9487)
-  `POST /api/owner/trash/restore` -> `restore_trash` (декоратор: стр. 9536)
-  `POST /api/owner/trash/purge` -> `purge_trash` (декоратор: стр. 9602)
-  `GET /api/owner/exports/{kind}` -> `download_owner_export` (декоратор: стр. 10533)
-  `POST /api/owner/exports/{kind}/telegram` -> `send_owner_export_to_telegram` (декоратор: стр. 10565)
-  `POST /api/owner/reports/{period}/{segment}/telegram` -> `send_owner_summary_report_to_telegram` (декоратор: стр. 10597)
-  `PATCH /api/clients/me` -> `update_client_me` (декоратор: стр. 11802)
-  `DELETE /api/clients/{client_id}` -> `delete_client` (декоратор: стр. 11882)
-  `PATCH /api/clients/{client_id}/card` -> `update_client_card` (декоратор: стр. 11907)
-  `POST /api/clients` -> `create_client` (декоратор: стр. 12007)
-  `GET /api/health` -> `health` (декоратор: стр. 12063)
-  `GET /api/content` -> `get_public_content` (декоратор: стр. 12246)
-  `PUT /api/content` -> `save_content` (декоратор: стр. 12260)
-  `POST /api/upload` -> `upload_file` (декоратор: стр. 12327)
-  `GET /api/uploads/{filename}` -> `serve_upload` (декоратор: стр. 12379)
-  `POST /api/contact` -> `submit_contact` (декоратор: стр. 12400)
-  `POST settings.telegram_webhook_path` -> `handle_telegram_webhook` (декоратор: стр. 12462)
-  `POST /api/telegram/webhook/sync` -> `resync_telegram_webhook` (декоратор: стр. 12512)
-  `GET /api/stock-categories` -> `list_stock_categories` (декоратор: стр. 12594)
-  `POST /api/stock-categories` -> `create_stock_category` (декоратор: стр. 12607)
-  `PATCH /api/stock-categories/{category_id}` -> `update_stock_category` (декоратор: стр. 12632)
-  `DELETE /api/stock-categories/{category_id}` -> `delete_stock_category` (декоратор: стр. 12665)
-  `GET /api/bookings/availability` -> `get_booking_availability` (декоратор: стр. 12699)
-  `POST /api/bookings` -> `create_booking` (декоратор: стр. 12775)
-  `PATCH /api/bookings/{booking_id}` -> `update_booking` (декоратор: стр. 14504)
-  `DELETE /api/bookings/{booking_id}` -> `delete_booking` (декоратор: стр. 15352)
-  `POST /api/bookings/{booking_id}/services` -> `add_booking_service` (декоратор: стр. 15483)
-  `POST /api/bookings/{booking_id}/additional-services` -> `add_booking_additional_service` (декоратор: стр. 15557)
-  `DELETE /api/bookings/{booking_id}/additional-services/{additional_service_id}` -> `remove_booking_additional_service` (декоратор: стр. 15702)
-  `PATCH /api/bookings/{booking_id}/additional-services/{additional_service_id}` -> `update_booking_additional_service` (декоратор: стр. 15777)
-  `POST /api/notifications` -> `create_notification` (декоратор: стр. 15878)
-  `PATCH /api/notifications/{notification_id}/read` -> `mark_notification_read` (декоратор: стр. 15960)
-  `POST /api/notifications/read-all` -> `mark_all_notifications_read` (декоратор: стр. 16038)
-  `GET /api/notifications` -> `list_my_notifications` (декоратор: стр. 16104)
-  `POST /api/broadcasts/workers` -> `broadcast_to_workers` (декоратор: стр. 16126)
-  `POST /api/notifications/{notification_id}/take-to-work` -> `take_notification_to_work` (декоратор: стр. 16186)
-  `POST /api/notifications/{notification_id}/complete` -> `complete_notification_task` (декоратор: стр. 16218)
-  `POST /api/stock-items` -> `create_stock_item` (декоратор: стр. 16250)
-  `PATCH /api/stock-items/{item_id}` -> `update_stock_item` (декоратор: стр. 16286)
-  `POST /api/stock-items/{item_id}/write-off` -> `write_off_stock` (декоратор: стр. 16334)
-  `GET /api/stock/write-off-history` -> `get_write_off_history` (декоратор: стр. 16383)
-  `DELETE /api/stock-items/{item_id}` -> `delete_stock_item` (декоратор: стр. 16414)
-  `GET /api/shift-checklists` -> `list_shift_checklists` (декоратор: стр. 16450)
-  `POST /api/shift-checklists` -> `submit_shift_checklist` (декоратор: стр. 16492)
-  `GET /api/admin/shift-inspections` -> `list_admin_shift_inspections` (декоратор: стр. 16614)
-  `GET /api/admin/shift-inspections/{inspection_id}/photo` -> `get_admin_shift_inspection_photo` (декоратор: стр. 16660)
-  `POST /api/admin/shift-inspections` -> `submit_admin_shift_inspection` (декоратор: стр. 16742)
-  `POST /api/admin/shift-inspections/{inspection_id}/review` -> `review_admin_shift_inspection` (декоратор: стр. 16898)
-  `POST /api/owner/shift-openings` -> `open_shift_for_masters` (декоратор: стр. 16937)
-  `POST /api/expenses` -> `create_expense` (декоратор: стр. 17063)
-  `PATCH /api/expenses/{expense_id}` -> `update_expense` (декоратор: стр. 17162)
-  `GET /api/owner/incomes` -> `list_incomes` (декоратор: стр. 17248)
-  `POST /api/owner/incomes` -> `create_income` (декоратор: стр. 17296)
-  `PATCH /api/owner/incomes/{income_id}` -> `update_income` (декоратор: стр. 17392)
-  `GET /api/owner/piggy-bank` -> `get_piggy_bank` (декоратор: стр. 17751)
-  `GET /api/owner/piggy-bank/daily` -> `get_piggy_bank_daily` (декоратор: стр. 18610)
-  `PUT /api/owner/piggy-bank/cash-count` -> `put_piggy_cash_count` (декоратор: стр. 18753)
-  `DELETE /api/owner/piggy-bank/cash-count` -> `delete_piggy_cash_count` (декоратор: стр. 18822)
-  `POST /api/owner/piggy-bank/withdraw` -> `piggy_bank_withdraw` (декоратор: стр. 18943)
-  `POST /api/owner/piggy-bank/repay` -> `piggy_bank_repay` (декоратор: стр. 19181)
-  `POST /api/owner/piggy-bank/deposit` -> `piggy_bank_deposit` (декоратор: стр. 19319)
-  `POST /api/owner/piggy-bank/adjust` -> `piggy_bank_adjust` (декоратор: стр. 19365)
-  `DELETE /api/owner/piggy-bank/transactions/{tx_id}` -> `delete_piggy_bank_transaction` (декоратор: стр. 19480)
-  `POST /api/owner/piggy-bank/deletions/{deletion_id}/restore` -> `restore_piggy_bank_transaction` (декоратор: стр. 19538)
-  `GET /api/owner/deposits` -> `list_deposit_clients` (декоратор: стр. 19933)
-  `PATCH /api/owner/deposits/{client_id}` -> `update_deposit_subscription` (декоратор: стр. 19977)
-  `POST /api/owner/deposits/{client_id}/topup` -> `deposit_topup` (декоратор: стр. 20013)
-  `POST /api/owner/deposits/{client_id}/adjust` -> `deposit_adjust` (декоратор: стр. 20057)
-  `GET /api/owner/deposits/export-all.xlsx` -> `deposit_export_all_excel` (декоратор: стр. 20098)
-  `POST /api/owner/deposits/export-all.xlsx/telegram` -> `deposit_export_all_excel_telegram` (декоратор: стр. 20116)
-  `POST /api/owner/deposits/{client_id}/export.xlsx/telegram` -> `deposit_export_excel_telegram` (декоратор: стр. 20128)
-  `GET /api/owner/deposits/{client_id}` -> `get_deposit_overview` (декоратор: стр. 20146)
-  `POST /api/owner/deposits/{client_id}/washes` -> `deposit_record_wash` (декоратор: стр. 20159)
-  `POST /api/owner/deposits/{client_id}/settle-month` -> `deposit_settle_month` (декоратор: стр. 20281)
-  `GET /api/owner/deposits/{client_id}/export.xlsx` -> `deposit_export_excel` (декоратор: стр. 20393)
-  `GET /api/owner/wallet` -> `get_wallet` (декоратор: стр. 20453)
-  `GET /api/owner/workers/{worker_id}/shift-attendance` -> `get_worker_shift_attendance` (декоратор: стр. 20647)
-  `GET /api/owner/shift-attendance` -> `get_all_workers_shift_attendance` (декоратор: стр. 20743)
-  `GET /api/worker/shift-attendance` -> `get_own_shift_attendance` (декоратор: стр. 20823)
-  `GET /api/worker/calendar` -> `get_worker_calendar_bookings` (декоратор: стр. 20989)
-  `GET /api/worker/cars/search` -> `search_worker_cars` (декоратор: стр. 21097)
-  `POST /api/penalties` -> `create_penalty` (декоратор: стр. 21130)
-  `POST /api/penalties/{penalty_id}/revoke` -> `revoke_penalty` (декоратор: стр. 21280)
-  `POST /api/workers/{worker_id}/penalties/revoke-all` -> `revoke_all_worker_penalties` (декоратор: стр. 21422)
-  `POST /api/telegram/link-code` -> `generate_telegram_link_code` (декоратор: стр. 21568)
-  `PUT /api/settings/services` -> `save_services` (декоратор: стр. 21622)
-  `POST /api/settings/services/split-preview` -> `preview_service_split` (декоратор: стр. 21744)
-  `PUT /api/settings/boxes` -> `save_boxes` (декоратор: стр. 21885)
-  `PUT /api/settings/schedule` -> `save_schedule` (декоратор: стр. 21943)
-  `PUT /api/settings/admin/profile` -> `save_admin_profile` (декоратор: стр. 21991)
-  `PUT /api/settings/admin/notifications` -> `save_admin_notifications` (декоратор: стр. 22065)
-  `PUT /api/settings/workers/{worker_id}/profile` -> `save_worker_profile` (декоратор: стр. 22089)
-  `PUT /api/settings/workers/{worker_id}/notifications` -> `save_worker_notifications` (декоратор: стр. 22149)
-  `PUT /api/settings/owner/company` -> `save_owner_company` (декоратор: стр. 22191)
-  `PUT /api/settings/owner/notifications` -> `save_owner_notifications` (декоратор: стр. 22215)
-  `GET /api/settings/owner/payout` -> `get_owner_payout` (декоратор: стр. 22260)
-  `PUT /api/settings/owner/payout` -> `save_owner_payout` (декоратор: стр. 22275)
-  `PUT /api/settings/owner/integrations` -> `save_owner_integrations` (декоратор: стр. 22304)
-  `GET /api/owner/integrations/google/auth-url` -> `get_google_calendar_auth_url` (декоратор: стр. 22339)
-  `GET /api/owner/integrations/google/callback` -> `google_calendar_callback` (декоратор: стр. 22410)
-  `POST /api/owner/integrations/google/disconnect` -> `disconnect_google_calendar` (декоратор: стр. 22508)
-  `GET /api/owner/integrations/google/status` -> `get_google_calendar_status` (декоратор: стр. 22527)
-  `POST /api/owner/integrations/google/invites` -> `create_google_calendar_invite` (декоратор: стр. 22564)
-  `DELETE /api/owner/integrations/google/connections/{connection_id}` -> `delete_google_calendar_connection` (декоратор: стр. 22599)
-  `PUT /api/owner/integrations/google/credentials` -> `save_google_calendar_credentials` (декоратор: стр. 22625)
-  `DELETE /api/owner/integrations/google/credentials` -> `delete_google_calendar_credentials` (декоратор: стр. 22658)
-  `POST /api/owner/integrations/google/sync` -> `sync_google_calendar_now` (декоратор: стр. 22670)
-  `POST /api/owner/inactive-clients/remind-admin` -> `remind_admin_about_inactive_clients` (декоратор: стр. 22700)
-  `POST /api/owner/reminders/dispatch` -> `dispatch_owner_booking_reminders` (декоратор: стр. 22750)
-  `PUT /api/settings/owner/security` -> `save_owner_security` (декоратор: стр. 22770)
-  `PUT /api/workers/settings` -> `save_worker_settings` (декоратор: стр. 22806)
-  `GET /api/admin/workers/payroll` -> `get_admin_workers_payroll` (декоратор: стр. 22972)
-  `PUT /api/admin/workers/payroll` -> `save_admin_worker_payroll` (декоратор: стр. 23000)
-  `GET /api/owner/outsource/payroll` -> `get_owner_outsource_payroll` (декоратор: стр. 23159)
-  `GET /api/outsourcers` -> `list_outsourcers` (декоратор: стр. 23203)
-  `POST /api/outsourcers` -> `create_outsourcer` (декоратор: стр. 23215)
-  `PATCH /api/outsourcers/{outsourcer_id}` -> `update_outsourcer` (декоратор: стр. 23240)
-  `GET /api/owner/outsourcers/report` -> `get_outsourcers_report` (декоратор: стр. 23268)
-  `GET /api/owner/outsourcers/{outsourcer_id}/movements` -> `get_outsourcer_movements` (декоратор: стр. 23322)
-  `POST /api/payroll/entries` -> `create_payroll_entry` (декоратор: стр. 23350)
-  `PUT /api/payroll/entries/{entry_id}` -> `update_payroll_entry` (декоратор: стр. 23706)
-  `DELETE /api/payroll/entries/{entry_id}` -> `delete_payroll_entry` (декоратор: стр. 23867)
-  `PUT /api/payroll/booking-workers/{link_id}/override-earned` -> `update_booking_worker_override_earned` (декоратор: стр. 23951)
-  `GET /api/owner/bookings-history` -> `get_owner_bookings_history` (декоратор: стр. 24225)
-  `GET /api/owner/bookings-history/totals` -> `get_owner_bookings_history_totals` (декоратор: стр. 24320)
-  `GET /api/owner/archive` -> `get_owner_archive` (декоратор: стр. 24471)
-  `GET /api/owner/money-flow` -> `get_owner_money_flow` (декоратор: стр. 24760)
-  `GET /api/owner/bookings/{booking_id}/money-split` -> `get_owner_booking_money_split` (декоратор: стр. 25305)
-  `PUT /api/owner/bookings/{booking_id}/money-split` -> `update_owner_booking_money_split` (декоратор: стр. 25319)
-  `POST /api/admin/maintenance/repair-owner-shares` -> `repair_missing_owner_shares` (декоратор: стр. 25470)
-  `POST /api/admin/maintenance/recalc-money` -> `recalc_money_by_formulas` (декоратор: стр. 25534)
-  `GET /api/owner/workers/{worker_id}/salary-detail` -> `owner_worker_salary_detail` (декоратор: стр. 26034)
-  `GET /api/worker/salary-detail` -> `worker_my_salary_detail` (декоратор: стр. 26374)
-  `POST /api/owner/workers/{worker_id}/pay-salary` -> `owner_worker_pay_salary` (декоратор: стр. 26680)
-  `GET /api/owner/owners/salary-detail` -> `owner_salary_detail` (декоратор: стр. 26950)
-  `PATCH /api/owner/owners/{owner_id}/master-role` -> `set_owner_master_role` (декоратор: стр. 27133)
-  `POST /api/owner/owners/pay-salary` -> `owner_pay_salary` (декоратор: стр. 27160)
-  `POST /api/workers` -> `create_worker` (декоратор: стр. 27404)
-  `POST /api/workers/{worker_id}/reset-password` -> `reset_worker_password` (декоратор: стр. 27542)
-  `DELETE /api/workers/{worker_id}` -> `fire_worker` (декоратор: стр. 27602)
-  `GET /api/auth/session` -> `get_session_bootstrap` (декоратор: стр. 27798)
-  `GET /api/auth/role-preview` -> `get_role_preview` (декоратор: стр. 27812)
-  `POST /api/auth/role-preview` -> `set_role_preview` (декоратор: стр. 27827)
-  `GET /api/auth/consent/check` -> `check_consent` (декоратор: стр. 27879)
-  `POST /api/auth/consent` -> `record_consent` (декоратор: стр. 27891)
-  `GET /api/auth/sessions` -> `get_active_sessions` (декоратор: стр. 27915)
-  `POST /api/auth/logout` -> `logout` (декоратор: стр. 27923)
-  `POST /api/auth/change-password` -> `change_password` (декоратор: стр. 27936)
+  `POST /api/auth/client` -> `register_or_login_client` (декоратор: стр. 6521)
+  `POST /api/auth/staff/login` -> `staff_login` (декоратор: стр. 6662)
+  `POST /api/auth/telegram` -> `authenticate_via_telegram` (декоратор: стр. 6712)
+  `POST /api/auth/staff/link` -> `link_staff_account` (декоратор: стр. 6737)
+  `POST /api/auth/telegram-owner` -> `authenticate_primary_owner_via_telegram` (декоратор: стр. 6791)
+  `POST /api/auth/switch-role` -> `switch_role` (декоратор: стр. 6832)
+  `POST /api/owner/database-reset/start` -> `start_owner_database_reset` (декоратор: стр. 8784)
+  `POST /api/owner/database-reset/approve` -> `approve_owner_database_reset` (декоратор: стр. 8852)
+  `POST /api/owner/database-reset/execute` -> `execute_owner_database_reset` (декоратор: стр. 8913)
+  `POST /api/owner/data-cleanup/preview` -> `preview_data_cleanup` (декоратор: стр. 9354)
+  `POST /api/owner/data-cleanup/execute` -> `execute_data_cleanup` (декоратор: стр. 9364)
+  `GET /api/owner/data-cleanup/batches` -> `list_data_cleanup_batches` (декоратор: стр. 9439)
+  `GET /api/owner/trash` -> `list_trash` (декоратор: стр. 9489)
+  `GET /api/owner/audit-log` -> `list_audit_log` (декоратор: стр. 9531)
+  `POST /api/owner/trash/restore` -> `restore_trash` (декоратор: стр. 9580)
+  `POST /api/owner/trash/purge` -> `purge_trash` (декоратор: стр. 9646)
+  `GET /api/owner/exports/{kind}` -> `download_owner_export` (декоратор: стр. 10577)
+  `POST /api/owner/exports/{kind}/telegram` -> `send_owner_export_to_telegram` (декоратор: стр. 10609)
+  `POST /api/owner/reports/{period}/{segment}/telegram` -> `send_owner_summary_report_to_telegram` (декоратор: стр. 10641)
+  `PATCH /api/clients/me` -> `update_client_me` (декоратор: стр. 11846)
+  `DELETE /api/clients/{client_id}` -> `delete_client` (декоратор: стр. 11926)
+  `PATCH /api/clients/{client_id}/card` -> `update_client_card` (декоратор: стр. 11951)
+  `POST /api/clients` -> `create_client` (декоратор: стр. 12051)
+  `GET /api/health` -> `health` (декоратор: стр. 12107)
+  `GET /api/content` -> `get_public_content` (декоратор: стр. 12290)
+  `PUT /api/content` -> `save_content` (декоратор: стр. 12304)
+  `POST /api/upload` -> `upload_file` (декоратор: стр. 12371)
+  `GET /api/uploads/{filename}` -> `serve_upload` (декоратор: стр. 12423)
+  `POST /api/contact` -> `submit_contact` (декоратор: стр. 12444)
+  `POST settings.telegram_webhook_path` -> `handle_telegram_webhook` (декоратор: стр. 12506)
+  `POST /api/telegram/webhook/sync` -> `resync_telegram_webhook` (декоратор: стр. 12556)
+  `GET /api/stock-categories` -> `list_stock_categories` (декоратор: стр. 12638)
+  `POST /api/stock-categories` -> `create_stock_category` (декоратор: стр. 12651)
+  `PATCH /api/stock-categories/{category_id}` -> `update_stock_category` (декоратор: стр. 12676)
+  `DELETE /api/stock-categories/{category_id}` -> `delete_stock_category` (декоратор: стр. 12709)
+  `GET /api/bookings/availability` -> `get_booking_availability` (декоратор: стр. 12743)
+  `POST /api/bookings` -> `create_booking` (декоратор: стр. 12819)
+  `PATCH /api/bookings/{booking_id}` -> `update_booking` (декоратор: стр. 14548)
+  `DELETE /api/bookings/{booking_id}` -> `delete_booking` (декоратор: стр. 15396)
+  `POST /api/bookings/{booking_id}/services` -> `add_booking_service` (декоратор: стр. 15527)
+  `POST /api/bookings/{booking_id}/additional-services` -> `add_booking_additional_service` (декоратор: стр. 15601)
+  `DELETE /api/bookings/{booking_id}/additional-services/{additional_service_id}` -> `remove_booking_additional_service` (декоратор: стр. 15746)
+  `PATCH /api/bookings/{booking_id}/additional-services/{additional_service_id}` -> `update_booking_additional_service` (декоратор: стр. 15821)
+  `POST /api/notifications` -> `create_notification` (декоратор: стр. 15922)
+  `PATCH /api/notifications/{notification_id}/read` -> `mark_notification_read` (декоратор: стр. 16004)
+  `POST /api/notifications/read-all` -> `mark_all_notifications_read` (декоратор: стр. 16082)
+  `GET /api/notifications` -> `list_my_notifications` (декоратор: стр. 16148)
+  `POST /api/broadcasts/workers` -> `broadcast_to_workers` (декоратор: стр. 16170)
+  `POST /api/notifications/{notification_id}/take-to-work` -> `take_notification_to_work` (декоратор: стр. 16230)
+  `POST /api/notifications/{notification_id}/complete` -> `complete_notification_task` (декоратор: стр. 16262)
+  `POST /api/stock-items` -> `create_stock_item` (декоратор: стр. 16294)
+  `PATCH /api/stock-items/{item_id}` -> `update_stock_item` (декоратор: стр. 16330)
+  `POST /api/stock-items/{item_id}/write-off` -> `write_off_stock` (декоратор: стр. 16378)
+  `GET /api/stock/write-off-history` -> `get_write_off_history` (декоратор: стр. 16427)
+  `DELETE /api/stock-items/{item_id}` -> `delete_stock_item` (декоратор: стр. 16458)
+  `GET /api/shift-checklists` -> `list_shift_checklists` (декоратор: стр. 16494)
+  `POST /api/shift-checklists` -> `submit_shift_checklist` (декоратор: стр. 16536)
+  `GET /api/admin/shift-inspections` -> `list_admin_shift_inspections` (декоратор: стр. 16658)
+  `GET /api/admin/shift-inspections/{inspection_id}/photo` -> `get_admin_shift_inspection_photo` (декоратор: стр. 16704)
+  `POST /api/admin/shift-inspections` -> `submit_admin_shift_inspection` (декоратор: стр. 16786)
+  `POST /api/admin/shift-inspections/{inspection_id}/review` -> `review_admin_shift_inspection` (декоратор: стр. 16942)
+  `POST /api/owner/shift-openings` -> `open_shift_for_masters` (декоратор: стр. 16981)
+  `POST /api/expenses` -> `create_expense` (декоратор: стр. 17107)
+  `PATCH /api/expenses/{expense_id}` -> `update_expense` (декоратор: стр. 17206)
+  `GET /api/owner/incomes` -> `list_incomes` (декоратор: стр. 17292)
+  `POST /api/owner/incomes` -> `create_income` (декоратор: стр. 17340)
+  `PATCH /api/owner/incomes/{income_id}` -> `update_income` (декоратор: стр. 17436)
+  `GET /api/owner/piggy-bank` -> `get_piggy_bank` (декоратор: стр. 17795)
+  `GET /api/owner/piggy-bank/daily` -> `get_piggy_bank_daily` (декоратор: стр. 18654)
+  `PUT /api/owner/piggy-bank/cash-count` -> `put_piggy_cash_count` (декоратор: стр. 18797)
+  `DELETE /api/owner/piggy-bank/cash-count` -> `delete_piggy_cash_count` (декоратор: стр. 18866)
+  `POST /api/owner/piggy-bank/withdraw` -> `piggy_bank_withdraw` (декоратор: стр. 18987)
+  `POST /api/owner/piggy-bank/repay` -> `piggy_bank_repay` (декоратор: стр. 19225)
+  `POST /api/owner/piggy-bank/deposit` -> `piggy_bank_deposit` (декоратор: стр. 19363)
+  `POST /api/owner/piggy-bank/adjust` -> `piggy_bank_adjust` (декоратор: стр. 19409)
+  `DELETE /api/owner/piggy-bank/transactions/{tx_id}` -> `delete_piggy_bank_transaction` (декоратор: стр. 19524)
+  `POST /api/owner/piggy-bank/deletions/{deletion_id}/restore` -> `restore_piggy_bank_transaction` (декоратор: стр. 19582)
+  `GET /api/owner/deposits` -> `list_deposit_clients` (декоратор: стр. 19977)
+  `PATCH /api/owner/deposits/{client_id}` -> `update_deposit_subscription` (декоратор: стр. 20021)
+  `POST /api/owner/deposits/{client_id}/topup` -> `deposit_topup` (декоратор: стр. 20057)
+  `POST /api/owner/deposits/{client_id}/adjust` -> `deposit_adjust` (декоратор: стр. 20101)
+  `GET /api/owner/deposits/export-all.xlsx` -> `deposit_export_all_excel` (декоратор: стр. 20142)
+  `POST /api/owner/deposits/export-all.xlsx/telegram` -> `deposit_export_all_excel_telegram` (декоратор: стр. 20160)
+  `POST /api/owner/deposits/{client_id}/export.xlsx/telegram` -> `deposit_export_excel_telegram` (декоратор: стр. 20172)
+  `GET /api/owner/deposits/{client_id}` -> `get_deposit_overview` (декоратор: стр. 20190)
+  `POST /api/owner/deposits/{client_id}/washes` -> `deposit_record_wash` (декоратор: стр. 20203)
+  `POST /api/owner/deposits/{client_id}/settle-month` -> `deposit_settle_month` (декоратор: стр. 20325)
+  `GET /api/owner/deposits/{client_id}/export.xlsx` -> `deposit_export_excel` (декоратор: стр. 20437)
+  `GET /api/owner/wallet` -> `get_wallet` (декоратор: стр. 20497)
+  `GET /api/owner/workers/{worker_id}/shift-attendance` -> `get_worker_shift_attendance` (декоратор: стр. 20691)
+  `GET /api/owner/shift-attendance` -> `get_all_workers_shift_attendance` (декоратор: стр. 20787)
+  `GET /api/worker/shift-attendance` -> `get_own_shift_attendance` (декоратор: стр. 20867)
+  `GET /api/worker/calendar` -> `get_worker_calendar_bookings` (декоратор: стр. 21033)
+  `GET /api/worker/cars/search` -> `search_worker_cars` (декоратор: стр. 21141)
+  `POST /api/penalties` -> `create_penalty` (декоратор: стр. 21174)
+  `POST /api/penalties/{penalty_id}/revoke` -> `revoke_penalty` (декоратор: стр. 21324)
+  `POST /api/workers/{worker_id}/penalties/revoke-all` -> `revoke_all_worker_penalties` (декоратор: стр. 21466)
+  `POST /api/telegram/link-code` -> `generate_telegram_link_code` (декоратор: стр. 21612)
+  `PUT /api/settings/services` -> `save_services` (декоратор: стр. 21666)
+  `POST /api/settings/services/split-preview` -> `preview_service_split` (декоратор: стр. 21788)
+  `PUT /api/settings/boxes` -> `save_boxes` (декоратор: стр. 21929)
+  `PUT /api/settings/schedule` -> `save_schedule` (декоратор: стр. 21987)
+  `PUT /api/settings/admin/profile` -> `save_admin_profile` (декоратор: стр. 22035)
+  `PUT /api/settings/admin/notifications` -> `save_admin_notifications` (декоратор: стр. 22109)
+  `PUT /api/settings/workers/{worker_id}/profile` -> `save_worker_profile` (декоратор: стр. 22133)
+  `PUT /api/settings/workers/{worker_id}/notifications` -> `save_worker_notifications` (декоратор: стр. 22193)
+  `PUT /api/settings/owner/company` -> `save_owner_company` (декоратор: стр. 22235)
+  `PUT /api/settings/owner/notifications` -> `save_owner_notifications` (декоратор: стр. 22259)
+  `GET /api/settings/owner/payout` -> `get_owner_payout` (декоратор: стр. 22304)
+  `PUT /api/settings/owner/payout` -> `save_owner_payout` (декоратор: стр. 22319)
+  `PUT /api/settings/owner/integrations` -> `save_owner_integrations` (декоратор: стр. 22348)
+  `GET /api/owner/integrations/google/auth-url` -> `get_google_calendar_auth_url` (декоратор: стр. 22383)
+  `GET /api/owner/integrations/google/callback` -> `google_calendar_callback` (декоратор: стр. 22454)
+  `POST /api/owner/integrations/google/disconnect` -> `disconnect_google_calendar` (декоратор: стр. 22552)
+  `GET /api/owner/integrations/google/status` -> `get_google_calendar_status` (декоратор: стр. 22571)
+  `POST /api/owner/integrations/google/invites` -> `create_google_calendar_invite` (декоратор: стр. 22608)
+  `DELETE /api/owner/integrations/google/connections/{connection_id}` -> `delete_google_calendar_connection` (декоратор: стр. 22643)
+  `PUT /api/owner/integrations/google/credentials` -> `save_google_calendar_credentials` (декоратор: стр. 22669)
+  `DELETE /api/owner/integrations/google/credentials` -> `delete_google_calendar_credentials` (декоратор: стр. 22702)
+  `POST /api/owner/integrations/google/sync` -> `sync_google_calendar_now` (декоратор: стр. 22714)
+  `POST /api/owner/inactive-clients/remind-admin` -> `remind_admin_about_inactive_clients` (декоратор: стр. 22744)
+  `POST /api/owner/reminders/dispatch` -> `dispatch_owner_booking_reminders` (декоратор: стр. 22794)
+  `PUT /api/settings/owner/security` -> `save_owner_security` (декоратор: стр. 22814)
+  `PUT /api/workers/settings` -> `save_worker_settings` (декоратор: стр. 22850)
+  `GET /api/admin/workers/payroll` -> `get_admin_workers_payroll` (декоратор: стр. 23016)
+  `PUT /api/admin/workers/payroll` -> `save_admin_worker_payroll` (декоратор: стр. 23044)
+  `GET /api/owner/outsource/payroll` -> `get_owner_outsource_payroll` (декоратор: стр. 23203)
+  `GET /api/outsourcers` -> `list_outsourcers` (декоратор: стр. 23247)
+  `POST /api/outsourcers` -> `create_outsourcer` (декоратор: стр. 23259)
+  `PATCH /api/outsourcers/{outsourcer_id}` -> `update_outsourcer` (декоратор: стр. 23284)
+  `GET /api/owner/outsourcers/report` -> `get_outsourcers_report` (декоратор: стр. 23312)
+  `GET /api/owner/outsourcers/{outsourcer_id}/movements` -> `get_outsourcer_movements` (декоратор: стр. 23366)
+  `POST /api/payroll/entries` -> `create_payroll_entry` (декоратор: стр. 23394)
+  `PUT /api/payroll/entries/{entry_id}` -> `update_payroll_entry` (декоратор: стр. 23750)
+  `DELETE /api/payroll/entries/{entry_id}` -> `delete_payroll_entry` (декоратор: стр. 23911)
+  `PUT /api/payroll/booking-workers/{link_id}/override-earned` -> `update_booking_worker_override_earned` (декоратор: стр. 23995)
+  `GET /api/owner/bookings-history` -> `get_owner_bookings_history` (декоратор: стр. 24269)
+  `GET /api/owner/bookings-history/totals` -> `get_owner_bookings_history_totals` (декоратор: стр. 24364)
+  `GET /api/owner/archive` -> `get_owner_archive` (декоратор: стр. 24515)
+  `GET /api/owner/money-flow` -> `get_owner_money_flow` (декоратор: стр. 24804)
+  `GET /api/owner/bookings/{booking_id}/money-split` -> `get_owner_booking_money_split` (декоратор: стр. 25349)
+  `PUT /api/owner/bookings/{booking_id}/money-split` -> `update_owner_booking_money_split` (декоратор: стр. 25363)
+  `POST /api/admin/maintenance/repair-owner-shares` -> `repair_missing_owner_shares` (декоратор: стр. 25514)
+  `POST /api/admin/maintenance/recalc-money` -> `recalc_money_by_formulas` (декоратор: стр. 25578)
+  `GET /api/owner/workers/{worker_id}/salary-detail` -> `owner_worker_salary_detail` (декоратор: стр. 26078)
+  `GET /api/worker/salary-detail` -> `worker_my_salary_detail` (декоратор: стр. 26418)
+  `POST /api/owner/workers/{worker_id}/pay-salary` -> `owner_worker_pay_salary` (декоратор: стр. 26724)
+  `GET /api/owner/owners/salary-detail` -> `owner_salary_detail` (декоратор: стр. 26994)
+  `PATCH /api/owner/owners/{owner_id}/master-role` -> `set_owner_master_role` (декоратор: стр. 27177)
+  `POST /api/owner/owners/pay-salary` -> `owner_pay_salary` (декоратор: стр. 27204)
+  `POST /api/workers` -> `create_worker` (декоратор: стр. 27448)
+  `POST /api/workers/{worker_id}/reset-password` -> `reset_worker_password` (декоратор: стр. 27586)
+  `DELETE /api/workers/{worker_id}` -> `fire_worker` (декоратор: стр. 27646)
+  `GET /api/auth/session` -> `get_session_bootstrap` (декоратор: стр. 27842)
+  `GET /api/auth/role-preview` -> `get_role_preview` (декоратор: стр. 27860)
+  `POST /api/auth/role-preview` -> `set_role_preview` (декоратор: стр. 27875)
+  `GET /api/auth/consent/check` -> `check_consent` (декоратор: стр. 27931)
+  `POST /api/auth/consent` -> `record_consent` (декоратор: стр. 27943)
+  `GET /api/auth/sessions` -> `get_active_sessions` (декоратор: стр. 27967)
+  `POST /api/auth/logout` -> `logout` (декоратор: стр. 27975)
+  `POST /api/auth/change-password` -> `change_password` (декоратор: стр. 27988)
 ```
 
 Классы и функции (395):
@@ -1134,97 +1138,97 @@ snapshot/
 - `_scoped_settings_payloaddef _scoped_settings_payload( db: Session, role: str, actor_id: str` (стр. 5712)
 - `_session_payloaddef _session_payload(session_data: dict) -> SessionPayload: return SessionPayload( role=session_data["role"], actorId=session_data["actorId"], sessionId=session_data.get("sessionId` (стр. 5748)
 - `_mark_overdue_bookings_for_admin_reviewdef _mark_overdue_bookings_for_admin_review(db: Session) -> None: now_local = datetime.now().replace(second=0, microsecond=0) changed = False for booking in db.scalars( select(Book` (стр. 5774)
-- `_build_bootstrapdef _build_bootstrap( db: Session, session_data: dict, role_preview: RolePreviewState | None = None,` (стр. 5820)
-- `_resolve_user_from_init_datadef _resolve_user_from_init_data(authorization: str, db: Session) -> dict | None: try: validated = validate_telegram_init_data( authorization, settings.telegram_bot_token, max_age_` (стр. 6090)
-- `_role_preview_setting_keydef _role_preview_setting_key(telegram_id: str) -> str: return f"{ROLE_PREVIEW_SETTING_PREFIX}{telegram_id}"` (стр. 6231)
-- `_read_role_previewdef _read_role_preview(db: Session, telegram_id: str) -> dict: if not telegram_id or telegram_id not in CREATOR_TELEGRAM_IDS: return {} row = db.get(AppSetting, _role_preview_setti` (стр. 6235)
-- `_write_role_previewdef _write_role_preview(db: Session, telegram_id: str, state: dict | None) -> None: if not telegram_id or telegram_id not in CREATOR_TELEGRAM_IDS: return key = _role_preview_settin` (стр. 6268)
-- `_telegram_id_from_init_datadef _telegram_id_from_init_data(authorization: str) -> str: """Возвращает проверенный Telegram id или '' — без выброса исключений. Используется там, где отсутствие валидного initDa` (стр. 6287)
-- `_preview_actor_querydef _preview_actor_query(db: Session, role: str) -> list[RolePreviewActor]: """Список аккаунтов, от имени которых можно посмотреть роль.""" if role == "client": rows = db.scalars( ` (стр. 6304)
-- `_preview_session_datadef _preview_session_data(db: Session, role: str, actor_id: str) -> dict | None: """Собирает session_data для предпросмотра указанного аккаунта.""" if role == "client": client = db` (стр. 6339)
-- `_apply_role_previewdef _apply_role_preview(db: Session, authorization: str, session_data: dict) -> dict: """Подменяет роль/аккаунт, если создатель включил предпросмотр.""" if not CREATOR_TELEGRAM_IDS` (стр. 6364)
-- `_role_preview_statedef _role_preview_state(db: Session, authorization: str, session_data: dict) -> RolePreviewState: """Полное состояние переключателя для текущего пользователя.""" telegram_id = _tel` (стр. 6390)
-- `_require_sessiondef _require_session( authorization: str | None = Header(default=None), db: Session = Depends(get_db),` (стр. 6428)
-- `_extract_telegram_id_from_init_datadef _extract_telegram_id_from_init_data(authorization: str) -> str: if not authorization: raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing initData") t` (стр. 6459)
-- `_ensure_staff_roledef _ensure_staff_role(session_data: dict, allowed: set[str]) -> None: if session_data["role"] not in allowed: raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Fo` (стр. 6824)
-- `_validated_booking_workersdef _validated_booking_workers( db: Session, workers: list[BookingWorkerPayload]` (стр. 6834)
-- `_ensure_worker_percent_capdef _ensure_worker_percent_cap(workers: list) -> None: """Суммарный процент бригады не может превышать 100 (M-001). Фронт такие бригады блокирует, API — нет: сплит переплачивал мас` (стр. 6930)
-- `_ensure_subtract_fits_netdef _ensure_subtract_fits_net(db: Session, booking: Booking, new_subtract_total: int) -> None: """Вычет не может превышать базу (M-002). Subtract-carve-out паркуется в копилку как ` (стр. 6952)
-- `_booking_payload_for_responsedef _booking_payload_for_response( db: Session, booking: Booking, role: str | None = None` (стр. 6979)
-- `_sync_booking_workersdef _sync_booking_workers( db: Session, booking: Booking, workers: list[BookingWorkerPayload]` (стр. 6995)
-- `_sync_booking_materialsdef _sync_booking_materials( db: Session, booking: Booking, materials: list[BookingMaterialPayload]` (стр. 7023)
-- `_send_telegram_safedef _send_telegram_safe(chat_id: str | None, text: str) -> None: if not chat_id: logger.warning("Пропущена отправка Telegram-уведомления: у получателя нет chat_id") return try: sen` (стр. 7058)
-- `tg_notifydef tg_notify(db: Session, chat_id: str | None, text: str) -> None: """TG-уведомление жизненного цикла брони (T4-хвост). По умолчанию — строкой outbox в текущей транзакции (доставк` (стр. 7075)
-- `_telegram_display_namedef _telegram_display_name(telegram_user: dict, fallback: str) -> str: first_name = str(telegram_user.get("first_name") or "").strip() last_name = str(telegram_user.get("last_name"` (стр. 7092)
-- `_owner_two_factor_recipientdef _owner_two_factor_recipient(db: Session) -> StaffUser: owner = _primary_owner(db) if owner is None: raise HTTPException( status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail` (стр. 7108)
-- `_all_active_ownersdef _all_active_owners(db: Session) -> list[StaffUser]: """Возвращает всех активных владельцев, отсортированных по created_at asc.""" return list( db.scalars( select(StaffUser) .wh` (стр. 7138)
-- `_all_owner_telegram_recipientsdef _all_owner_telegram_recipients(db: Session) -> list[StaffUser]: """Возвращает всех владельцев с непустым telegram_chat_id, отсортированных по created_at asc.""" return list( db` (стр. 7160)
-- `_booking_reminder_target_datedef _booking_reminder_target_date(days_ahead: int = 1) -> str: return (datetime.now() + timedelta(days=days_ahead)).strftime("%d.%m.%Y")` (стр. 7190)
-- `_get_booking_reminder_hoursdef _get_booking_reminder_hours(owner_settings: dict[str, Any]) -> int: """Вытащить из настроек владельца за сколько часов слать напоминание (1..168).""" raw = owner_settings.get("` (стр. 7195)
-- `_worker_notification_settings_mapdef _worker_notification_settings_map(db: Session) -> dict[str, dict[str, Any]]: return _setting(db, "worker_notification_settings", {})` (стр. 7217)
-- `_booking_reminder_statedef _booking_reminder_state(db: Session) -> dict[str, Any]: return _setting(db, BOOKING_REMINDER_STATE_KEY, {"deliveries": {}})` (стр. 7225)
-- `_return_reminder_statedef _return_reminder_state(db: Session) -> dict[str, Any]: return _setting(db, RETURN_REMINDER_STATE_KEY, {"deliveries": {}})` (стр. 7233)
-- `_shift_checklists_statedef _shift_checklists_state(db: Session) -> list[dict[str, Any]]: value = _setting(db, SHIFT_CHECKLISTS_KEY, []) return value if isinstance(value, list) else []` (стр. 7241)
-- `_admin_shift_inspections_statedef _admin_shift_inspections_state(db: Session) -> list[dict[str, Any]]: value = _setting(db, ADMIN_SHIFT_INSPECTIONS_KEY, []) return value if isinstance(value, list) else []` (стр. 7251)
-- `_compute_shift_attendancedef _compute_shift_attendance( inspections: list[dict], worker_id: str, date_from: date, date_to: date,` (стр. 7261)
-- `_period_to_date_rangedef _period_to_date_range(period: str) -> tuple[date, date]: """ Преобразует строковый период в диапазон дат (date_from, date_to). - ``week`` → последние 7 дней - ``month`` → после` (стр. 7369)
-- `_admin_shift_owner_bot_statedef _admin_shift_owner_bot_state(db: Session) -> dict[str, Any]: value = _setting(db, ADMIN_SHIFT_OWNER_BOT_STATE_KEY, {"pendingIssueByChat": {}}) return value if isinstance(value,` (стр. 7415)
-- `_cleanup_booking_reminder_deliveriesdef _cleanup_booking_reminder_deliveries(deliveries: dict[str, Any]) -> dict[str, str]: threshold = _now() - timedelta(days=14) cleaned: dict[str, str] = {} for key, value in deliv` (стр. 7425)
-- `_cleanup_return_reminder_deliveriesdef _cleanup_return_reminder_deliveries(deliveries: dict[str, Any]) -> dict[str, str]: threshold = _now() - timedelta(days=30) cleaned: dict[str, str] = {} for key, value in delive` (стр. 7445)
-- `_booking_client_reminder_messagedef _booking_client_reminder_message(booking: Booking) -> str: add_block = _additional_services_block(booking) return ( "Напоминание о записи\n" f"Услуга: {booking.service}{add_blo` (стр. 7465)
-- `_booking_worker_reminder_messagedef _booking_worker_reminder_message(booking: Booking, worker_name: str) -> str: add_block = _additional_services_block(booking) return ( f"Напоминание мастеру {worker_name}\n" f"К` (стр. 7487)
-- `_dispatch_booking_remindersdef _dispatch_booking_reminders( db: Session, *, target_date: str | None = None, force: bool = False,` (стр. 7509)
-- `_latest_completed_visits_querydef _latest_completed_visits_query(): # Как и раньше, выбираем одну запись по created_at, а дату самого визита # проверяем уже после отбора. Старый визит не должен заменить свежий.` (стр. 7795)
-- `_dispatch_return_visit_remindersdef _dispatch_return_visit_reminders(db: Session) -> int: reminder_state = _return_reminder_state(db) deliveries = reminder_state.get("deliveries") if not isinstance(deliveries, di` (стр. 7818)
-- `_shift_checklist_payloaddef _shift_checklist_payload(entry: dict[str, Any]) -> ShiftChecklistPayload: return ShiftChecklistPayload( id=str(entry.get("id") or ""), workerId=str(entry.get("workerId") or "")` (стр. 7902)
-- `_chemistry_stock_itemsdef _chemistry_stock_items(db: Session) -> list[StockItem]: return db.scalars( select(StockItem) .where(StockItem.category == "Химия") .order_by(StockItem.name.asc()) ).all()` (стр. 7956)
-- `_latest_shift_checklist_entrydef _latest_shift_checklist_entry( entries: list[dict[str, Any]], worker_id: str, phase: str` (стр. 7972)
-- `_clean_data_url_prefixdef _clean_data_url_prefix(data_url: str) -> str: return data_url.split(",", 1)[1] if "," in data_url else data_url` (стр. 7994)
-- `_decode_data_url_imagedef _decode_data_url_image(data_url: str) -> tuple[str, bytes]: raw = data_url.strip() if not raw.startswith("data:image/"):` (стр. 8002)
-- `_admin_shift_inspection_suppliesdef _admin_shift_inspection_supplies(db: Session) -> list[dict[str, Any]]: items = db.scalars( select(StockItem) .where(StockItem.category.in_(("Химия", "Расходники"))) .order_by(S` (стр. 8068)
-- `_admin_shift_inspection_payloaddef _admin_shift_inspection_payload( entry: dict[str, Any],` (стр. 8126)
-- `_admin_shift_captiondef _admin_shift_caption(entry: dict[str, Any]) -> str: checked_supplies = [ item.get("name") for item in entry.get("supplies", []) if isinstance(item, dict) and item.get("checked"` (стр. 8215)
-- `_admin_shift_owner_inline_keyboarddef _admin_shift_owner_inline_keyboard(inspection_id: str) -> dict[str, Any]: return { "inline_keyboard": [ [ { "text": "Подтвердить", "callback_data": f"shiftapprove:{inspection_i` (стр. 8267)
-- `_notify_owner_about_admin_shiftdef _notify_owner_about_admin_shift(db: Session, entry: dict[str, Any]) -> None: caption = _admin_shift_caption(entry) mime_type, photo_bytes = _decode_data_url_image( str(entry.ge` (стр. 8295)
-- `_apply_admin_shift_reviewdef _apply_admin_shift_review( db: Session, inspection_id: str, *, action: str, issue_note: str, owner_actor_id: str,` (стр. 8365)
-- `_serialize_state_datetimedef _serialize_state_datetime(value: datetime | None) -> str | None: if value is None: return None return _as_utc(value).isoformat()` (стр. 8485)
-- `_parse_state_datetimedef _parse_state_datetime(value: Any) -> datetime | None: if not value: return None if not isinstance(value, str):` (стр. 8497)
-- `_owner_database_reset_statedef _owner_database_reset_state(db: Session) -> dict[str, Any] | None: row = db.get(AppSetting, OWNER_DATABASE_RESET_SETTING_KEY) if row is None or not isinstance(row.value, dict):` (стр. 8519)
-- `_save_owner_database_reset_statedef _save_owner_database_reset_state( db: Session, value: dict[str, Any]` (стр. 8533)
-- `_clear_owner_database_reset_statedef _clear_owner_database_reset_state(db: Session) -> None: row = db.get(AppSetting, OWNER_DATABASE_RESET_SETTING_KEY) if row is not None: db.delete(row) db.flush()` (стр. 8545)
-- `_normalize_database_reset_phrasedef _normalize_database_reset_phrase(value: str) -> str: normalized = " ".join(value.replace("\n", " ").split()).strip().upper() return normalized.replace("Ё", "Е")` (стр. 8559)
-- `_owner_database_reset_previewdef _owner_database_reset_preview( db: Session,` (стр. 8569)
-- `_owner_database_reset_warningsdef _owner_database_reset_warnings( preview: OwnerDatabaseResetPreviewPayload,` (стр. 8623)
-- `_perform_owner_database_resetdef _perform_owner_database_reset(db: Session) -> None: db.execute(sa_delete(TelegramLinkCode)) db.execute(sa_delete(Notification)) db.execute(sa_delete(BookingWorker)) db.execute(` (стр. 8665)
-- `_dmy_keydef _dmy_key(col): return ( func.substr(col, 7, 4) .op("||")(func.substr(col, 4, 2)) .op("||")(func.substr(col, 1, 2)) )` (стр. 8915)
-- `_data_cleanup_resolve_perioddef _data_cleanup_resolve_period(payload: DataCleanupRequest): mode = (payload.mode or "range").strip() or "range" if mode not in ("range", "older_than"):` (стр. 8923)
-- `_data_cleanup_collectdef _data_cleanup_collect(db: Session, entities: list[str], period) -> dict[str, list[Any]]: mode, _dmy_from, _dmy_to, parsed_from, parsed_to, bound_a, bound_b = period result: dic` (стр. 8961)
-- `AsciiJSONResponse._range_filter_dmydef _range_filter_dmy(col): conds = [] if parsed_from or parsed_to: lower_iso = (parsed_from or date.min).strftime("%Y%m%d") upper_iso = (parsed_to or date.max).strftime("%Y%m%d") ` (стр. 8965)
-- `AsciiJSONResponse._older_filter_dmydef _older_filter_dmy(col, cutoff: date): iso = cutoff.strftime("%Y%m%d") return [_dmy_key(col) <= iso]` (стр. 8974)
-- `AsciiJSONResponse._created_at_in_scopedef _created_at_in_scope(created_at: datetime | None, fallback_dmy: str | None = None) -> bool: # Для payroll пробуем entry_date, иначе created_at. if fallback_dmy: try: d = parse_` (стр. 9121)
-- `_data_cleanup_labeldef _data_cleanup_label(entity: str, obj: Any) -> tuple[str, str]: try: if entity == "bookings": return (f"{getattr(obj, 'date', '')} {getattr(obj, 'time', '')} · {getattr(obj, 'se` (стр. 9164)
-- `_data_cleanup_preview_payloaddef _data_cleanup_preview_payload(db: Session, payload: DataCleanupRequest) -> DataCleanupPreviewPayload: period = _data_cleanup_resolve_period(payload) mode, dmy_from, dmy_to, _pa` (стр. 9191)
-- `_trash_get_entitydef _trash_get_entity(obj_type: str, entity_id: str, db: Session) -> Any | None: mapping = { "bookings": Booking, "clients": Client, "incomes": Income, "expenses": Expense, "piggy"` (стр. 9267)
-- `_trash_purge_expireddef _trash_purge_expired(db: Session) -> int: now = _now() expired = db.scalars( select(TrashItem).where( TrashItem.purged_at.is_(None), TrashItem.restored_at.is_(None), TrashItem.` (стр. 9284)
-- `_parse_datedef _parse_date(s: str) -> date | None: if "." in s: parts = s.split(".") try: return date(int(parts[2]), int(parts[1]), int(parts[0])) except (ValueError, IndexError):` (стр. 9677)
-- `_owner_export_filedef _owner_export_file( db: Session, actor_id: str, kind: str, segment: str = "all", date_from: str | None = None, date_to: str | None = None,` (стр. 9703)
-- `AsciiJSONResponse._in_rangedef _in_range(d: str | None) -> bool: if not d: return True parsed = _parse_date(d) if not parsed: return True if parsed_from and parsed < parsed_from: return False if parsed_to an` (стр. 9863)
-- `_live_piggy_transactionsdef _live_piggy_transactions( db: Session, *, types: Iterable[str] | None = None, start: date | None = None, end: date | None = None,` (стр. 9974)
-- `_transaction_bookingsdef _transaction_bookings(db: Session, transactions, bookings) -> dict[str, Booking]: """Движение и визит могут относиться к разным периодам.""" known = {b.id: b for b in bookings}` (стр. 10002)
-- `_piggy_bank_export_filedef _piggy_bank_export_file( db: Session, actor_id: str, date_from: str | None = None, date_to: str | None = None, resource_group: str | None = None,` (стр. 10011)
-- `_download_responsedef _download_response(export_file: GeneratedExport) -> Response: return Response( content=export_file.content, media_type=export_file.media_type, headers={ "Content-Disposition": ` (стр. 10079)
-- `class _PartialBroadcastError(Exception):` (стр. 10099)
-- `_PartialBroadcastError.__init__def __init__(self, payload: TelegramBroadcastPayload) -> None: super().__init__("partial broadcast failure") self.payload = payload` (стр. 10105)
-- `_partial_broadcast_error_handlerasync def _partial_broadcast_error_handler( request: Request, exc: _PartialBroadcastError` (стр. 10114)
-- `_send_export_to_telegramdef _send_export_to_telegram( db: Session, actor_id: str, export_file: GeneratedExport` (стр. 10153)
-- `_owner_summary_filesdef _owner_summary_files( db: Session, actor_id: str, period: str, segment: str` (стр. 10278)
-- `_send_owner_summary_reportdef _send_owner_summary_report( db: Session, actor_id: str, report: OwnerSummaryReport, export_file: GeneratedExport,` (стр. 10400)
-- `_booking_car_labeldef _booking_car_label(car: str | None, plate: str | None) -> str: car_value = (car or "").strip() or "Авто не указано" plate_value = (plate or "").strip() return f"{car_value}, {p` (стр. 10612)
-- `_admin_booking_notification_titledef _admin_booking_notification_title( client_name: str, car: str | None, plate: str | None` (стр. 10624)
-- `_booking_datetime_labeldef _booking_datetime_label(date: str | None, time: str | None) -> str: if not (date or "").strip():` (стр. 10636)
-- `_admin_booking_notification_textdef _admin_booking_notification_text( client_name: str, car: str | None, plate: str | None, date: str | None, time: str | None,` (стр. 10652)
-- `_additional_services_blockdef _additional_services_block(booking: Booking) -> str: """Форматирует блок доп. услуг для вставки в Telegram/внутренние сообщения.""" services = getattr(booking, "additional_serv` (стр. 10672)
-- `_booking_all_worker_idsdef _booking_all_worker_ids(booking: Booking) -> set[str]: """Все мастера записи: основная услуга + доп. услуги.""" ids: set[str] = {link.worker_id for link in (booking.worker_link` (стр. 10695)
+- `_build_bootstrapdef _build_bootstrap( db: Session, session_data: dict, role_preview: RolePreviewState | None = None, compact: bool = False, include_history: bool = False,` (стр. 5820)
+- `_resolve_user_from_init_datadef _resolve_user_from_init_data(authorization: str, db: Session) -> dict | None: try: validated = validate_telegram_init_data( authorization, settings.telegram_bot_token, max_age_` (стр. 6113)
+- `_role_preview_setting_keydef _role_preview_setting_key(telegram_id: str) -> str: return f"{ROLE_PREVIEW_SETTING_PREFIX}{telegram_id}"` (стр. 6254)
+- `_read_role_previewdef _read_role_preview(db: Session, telegram_id: str) -> dict: if not telegram_id or telegram_id not in CREATOR_TELEGRAM_IDS: return {} row = db.get(AppSetting, _role_preview_setti` (стр. 6258)
+- `_write_role_previewdef _write_role_preview(db: Session, telegram_id: str, state: dict | None) -> None: if not telegram_id or telegram_id not in CREATOR_TELEGRAM_IDS: return key = _role_preview_settin` (стр. 6291)
+- `_telegram_id_from_init_datadef _telegram_id_from_init_data(authorization: str) -> str: """Возвращает проверенный Telegram id или '' — без выброса исключений. Используется там, где отсутствие валидного initDa` (стр. 6310)
+- `_preview_actor_querydef _preview_actor_query(db: Session, role: str) -> list[RolePreviewActor]: """Список аккаунтов, от имени которых можно посмотреть роль.""" if role == "client": rows = db.scalars( ` (стр. 6327)
+- `_preview_session_datadef _preview_session_data(db: Session, role: str, actor_id: str) -> dict | None: """Собирает session_data для предпросмотра указанного аккаунта.""" if role == "client": client = db` (стр. 6362)
+- `_apply_role_previewdef _apply_role_preview(db: Session, authorization: str, session_data: dict) -> dict: """Подменяет роль/аккаунт, если создатель включил предпросмотр.""" if not CREATOR_TELEGRAM_IDS` (стр. 6387)
+- `_role_preview_statedef _role_preview_state(db: Session, authorization: str, session_data: dict) -> RolePreviewState: """Полное состояние переключателя для текущего пользователя.""" telegram_id = _tel` (стр. 6413)
+- `_require_sessiondef _require_session( authorization: str | None = Header(default=None), db: Session = Depends(get_db),` (стр. 6451)
+- `_extract_telegram_id_from_init_datadef _extract_telegram_id_from_init_data(authorization: str) -> str: if not authorization: raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing initData") t` (стр. 6482)
+- `_ensure_staff_roledef _ensure_staff_role(session_data: dict, allowed: set[str]) -> None: if session_data["role"] not in allowed: raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Fo` (стр. 6868)
+- `_validated_booking_workersdef _validated_booking_workers( db: Session, workers: list[BookingWorkerPayload]` (стр. 6878)
+- `_ensure_worker_percent_capdef _ensure_worker_percent_cap(workers: list) -> None: """Суммарный процент бригады не может превышать 100 (M-001). Фронт такие бригады блокирует, API — нет: сплит переплачивал мас` (стр. 6974)
+- `_ensure_subtract_fits_netdef _ensure_subtract_fits_net(db: Session, booking: Booking, new_subtract_total: int) -> None: """Вычет не может превышать базу (M-002). Subtract-carve-out паркуется в копилку как ` (стр. 6996)
+- `_booking_payload_for_responsedef _booking_payload_for_response( db: Session, booking: Booking, role: str | None = None` (стр. 7023)
+- `_sync_booking_workersdef _sync_booking_workers( db: Session, booking: Booking, workers: list[BookingWorkerPayload]` (стр. 7039)
+- `_sync_booking_materialsdef _sync_booking_materials( db: Session, booking: Booking, materials: list[BookingMaterialPayload]` (стр. 7067)
+- `_send_telegram_safedef _send_telegram_safe(chat_id: str | None, text: str) -> None: if not chat_id: logger.warning("Пропущена отправка Telegram-уведомления: у получателя нет chat_id") return try: sen` (стр. 7102)
+- `tg_notifydef tg_notify(db: Session, chat_id: str | None, text: str) -> None: """TG-уведомление жизненного цикла брони (T4-хвост). По умолчанию — строкой outbox в текущей транзакции (доставк` (стр. 7119)
+- `_telegram_display_namedef _telegram_display_name(telegram_user: dict, fallback: str) -> str: first_name = str(telegram_user.get("first_name") or "").strip() last_name = str(telegram_user.get("last_name"` (стр. 7136)
+- `_owner_two_factor_recipientdef _owner_two_factor_recipient(db: Session) -> StaffUser: owner = _primary_owner(db) if owner is None: raise HTTPException( status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail` (стр. 7152)
+- `_all_active_ownersdef _all_active_owners(db: Session) -> list[StaffUser]: """Возвращает всех активных владельцев, отсортированных по created_at asc.""" return list( db.scalars( select(StaffUser) .wh` (стр. 7182)
+- `_all_owner_telegram_recipientsdef _all_owner_telegram_recipients(db: Session) -> list[StaffUser]: """Возвращает всех владельцев с непустым telegram_chat_id, отсортированных по created_at asc.""" return list( db` (стр. 7204)
+- `_booking_reminder_target_datedef _booking_reminder_target_date(days_ahead: int = 1) -> str: return (datetime.now() + timedelta(days=days_ahead)).strftime("%d.%m.%Y")` (стр. 7234)
+- `_get_booking_reminder_hoursdef _get_booking_reminder_hours(owner_settings: dict[str, Any]) -> int: """Вытащить из настроек владельца за сколько часов слать напоминание (1..168).""" raw = owner_settings.get("` (стр. 7239)
+- `_worker_notification_settings_mapdef _worker_notification_settings_map(db: Session) -> dict[str, dict[str, Any]]: return _setting(db, "worker_notification_settings", {})` (стр. 7261)
+- `_booking_reminder_statedef _booking_reminder_state(db: Session) -> dict[str, Any]: return _setting(db, BOOKING_REMINDER_STATE_KEY, {"deliveries": {}})` (стр. 7269)
+- `_return_reminder_statedef _return_reminder_state(db: Session) -> dict[str, Any]: return _setting(db, RETURN_REMINDER_STATE_KEY, {"deliveries": {}})` (стр. 7277)
+- `_shift_checklists_statedef _shift_checklists_state(db: Session) -> list[dict[str, Any]]: value = _setting(db, SHIFT_CHECKLISTS_KEY, []) return value if isinstance(value, list) else []` (стр. 7285)
+- `_admin_shift_inspections_statedef _admin_shift_inspections_state(db: Session) -> list[dict[str, Any]]: value = _setting(db, ADMIN_SHIFT_INSPECTIONS_KEY, []) return value if isinstance(value, list) else []` (стр. 7295)
+- `_compute_shift_attendancedef _compute_shift_attendance( inspections: list[dict], worker_id: str, date_from: date, date_to: date,` (стр. 7305)
+- `_period_to_date_rangedef _period_to_date_range(period: str) -> tuple[date, date]: """ Преобразует строковый период в диапазон дат (date_from, date_to). - ``week`` → последние 7 дней - ``month`` → после` (стр. 7413)
+- `_admin_shift_owner_bot_statedef _admin_shift_owner_bot_state(db: Session) -> dict[str, Any]: value = _setting(db, ADMIN_SHIFT_OWNER_BOT_STATE_KEY, {"pendingIssueByChat": {}}) return value if isinstance(value,` (стр. 7459)
+- `_cleanup_booking_reminder_deliveriesdef _cleanup_booking_reminder_deliveries(deliveries: dict[str, Any]) -> dict[str, str]: threshold = _now() - timedelta(days=14) cleaned: dict[str, str] = {} for key, value in deliv` (стр. 7469)
+- `_cleanup_return_reminder_deliveriesdef _cleanup_return_reminder_deliveries(deliveries: dict[str, Any]) -> dict[str, str]: threshold = _now() - timedelta(days=30) cleaned: dict[str, str] = {} for key, value in delive` (стр. 7489)
+- `_booking_client_reminder_messagedef _booking_client_reminder_message(booking: Booking) -> str: add_block = _additional_services_block(booking) return ( "Напоминание о записи\n" f"Услуга: {booking.service}{add_blo` (стр. 7509)
+- `_booking_worker_reminder_messagedef _booking_worker_reminder_message(booking: Booking, worker_name: str) -> str: add_block = _additional_services_block(booking) return ( f"Напоминание мастеру {worker_name}\n" f"К` (стр. 7531)
+- `_dispatch_booking_remindersdef _dispatch_booking_reminders( db: Session, *, target_date: str | None = None, force: bool = False,` (стр. 7553)
+- `_latest_completed_visits_querydef _latest_completed_visits_query(): # Как и раньше, выбираем одну запись по created_at, а дату самого визита # проверяем уже после отбора. Старый визит не должен заменить свежий.` (стр. 7839)
+- `_dispatch_return_visit_remindersdef _dispatch_return_visit_reminders(db: Session) -> int: reminder_state = _return_reminder_state(db) deliveries = reminder_state.get("deliveries") if not isinstance(deliveries, di` (стр. 7862)
+- `_shift_checklist_payloaddef _shift_checklist_payload(entry: dict[str, Any]) -> ShiftChecklistPayload: return ShiftChecklistPayload( id=str(entry.get("id") or ""), workerId=str(entry.get("workerId") or "")` (стр. 7946)
+- `_chemistry_stock_itemsdef _chemistry_stock_items(db: Session) -> list[StockItem]: return db.scalars( select(StockItem) .where(StockItem.category == "Химия") .order_by(StockItem.name.asc()) ).all()` (стр. 8000)
+- `_latest_shift_checklist_entrydef _latest_shift_checklist_entry( entries: list[dict[str, Any]], worker_id: str, phase: str` (стр. 8016)
+- `_clean_data_url_prefixdef _clean_data_url_prefix(data_url: str) -> str: return data_url.split(",", 1)[1] if "," in data_url else data_url` (стр. 8038)
+- `_decode_data_url_imagedef _decode_data_url_image(data_url: str) -> tuple[str, bytes]: raw = data_url.strip() if not raw.startswith("data:image/"):` (стр. 8046)
+- `_admin_shift_inspection_suppliesdef _admin_shift_inspection_supplies(db: Session) -> list[dict[str, Any]]: items = db.scalars( select(StockItem) .where(StockItem.category.in_(("Химия", "Расходники"))) .order_by(S` (стр. 8112)
+- `_admin_shift_inspection_payloaddef _admin_shift_inspection_payload( entry: dict[str, Any],` (стр. 8170)
+- `_admin_shift_captiondef _admin_shift_caption(entry: dict[str, Any]) -> str: checked_supplies = [ item.get("name") for item in entry.get("supplies", []) if isinstance(item, dict) and item.get("checked"` (стр. 8259)
+- `_admin_shift_owner_inline_keyboarddef _admin_shift_owner_inline_keyboard(inspection_id: str) -> dict[str, Any]: return { "inline_keyboard": [ [ { "text": "Подтвердить", "callback_data": f"shiftapprove:{inspection_i` (стр. 8311)
+- `_notify_owner_about_admin_shiftdef _notify_owner_about_admin_shift(db: Session, entry: dict[str, Any]) -> None: caption = _admin_shift_caption(entry) mime_type, photo_bytes = _decode_data_url_image( str(entry.ge` (стр. 8339)
+- `_apply_admin_shift_reviewdef _apply_admin_shift_review( db: Session, inspection_id: str, *, action: str, issue_note: str, owner_actor_id: str,` (стр. 8409)
+- `_serialize_state_datetimedef _serialize_state_datetime(value: datetime | None) -> str | None: if value is None: return None return _as_utc(value).isoformat()` (стр. 8529)
+- `_parse_state_datetimedef _parse_state_datetime(value: Any) -> datetime | None: if not value: return None if not isinstance(value, str):` (стр. 8541)
+- `_owner_database_reset_statedef _owner_database_reset_state(db: Session) -> dict[str, Any] | None: row = db.get(AppSetting, OWNER_DATABASE_RESET_SETTING_KEY) if row is None or not isinstance(row.value, dict):` (стр. 8563)
+- `_save_owner_database_reset_statedef _save_owner_database_reset_state( db: Session, value: dict[str, Any]` (стр. 8577)
+- `_clear_owner_database_reset_statedef _clear_owner_database_reset_state(db: Session) -> None: row = db.get(AppSetting, OWNER_DATABASE_RESET_SETTING_KEY) if row is not None: db.delete(row) db.flush()` (стр. 8589)
+- `_normalize_database_reset_phrasedef _normalize_database_reset_phrase(value: str) -> str: normalized = " ".join(value.replace("\n", " ").split()).strip().upper() return normalized.replace("Ё", "Е")` (стр. 8603)
+- `_owner_database_reset_previewdef _owner_database_reset_preview( db: Session,` (стр. 8613)
+- `_owner_database_reset_warningsdef _owner_database_reset_warnings( preview: OwnerDatabaseResetPreviewPayload,` (стр. 8667)
+- `_perform_owner_database_resetdef _perform_owner_database_reset(db: Session) -> None: db.execute(sa_delete(TelegramLinkCode)) db.execute(sa_delete(Notification)) db.execute(sa_delete(BookingWorker)) db.execute(` (стр. 8709)
+- `_dmy_keydef _dmy_key(col): return ( func.substr(col, 7, 4) .op("||")(func.substr(col, 4, 2)) .op("||")(func.substr(col, 1, 2)) )` (стр. 8959)
+- `_data_cleanup_resolve_perioddef _data_cleanup_resolve_period(payload: DataCleanupRequest): mode = (payload.mode or "range").strip() or "range" if mode not in ("range", "older_than"):` (стр. 8967)
+- `_data_cleanup_collectdef _data_cleanup_collect(db: Session, entities: list[str], period) -> dict[str, list[Any]]: mode, _dmy_from, _dmy_to, parsed_from, parsed_to, bound_a, bound_b = period result: dic` (стр. 9005)
+- `AsciiJSONResponse._range_filter_dmydef _range_filter_dmy(col): conds = [] if parsed_from or parsed_to: lower_iso = (parsed_from or date.min).strftime("%Y%m%d") upper_iso = (parsed_to or date.max).strftime("%Y%m%d") ` (стр. 9009)
+- `AsciiJSONResponse._older_filter_dmydef _older_filter_dmy(col, cutoff: date): iso = cutoff.strftime("%Y%m%d") return [_dmy_key(col) <= iso]` (стр. 9018)
+- `AsciiJSONResponse._created_at_in_scopedef _created_at_in_scope(created_at: datetime | None, fallback_dmy: str | None = None) -> bool: # Для payroll пробуем entry_date, иначе created_at. if fallback_dmy: try: d = parse_` (стр. 9165)
+- `_data_cleanup_labeldef _data_cleanup_label(entity: str, obj: Any) -> tuple[str, str]: try: if entity == "bookings": return (f"{getattr(obj, 'date', '')} {getattr(obj, 'time', '')} · {getattr(obj, 'se` (стр. 9208)
+- `_data_cleanup_preview_payloaddef _data_cleanup_preview_payload(db: Session, payload: DataCleanupRequest) -> DataCleanupPreviewPayload: period = _data_cleanup_resolve_period(payload) mode, dmy_from, dmy_to, _pa` (стр. 9235)
+- `_trash_get_entitydef _trash_get_entity(obj_type: str, entity_id: str, db: Session) -> Any | None: mapping = { "bookings": Booking, "clients": Client, "incomes": Income, "expenses": Expense, "piggy"` (стр. 9311)
+- `_trash_purge_expireddef _trash_purge_expired(db: Session) -> int: now = _now() expired = db.scalars( select(TrashItem).where( TrashItem.purged_at.is_(None), TrashItem.restored_at.is_(None), TrashItem.` (стр. 9328)
+- `_parse_datedef _parse_date(s: str) -> date | None: if "." in s: parts = s.split(".") try: return date(int(parts[2]), int(parts[1]), int(parts[0])) except (ValueError, IndexError):` (стр. 9721)
+- `_owner_export_filedef _owner_export_file( db: Session, actor_id: str, kind: str, segment: str = "all", date_from: str | None = None, date_to: str | None = None,` (стр. 9747)
+- `AsciiJSONResponse._in_rangedef _in_range(d: str | None) -> bool: if not d: return True parsed = _parse_date(d) if not parsed: return True if parsed_from and parsed < parsed_from: return False if parsed_to an` (стр. 9907)
+- `_live_piggy_transactionsdef _live_piggy_transactions( db: Session, *, types: Iterable[str] | None = None, start: date | None = None, end: date | None = None,` (стр. 10018)
+- `_transaction_bookingsdef _transaction_bookings(db: Session, transactions, bookings) -> dict[str, Booking]: """Движение и визит могут относиться к разным периодам.""" known = {b.id: b for b in bookings}` (стр. 10046)
+- `_piggy_bank_export_filedef _piggy_bank_export_file( db: Session, actor_id: str, date_from: str | None = None, date_to: str | None = None, resource_group: str | None = None,` (стр. 10055)
+- `_download_responsedef _download_response(export_file: GeneratedExport) -> Response: return Response( content=export_file.content, media_type=export_file.media_type, headers={ "Content-Disposition": ` (стр. 10123)
+- `class _PartialBroadcastError(Exception):` (стр. 10143)
+- `_PartialBroadcastError.__init__def __init__(self, payload: TelegramBroadcastPayload) -> None: super().__init__("partial broadcast failure") self.payload = payload` (стр. 10149)
+- `_partial_broadcast_error_handlerasync def _partial_broadcast_error_handler( request: Request, exc: _PartialBroadcastError` (стр. 10158)
+- `_send_export_to_telegramdef _send_export_to_telegram( db: Session, actor_id: str, export_file: GeneratedExport` (стр. 10197)
+- `_owner_summary_filesdef _owner_summary_files( db: Session, actor_id: str, period: str, segment: str` (стр. 10322)
+- `_send_owner_summary_reportdef _send_owner_summary_report( db: Session, actor_id: str, report: OwnerSummaryReport, export_file: GeneratedExport,` (стр. 10444)
+- `_booking_car_labeldef _booking_car_label(car: str | None, plate: str | None) -> str: car_value = (car or "").strip() or "Авто не указано" plate_value = (plate or "").strip() return f"{car_value}, {p` (стр. 10656)
+- `_admin_booking_notification_titledef _admin_booking_notification_title( client_name: str, car: str | None, plate: str | None` (стр. 10668)
+- `_booking_datetime_labeldef _booking_datetime_label(date: str | None, time: str | None) -> str: if not (date or "").strip():` (стр. 10680)
+- `_admin_booking_notification_textdef _admin_booking_notification_text( client_name: str, car: str | None, plate: str | None, date: str | None, time: str | None,` (стр. 10696)
+- `_additional_services_blockdef _additional_services_block(booking: Booking) -> str: """Форматирует блок доп. услуг для вставки в Telegram/внутренние сообщения.""" services = getattr(booking, "additional_serv` (стр. 10716)
+- `_booking_all_worker_idsdef _booking_all_worker_ids(booking: Booking) -> set[str]: """Все мастера записи: основная услуга + доп. услуги.""" ids: set[str] = {link.worker_id for link in (booking.worker_link` (стр. 10739)
 - ...ещё 195
 
 ### backend/app/migrations_extra.py (445 строк)
@@ -1378,7 +1382,7 @@ snapshot/
 - `downgradedef downgrade(version: str) -> None: """Downgrade отдельных версий не поддерживается. Рантайм-DDL (ADD COLUMN / backfill / CREATE INDEX) частично необратим без потери данных. Откат` (стр. 252)
 - `maindef main(argv: list[str]) -> int: from .database import engine as default_engine command = argv[1] if len(argv) > 1 else "plan" if command == "plan": print(json.dumps(plan(default_` (стр. 265)
 
-### backend/app/schemas.py (2968 строк)
+### backend/app/schemas.py (2970 строк)
 
 Классы и функции (270):
 
@@ -1483,105 +1487,105 @@ snapshot/
 - `class SessionPayload(BaseModel):` (стр. 1137)
 - `class IncomePayload(BaseModel):` (стр. 1150)
 - `class BootstrapPayload(BaseModel):` (стр. 1161)
-- `class ClientRegisterRequest(BaseModel):` (стр. 1181)
-- `ClientRegisterRequest.lift_profiledef lift_profile(cls, raw: Any) -> Any: if isinstance(raw, dict) and isinstance(raw.get("profile"), dict):` (стр. 1193)
-- `ClientRegisterRequest.validate_namedef validate_name(cls, value: str) -> str: if not value.strip():` (стр. 1202)
-- `ClientRegisterRequest.validate_phonedef validate_phone(cls, value: str) -> str: if not value.strip():` (стр. 1209)
-- `ClientRegisterRequest.validate_vehicledef validate_vehicle(self) -> ClientRegisterRequest: if self.plate.strip():` (стр. 1215)
-- `class ConsentRecordPayload(BaseModel):` (стр. 1221)
-- `class ConsentCheckResponse(BaseModel):` (стр. 1226)
-- `class StaffLinkRequest(BaseModel):` (стр. 1230)
-- `class SwitchRoleRequest(BaseModel):` (стр. 1235)
-- `class RolePreviewActor(BaseModel):` (стр. 1239)
-- `class RolePreviewOption(BaseModel):` (стр. 1248)
-- `class RolePreviewState(BaseModel):` (стр. 1255)
-- `class RolePreviewRequest(BaseModel):` (стр. 1272)
-- `_normalize_booking_datedef _normalize_booking_date(value: str) -> str: """Нормализует дату записи к канону ДД.ММ.ГГГГ. Принимает и ДД.ММ.ГГГГ, и ГГГГ-ММ-ДД (форматы, которые могут слать клиенты). Остальн` (стр. 1279)
-- `_normalize_booking_timedef _normalize_booking_time(value: str) -> str: """Normalize booking time to HH:MM (24h) canonical form. Empty allowed.""" v = value.strip() if not v: return "" m = re.fullmatch(r"` (стр. 1300)
-- `class BookingCreateRequest(BaseModel):` (стр. 1314)
-- `BookingCreateRequest.validate_datedef validate_date(cls, value: str) -> str: return _normalize_booking_date(value)` (стр. 1347)
-- `BookingCreateRequest.validate_timedef validate_time(cls, value: str) -> str: return _normalize_booking_time(value)` (стр. 1352)
-- `BookingCreateRequest.validate_client_namedef validate_client_name(cls, value: str) -> str: if not value.strip():` (стр. 1357)
-- `BookingCreateRequest.validate_client_phonedef validate_client_phone(cls, value: str) -> str: if not value.strip():` (стр. 1364)
-- `BookingCreateRequest.validate_vehicledef validate_vehicle(self) -> BookingCreateRequest: if self.car is not None and self.car.strip():` (стр. 1370)
-- `class AddBookingServiceRequest(BaseModel):` (стр. 1378)
-- `class BookingUpdateRequest(BaseModel):` (стр. 1385)
-- `BookingUpdateRequest.validate_cancel_reasondef validate_cancel_reason(cls, value: str | None) -> str | None: if value is None: return None value = value.strip() if value and value not in CANCEL_REASON_CODES: raise ValueErro` (стр. 1415)
-- `BookingUpdateRequest.validate_datedef validate_date(cls, value: str | None) -> str | None: if value is None: return None return _normalize_booking_date(value)` (стр. 1425)
-- `BookingUpdateRequest.validate_timedef validate_time(cls, value: str | None) -> str | None: if value is None: return None return _normalize_booking_time(value)` (стр. 1432)
-- `BookingUpdateRequest.validate_client_namedef validate_client_name(cls, value: str | None) -> str | None: if value is None: return None return normalize_person_name(value)` (стр. 1439)
-- `BookingUpdateRequest.validate_client_phonedef validate_client_phone(cls, value: str | None) -> str | None: if value is None: return None return normalize_phone(value)` (стр. 1446)
-- `BookingUpdateRequest.validate_vehicledef validate_vehicle(self) -> BookingUpdateRequest: if self.car is not None and not self.car.strip():` (стр. 1452)
-- `class ClientCardUpdateRequest(BaseModel):` (стр. 1465)
-- `ClientCardUpdateRequest.validate_namedef validate_name(cls, value: str | None) -> str | None: if value is None: return None return normalize_person_name(value)` (стр. 1483)
-- `ClientCardUpdateRequest.validate_phonedef validate_phone(cls, value: str | None) -> str | None: if value is None or not value.strip():` (стр. 1490)
-- `ClientCardUpdateRequest.validate_vehicledef validate_vehicle(self) -> ClientCardUpdateRequest: if self.car is not None and not self.car.strip():` (стр. 1496)
-- `class NotificationCreateRequest(BaseModel):` (стр. 1509)
-- `class ReadAllNotificationsRequest(BaseModel):` (стр. 1516)
-- `class WorkerBroadcastRequest(BaseModel):` (стр. 1520)
-- `class WorkerBroadcastResponse(BaseModel):` (стр. 1527)
-- `class StockItemCreateRequest(BaseModel):` (стр. 1534)
-- `class StockItemUpdateRequest(BaseModel):` (стр. 1543)
-- `class StockCategoryCreateRequest(BaseModel):` (стр. 1552)
-- `class StockCategoryUpdateRequest(BaseModel):` (стр. 1557)
-- `class StockWriteOffRequest(BaseModel):` (стр. 1562)
-- `class StockWriteOffPayload(BaseModel):` (стр. 1566)
-- `class IncomeCreateRequest(BaseModel):` (стр. 1584)
-- `IncomeCreateRequest.validate_sourcedef validate_source(cls, value: str) -> str: stripped = value.strip() if not stripped: raise ValueError("source не может быть пустым или состоять только из пробелов") return stripp` (стр. 1595)
-- `IncomeCreateRequest.validate_datedef validate_date(cls, value: str) -> str: parse_dmy(value) return value.strip()` (стр. 1603)
-- `class ExpenseCreateRequest(BaseModel):` (стр. 1608)
-- `ExpenseCreateRequest.validate_datedef validate_date(cls, value: str) -> str: parse_dmy(value) return value.strip()` (стр. 1622)
-- `class PenaltyCreateRequest(BaseModel):` (стр. 1627)
-- `class OwnerReminderDispatchRequest(BaseModel):` (стр. 1633)
-- `class OwnerReminderDispatchPayload(BaseModel):` (стр. 1638)
-- `class StaffLoginRequest(BaseModel):` (стр. 1646)
-- `class ChangePasswordRequest(BaseModel):` (стр. 1651)
-- `class OwnerDatabaseResetPreviewPayload(BaseModel):` (стр. 1656)
-- `class OwnerDatabaseResetStartRequest(BaseModel):` (стр. 1671)
-- `class OwnerDatabaseResetApproveRequest(BaseModel):` (стр. 1675)
-- `class OwnerDatabaseResetExecuteRequest(BaseModel):` (стр. 1681)
-- `class OwnerDatabaseResetStartPayload(BaseModel):` (стр. 1685)
-- `class OwnerDatabaseResetApprovePayload(BaseModel):` (стр. 1694)
-- `class OwnerDatabaseResetExecutePayload(BaseModel):` (стр. 1702)
-- `class ContentAboutPayload(BaseModel):` (стр. 1707)
-- `class ContentServicePayload(BaseModel):` (стр. 1713)
-- `class ContentWorksPayload(BaseModel):` (стр. 1724)
-- `class ContentStatsPayload(BaseModel):` (стр. 1730)
-- `class ContentTitlePayload(BaseModel):` (стр. 1735)
-- `ContentTitlePayload.to_full_titledef to_full_title(self) -> str: return f"{self.before}{self.highlight}{self.after}"` (стр. 1740)
-- `class ContentHeroPayload(BaseModel):` (стр. 1744)
-- `class ContentPayload(BaseModel):` (стр. 1760)
-- `class ContactPayload(BaseModel):` (стр. 1767)
-- `class ResetPasswordRequest(BaseModel):` (стр. 1774)
-- `class GenericMessage(BaseModel):` (стр. 1778)
-- `class TelegramDeliveryResult(BaseModel):` (стр. 1782)
-- `class TelegramBroadcastPayload(BaseModel):` (стр. 1788)
-- `class OwnerExportDeliveryPayload(BaseModel):` (стр. 1794)
-- `class ShiftAttendancePayload(BaseModel):` (стр. 1801)
-- `class ExpenseUpdateRequest(BaseModel):` (стр. 1812)
-- `ExpenseUpdateRequest.validate_titledef validate_title(cls, value: str | None) -> str | None: if value is None: return None stripped = value.strip() if not stripped: raise ValueError("title не может быть пустым или с` (стр. 1822)
-- `ExpenseUpdateRequest.validate_datedef validate_date(cls, value: str | None) -> str | None: if value is None: return None parse_dmy(value) return value.strip()` (стр. 1832)
-- `ExpenseUpdateRequest.require_at_least_one_fielddef require_at_least_one_field(self) -> ExpenseUpdateRequest: if all(v is None for v in [self.title, self.amount, self.category, self.date, self.note, self.resourceGroup]):` (стр. 1839)
-- `class IncomeUpdateRequest(BaseModel):` (стр. 1845)
-- `IncomeUpdateRequest.validate_sourcedef validate_source(cls, value: str | None) -> str | None: if value is None: return None stripped = value.strip() if not stripped: raise ValueError("source не может быть пустым или` (стр. 1854)
-- `IncomeUpdateRequest.validate_datedef validate_date(cls, value: str | None) -> str | None: if value is None: return None parse_dmy(value) return value.strip()` (стр. 1864)
-- `IncomeUpdateRequest.require_at_least_one_fielddef require_at_least_one_field(self) -> IncomeUpdateRequest: # Use model_fields_set to detect explicitly provided fields (including null). # This allows {"note": null} to pass as a` (стр. 1871)
-- `class PiggyBankTransactionPayload(BaseModel):` (стр. 1879)
-- `class _PiggyOperationRequest(BaseModel):` (стр. 1920)
-- `_PiggyOperationRequest.normalize_request_keydef normalize_request_key(cls, value: str | None) -> str | None: return (value or "").strip() or None` (стр. 1926)
-- `class PiggyBankWithdrawRequest(_PiggyOperationRequest):` (стр. 1930)
-- `PiggyBankWithdrawRequest.validate_datedef validate_date(cls, value: str) -> str: parse_dmy(value) return value.strip()` (стр. 1956)
-- `PiggyBankWithdrawRequest.validate_spent_by_namedef validate_spent_by_name(cls, value: str | None) -> str | None: if value is None: return None stripped = value.strip() return stripped or None` (стр. 1962)
-- `class PiggyBankAdjustRequest(_PiggyOperationRequest):` (стр. 1969)
-- `PiggyBankAdjustRequest.validate_datedef validate_date(cls, value: str) -> str: stripped = value.strip() if stripped: parse_dmy(stripped) return stripped` (стр. 1977)
-- `class PiggyBankDepositRequest(_PiggyOperationRequest):` (стр. 1984)
-- `PiggyBankDepositRequest.validate_datedef validate_date(cls, value: str) -> str: stripped = value.strip() if stripped: parse_dmy(stripped) return stripped` (стр. 1999)
-- `class PiggyBankRepayRequest(_PiggyOperationRequest):` (стр. 2006)
-- `PiggyBankRepayRequest.validate_datedef validate_date(cls, value: str) -> str: stripped = (value or "").strip() if stripped: parse_dmy(stripped) return stripped` (стр. 2021)
-- `class PiggyBankWashBreakdown(BaseModel):` (стр. 2028)
-- `class PiggyBankDetailingBreakdown(BaseModel):` (стр. 2045)
-- `class PiggyBankOwnPurchase(BaseModel):` (стр. 2060)
-- `class PiggyBankSpenderDebt(BaseModel):` (стр. 2068)
+- `class ClientRegisterRequest(BaseModel):` (стр. 1183)
+- `ClientRegisterRequest.lift_profiledef lift_profile(cls, raw: Any) -> Any: if isinstance(raw, dict) and isinstance(raw.get("profile"), dict):` (стр. 1195)
+- `ClientRegisterRequest.validate_namedef validate_name(cls, value: str) -> str: if not value.strip():` (стр. 1204)
+- `ClientRegisterRequest.validate_phonedef validate_phone(cls, value: str) -> str: if not value.strip():` (стр. 1211)
+- `ClientRegisterRequest.validate_vehicledef validate_vehicle(self) -> ClientRegisterRequest: if self.plate.strip():` (стр. 1217)
+- `class ConsentRecordPayload(BaseModel):` (стр. 1223)
+- `class ConsentCheckResponse(BaseModel):` (стр. 1228)
+- `class StaffLinkRequest(BaseModel):` (стр. 1232)
+- `class SwitchRoleRequest(BaseModel):` (стр. 1237)
+- `class RolePreviewActor(BaseModel):` (стр. 1241)
+- `class RolePreviewOption(BaseModel):` (стр. 1250)
+- `class RolePreviewState(BaseModel):` (стр. 1257)
+- `class RolePreviewRequest(BaseModel):` (стр. 1274)
+- `_normalize_booking_datedef _normalize_booking_date(value: str) -> str: """Нормализует дату записи к канону ДД.ММ.ГГГГ. Принимает и ДД.ММ.ГГГГ, и ГГГГ-ММ-ДД (форматы, которые могут слать клиенты). Остальн` (стр. 1281)
+- `_normalize_booking_timedef _normalize_booking_time(value: str) -> str: """Normalize booking time to HH:MM (24h) canonical form. Empty allowed.""" v = value.strip() if not v: return "" m = re.fullmatch(r"` (стр. 1302)
+- `class BookingCreateRequest(BaseModel):` (стр. 1316)
+- `BookingCreateRequest.validate_datedef validate_date(cls, value: str) -> str: return _normalize_booking_date(value)` (стр. 1349)
+- `BookingCreateRequest.validate_timedef validate_time(cls, value: str) -> str: return _normalize_booking_time(value)` (стр. 1354)
+- `BookingCreateRequest.validate_client_namedef validate_client_name(cls, value: str) -> str: if not value.strip():` (стр. 1359)
+- `BookingCreateRequest.validate_client_phonedef validate_client_phone(cls, value: str) -> str: if not value.strip():` (стр. 1366)
+- `BookingCreateRequest.validate_vehicledef validate_vehicle(self) -> BookingCreateRequest: if self.car is not None and self.car.strip():` (стр. 1372)
+- `class AddBookingServiceRequest(BaseModel):` (стр. 1380)
+- `class BookingUpdateRequest(BaseModel):` (стр. 1387)
+- `BookingUpdateRequest.validate_cancel_reasondef validate_cancel_reason(cls, value: str | None) -> str | None: if value is None: return None value = value.strip() if value and value not in CANCEL_REASON_CODES: raise ValueErro` (стр. 1417)
+- `BookingUpdateRequest.validate_datedef validate_date(cls, value: str | None) -> str | None: if value is None: return None return _normalize_booking_date(value)` (стр. 1427)
+- `BookingUpdateRequest.validate_timedef validate_time(cls, value: str | None) -> str | None: if value is None: return None return _normalize_booking_time(value)` (стр. 1434)
+- `BookingUpdateRequest.validate_client_namedef validate_client_name(cls, value: str | None) -> str | None: if value is None: return None return normalize_person_name(value)` (стр. 1441)
+- `BookingUpdateRequest.validate_client_phonedef validate_client_phone(cls, value: str | None) -> str | None: if value is None: return None return normalize_phone(value)` (стр. 1448)
+- `BookingUpdateRequest.validate_vehicledef validate_vehicle(self) -> BookingUpdateRequest: if self.car is not None and not self.car.strip():` (стр. 1454)
+- `class ClientCardUpdateRequest(BaseModel):` (стр. 1467)
+- `ClientCardUpdateRequest.validate_namedef validate_name(cls, value: str | None) -> str | None: if value is None: return None return normalize_person_name(value)` (стр. 1485)
+- `ClientCardUpdateRequest.validate_phonedef validate_phone(cls, value: str | None) -> str | None: if value is None or not value.strip():` (стр. 1492)
+- `ClientCardUpdateRequest.validate_vehicledef validate_vehicle(self) -> ClientCardUpdateRequest: if self.car is not None and not self.car.strip():` (стр. 1498)
+- `class NotificationCreateRequest(BaseModel):` (стр. 1511)
+- `class ReadAllNotificationsRequest(BaseModel):` (стр. 1518)
+- `class WorkerBroadcastRequest(BaseModel):` (стр. 1522)
+- `class WorkerBroadcastResponse(BaseModel):` (стр. 1529)
+- `class StockItemCreateRequest(BaseModel):` (стр. 1536)
+- `class StockItemUpdateRequest(BaseModel):` (стр. 1545)
+- `class StockCategoryCreateRequest(BaseModel):` (стр. 1554)
+- `class StockCategoryUpdateRequest(BaseModel):` (стр. 1559)
+- `class StockWriteOffRequest(BaseModel):` (стр. 1564)
+- `class StockWriteOffPayload(BaseModel):` (стр. 1568)
+- `class IncomeCreateRequest(BaseModel):` (стр. 1586)
+- `IncomeCreateRequest.validate_sourcedef validate_source(cls, value: str) -> str: stripped = value.strip() if not stripped: raise ValueError("source не может быть пустым или состоять только из пробелов") return stripp` (стр. 1597)
+- `IncomeCreateRequest.validate_datedef validate_date(cls, value: str) -> str: parse_dmy(value) return value.strip()` (стр. 1605)
+- `class ExpenseCreateRequest(BaseModel):` (стр. 1610)
+- `ExpenseCreateRequest.validate_datedef validate_date(cls, value: str) -> str: parse_dmy(value) return value.strip()` (стр. 1624)
+- `class PenaltyCreateRequest(BaseModel):` (стр. 1629)
+- `class OwnerReminderDispatchRequest(BaseModel):` (стр. 1635)
+- `class OwnerReminderDispatchPayload(BaseModel):` (стр. 1640)
+- `class StaffLoginRequest(BaseModel):` (стр. 1648)
+- `class ChangePasswordRequest(BaseModel):` (стр. 1653)
+- `class OwnerDatabaseResetPreviewPayload(BaseModel):` (стр. 1658)
+- `class OwnerDatabaseResetStartRequest(BaseModel):` (стр. 1673)
+- `class OwnerDatabaseResetApproveRequest(BaseModel):` (стр. 1677)
+- `class OwnerDatabaseResetExecuteRequest(BaseModel):` (стр. 1683)
+- `class OwnerDatabaseResetStartPayload(BaseModel):` (стр. 1687)
+- `class OwnerDatabaseResetApprovePayload(BaseModel):` (стр. 1696)
+- `class OwnerDatabaseResetExecutePayload(BaseModel):` (стр. 1704)
+- `class ContentAboutPayload(BaseModel):` (стр. 1709)
+- `class ContentServicePayload(BaseModel):` (стр. 1715)
+- `class ContentWorksPayload(BaseModel):` (стр. 1726)
+- `class ContentStatsPayload(BaseModel):` (стр. 1732)
+- `class ContentTitlePayload(BaseModel):` (стр. 1737)
+- `ContentTitlePayload.to_full_titledef to_full_title(self) -> str: return f"{self.before}{self.highlight}{self.after}"` (стр. 1742)
+- `class ContentHeroPayload(BaseModel):` (стр. 1746)
+- `class ContentPayload(BaseModel):` (стр. 1762)
+- `class ContactPayload(BaseModel):` (стр. 1769)
+- `class ResetPasswordRequest(BaseModel):` (стр. 1776)
+- `class GenericMessage(BaseModel):` (стр. 1780)
+- `class TelegramDeliveryResult(BaseModel):` (стр. 1784)
+- `class TelegramBroadcastPayload(BaseModel):` (стр. 1790)
+- `class OwnerExportDeliveryPayload(BaseModel):` (стр. 1796)
+- `class ShiftAttendancePayload(BaseModel):` (стр. 1803)
+- `class ExpenseUpdateRequest(BaseModel):` (стр. 1814)
+- `ExpenseUpdateRequest.validate_titledef validate_title(cls, value: str | None) -> str | None: if value is None: return None stripped = value.strip() if not stripped: raise ValueError("title не может быть пустым или с` (стр. 1824)
+- `ExpenseUpdateRequest.validate_datedef validate_date(cls, value: str | None) -> str | None: if value is None: return None parse_dmy(value) return value.strip()` (стр. 1834)
+- `ExpenseUpdateRequest.require_at_least_one_fielddef require_at_least_one_field(self) -> ExpenseUpdateRequest: if all(v is None for v in [self.title, self.amount, self.category, self.date, self.note, self.resourceGroup]):` (стр. 1841)
+- `class IncomeUpdateRequest(BaseModel):` (стр. 1847)
+- `IncomeUpdateRequest.validate_sourcedef validate_source(cls, value: str | None) -> str | None: if value is None: return None stripped = value.strip() if not stripped: raise ValueError("source не может быть пустым или` (стр. 1856)
+- `IncomeUpdateRequest.validate_datedef validate_date(cls, value: str | None) -> str | None: if value is None: return None parse_dmy(value) return value.strip()` (стр. 1866)
+- `IncomeUpdateRequest.require_at_least_one_fielddef require_at_least_one_field(self) -> IncomeUpdateRequest: # Use model_fields_set to detect explicitly provided fields (including null). # This allows {"note": null} to pass as a` (стр. 1873)
+- `class PiggyBankTransactionPayload(BaseModel):` (стр. 1881)
+- `class _PiggyOperationRequest(BaseModel):` (стр. 1922)
+- `_PiggyOperationRequest.normalize_request_keydef normalize_request_key(cls, value: str | None) -> str | None: return (value or "").strip() or None` (стр. 1928)
+- `class PiggyBankWithdrawRequest(_PiggyOperationRequest):` (стр. 1932)
+- `PiggyBankWithdrawRequest.validate_datedef validate_date(cls, value: str) -> str: parse_dmy(value) return value.strip()` (стр. 1958)
+- `PiggyBankWithdrawRequest.validate_spent_by_namedef validate_spent_by_name(cls, value: str | None) -> str | None: if value is None: return None stripped = value.strip() return stripped or None` (стр. 1964)
+- `class PiggyBankAdjustRequest(_PiggyOperationRequest):` (стр. 1971)
+- `PiggyBankAdjustRequest.validate_datedef validate_date(cls, value: str) -> str: stripped = value.strip() if stripped: parse_dmy(stripped) return stripped` (стр. 1979)
+- `class PiggyBankDepositRequest(_PiggyOperationRequest):` (стр. 1986)
+- `PiggyBankDepositRequest.validate_datedef validate_date(cls, value: str) -> str: stripped = value.strip() if stripped: parse_dmy(stripped) return stripped` (стр. 2001)
+- `class PiggyBankRepayRequest(_PiggyOperationRequest):` (стр. 2008)
+- `PiggyBankRepayRequest.validate_datedef validate_date(cls, value: str) -> str: stripped = (value or "").strip() if stripped: parse_dmy(stripped) return stripped` (стр. 2023)
+- `class PiggyBankWashBreakdown(BaseModel):` (стр. 2030)
+- `class PiggyBankDetailingBreakdown(BaseModel):` (стр. 2047)
+- `class PiggyBankOwnPurchase(BaseModel):` (стр. 2062)
+- `class PiggyBankSpenderDebt(BaseModel):` (стр. 2070)
 - ...ещё 70
 
 ### backend/app/security.py (122 строк)
@@ -3679,17 +3683,20 @@ snapshot/
 - `ServiceSettingsGuardsTests.test_preview_dop_uses_reference_service_settingsdef test_preview_dop_uses_reference_service_settings(self) -> None: from app.database import SessionLocal from app.models import Service token = self.login_staff("owner", "owner") ` (стр. 382)
 - `ServiceSettingsGuardsTests.test_snapshot_column_migration_adds_and_rerunsdef test_snapshot_column_migration_adds_and_reruns(self) -> None: import tempfile from pathlib import Path as _Path from sqlalchemy import inspect as sa_inspect from app.database i` (стр. 407)
 
-### backend/tests/test_session_queries.py (151 строк)
+### backend/tests/test_session_queries.py (221 строк)
 
-Классы и функции (7):
+Классы и функции (10):
 
 - `databasedef database(monkeypatch, tmp_path): monkeypatch.setattr("dotenv.load_dotenv", lambda *args, **kwargs: False) monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1") monkeypatch.delenv("` (стр. 11)
 - `add_bookingsdef add_bookings(database, first, count): app, engine = database with Session(engine) as db: for index in range(first, first + count):` (стр. 59)
-- `bootstrapdef bootstrap(database, role, actor=None): app, engine = database reads = [] with Session(engine) as db: @event.listens_for(db.connection(), "before_cursor_execute") def capture(co` (стр. 78)
+- `bootstrapdef bootstrap(database, role, actor=None, **options): app, engine = database reads = [] with Session(engine) as db: @event.listens_for(db.connection(), "before_cursor_execute") def` (стр. 78)
 - `capturedef capture(conn, cursor, statement, params, context, many): if statement.startswith("SELECT"):` (стр. 83)
 - `test_session_queries_do_not_grow_per_completed_bookingdef test_session_queries_do_not_grow_per_completed_booking(database, role): add_bookings(database, 0, 1) first, single = bootstrap(database, role) add_bookings(database, 1, 4) many` (стр. 94)
 - `test_client_reads_complaints_only_for_visible_assignmentsdef test_client_reads_complaints_only_for_visible_assignments(database): add_bookings(database, 0, 1) empty, no_bookings = bootstrap(database, "client", "empty") assert not empty.b` (стр. 130)
 - `test_extra_worker_sees_adjusted_percent_but_only_own_complaintsdef test_extra_worker_sees_adjusted_percent_but_only_own_complaints(database): add_bookings(database, 0, 1) extra_worker, _ = bootstrap(database, "worker", "other") assert extra_wo` (стр. 142)
+- `test_compact_dashboard_keeps_recent_future_and_unresolved_visitsdef test_compact_dashboard_keeps_recent_future_and_unresolved_visits(database, monkeypatch, role): app, engine = database monkeypatch.setattr(app, "_local_today", lambda: date(2026` (стр. 155)
+- `test_compact_other_roles_keep_visits_and_payroll_totalsdef test_compact_other_roles_keep_visits_and_payroll_totals(database, role): app, engine = database add_bookings(database, 0, 6) with Session(engine) as db: db.add(app.StockCategor` (стр. 187)
+- `payrolldef payroll(data): worker = data.staffProfile if role == "worker" else next(w for w in data.workers if w.id == "worker") return worker.payrollSummary` (стр. 211)
 
 ### backend/tests/test_slot_guards.py (574 строк)
 
@@ -4640,7 +4647,7 @@ snapshot/
 - `Toaster` (стр. 59)
 - `Icon` (стр. 76) — локальный
 
-### frontend/src/app/components/client/ClientApp.tsx (510 строк)
+### frontend/src/app/components/client/ClientApp.tsx (512 строк)
 
 - `NOOP` (стр. 19) — локальный
 - `UPCOMING_STATUSES` (стр. 21) — локальный
@@ -4649,51 +4656,52 @@ snapshot/
 - `serviceResourceGroup` (стр. 32) — локальный
 - `bookingBoxesForService` (стр. 36) — локальный
 - `ClientApp` (стр. 43)
-- `confirmKeyRef` (стр. 64) — локальный
-- `todayStart` (стр. 75) — локальный
-- `parsedSelectedDate` (стр. 86) — локальный
-- `nextAvailableDate` (стр. 88) — локальный
-- `parsedDate` (стр. 89) — локальный
-- `parsedSelectedDate` (стр. 113) — локальный
-- `loadAvailability` (стр. 121) — локальный
-- `durationMinutes` (стр. 124) — локальный
-- `nextSlots` (стр. 127) — локальный
-- `clientBookings` (стр. 160) — локальный
-- `upcomingBookings` (стр. 161) — локальный
-- `completedBookings` (стр. 162) — локальный
-- `totalSpent` (стр. 163) — локальный
-- `myNotifications` (стр. 164) — локальный
-- `unreadCount` (стр. 165) — локальный
-- `compatibleBoxes` (стр. 166) — локальный
-- `defaultBoxName` (стр. 167) — локальный
-- `selectedServiceIsBoxRental` (стр. 169) — локальный
-- `selectedServiceIsDetailing` (стр. 170) — локальный
-- `selectedDuration` (стр. 171) — локальный
-- `selectedPrice` (стр. 176) — локальный
-- `selectedDayDate` (стр. 181) — локальный
-- `selectedDaySchedule` (стр. 182) — локальный
-- `selectedDayWorkingHours` (стр. 185) — локальный
-- `bookingVehicles` (стр. 191) — локальный
-- `selectedBookingVehicle` (стр. 194) — локальный
-- `glass` (стр. 196) — локальный
-- `bg` (стр. 200) — локальный
-- `text` (стр. 201) — локальный
-- `sub` (стр. 202) — локальный
-- `primary` (стр. 203) — локальный
-- `selectedRentalSlot` (стр. 204) — локальный
-- `quotedPrice` (стр. 207) — локальный
-- `slotCards` (стр. 208) — локальный
-- `availableSlotCards` (стр. 209) — локальный
-- `occupiedSlotCards` (стр. 210) — локальный
-- `handleConfirmBooking` (стр. 212) — локальный
-- `nextAvailableDate` (стр. 218) — локальный
-- `parsedDate` (стр. 219) — локальный
-- `primaryVehicle` (стр. 226) — локальный
-- `booking` (стр. 227) — локальный
-- `handleCancelBooking` (стр. 255) — локальный
-- `mainBtnState` (стр. 259) — локальный
-- `navRef` (стр. 275) — локальный
-- `handleBack` (стр. 278) — локальный
+- `confirmKeyRef` (стр. 63) — локальный
+- `todayStart` (стр. 74) — локальный
+- `parsedSelectedDate` (стр. 85) — локальный
+- `nextAvailableDate` (стр. 87) — локальный
+- `parsedDate` (стр. 88) — локальный
+- `availabilityRef` (стр. 103) — локальный
+- `parsedSelectedDate` (стр. 114) — локальный
+- `loadAvailability` (стр. 122) — локальный
+- `durationMinutes` (стр. 126) — локальный
+- `nextSlots` (стр. 129) — локальный
+- `clientBookings` (стр. 162) — локальный
+- `upcomingBookings` (стр. 163) — локальный
+- `completedBookings` (стр. 164) — локальный
+- `totalSpent` (стр. 165) — локальный
+- `myNotifications` (стр. 166) — локальный
+- `unreadCount` (стр. 167) — локальный
+- `compatibleBoxes` (стр. 168) — локальный
+- `defaultBoxName` (стр. 169) — локальный
+- `selectedServiceIsBoxRental` (стр. 171) — локальный
+- `selectedServiceIsDetailing` (стр. 172) — локальный
+- `selectedDuration` (стр. 173) — локальный
+- `selectedPrice` (стр. 178) — локальный
+- `selectedDayDate` (стр. 183) — локальный
+- `selectedDaySchedule` (стр. 184) — локальный
+- `selectedDayWorkingHours` (стр. 187) — локальный
+- `bookingVehicles` (стр. 193) — локальный
+- `selectedBookingVehicle` (стр. 196) — локальный
+- `glass` (стр. 198) — локальный
+- `bg` (стр. 202) — локальный
+- `text` (стр. 203) — локальный
+- `sub` (стр. 204) — локальный
+- `primary` (стр. 205) — локальный
+- `selectedRentalSlot` (стр. 206) — локальный
+- `quotedPrice` (стр. 209) — локальный
+- `slotCards` (стр. 210) — локальный
+- `availableSlotCards` (стр. 211) — локальный
+- `occupiedSlotCards` (стр. 212) — локальный
+- `handleConfirmBooking` (стр. 214) — локальный
+- `nextAvailableDate` (стр. 220) — локальный
+- `parsedDate` (стр. 221) — локальный
+- `primaryVehicle` (стр. 228) — локальный
+- `booking` (стр. 229) — локальный
+- `handleCancelBooking` (стр. 257) — локальный
+- `mainBtnState` (стр. 261) — локальный
+- `navRef` (стр. 277) — локальный
+- `handleBack` (стр. 280) — локальный
 
 ### frontend/src/app/components/client/screens/BookingsScreen.tsx (136 строк)
 
@@ -4846,6 +4854,26 @@ snapshot/
 
 - `WorksPage` (стр. 8)
 
+### frontend/src/app/components/owner/bookingHistory.test.ts (49 строк)
+
+- `from` (стр. 6) — локальный
+- `bookings` (стр. 27) — локальный
+- `transactions` (стр. 28) — локальный
+- `visit` (стр. 39) — локальный
+- `result` (стр. 40) — локальный
+
+### frontend/src/app/components/owner/bookingHistory.ts (35 строк)
+
+- `needsEarlierBookings` (стр. 5)
+- `firstDay` (стр. 7) — локальный
+- `requested` (стр. 8) — локальный
+- `needsStatusHistory` (стр. 12)
+- `hasMissingPiggyBookings` (стр. 18)
+- `ids` (стр. 24) — локальный
+- `missing` (стр. 25) — локальный
+- `revenueDay` (стр. 30)
+- `completed` (стр. 31) — локальный
+
 ### frontend/src/app/components/owner/DepositPanel.tsx (1192 строк)
 
 - `toISODate` (стр. 23) — локальный
@@ -4957,208 +4985,208 @@ snapshot/
 - `totals` (стр. 145) — локальный
 - `isRealCard` (стр. 154) — локальный
 
-### frontend/src/app/components/owner/OwnerApp.tsx (14083 строк)
+### frontend/src/app/components/owner/OwnerApp.tsx (14140 строк)
 
-- `ContentEditor` (стр. 51) — локальный
-- `DepositPanel` (стр. 52) — локальный
-- `OwnerCleanupSection` (стр. 53) — локальный
-- `OwnerStockPage` (стр. 54) — локальный
-- `OwnerClientsScreen` (стр. 55) — локальный
-- `OwnerWalletScreen` (стр. 56) — локальный
-- `OwnerPiggyBankScreen` (стр. 57) — локальный
-- `OutsourcersPage` (стр. 58) — локальный
-- `MoneyRecalcCard` (стр. 59) — локальный
-- `stockCategoryIdsWithDescendants` (стр. 62) — локальный
-- `map` (стр. 63) — локальный
-- `queue` (стр. 66) — локальный
-- `visited` (стр. 67) — локальный
-- `sumDayRevenue` (стр. 82) — локальный
-- `amounts` (стр. 83) — локальный
-- `RevenuePaymentBreakdown` (стр. 94) — локальный
-- `mainServicePay` (стр. 208) — локальный
-- `extra` (стр. 209) — локальный
-- `piggyDepositDraft` (стр. 214) — локальный
-- `editableOwnerShares` (стр. 221) — локальный
-- `paid` (стр. 224) — локальный
-- `pending` (стр. 225) — локальный
-- `previous` (стр. 228) — локальный
-- `EXPENSE_CATEGORIES` (стр. 417) — локальный
-- `STOCK_UNITS` (стр. 428) — локальный
-- `SERVICE_TYPE_OPTIONS` (стр. 429) — локальный
-- `ownerBookingStatusRequiresScheduledSlot` (стр. 440) — локальный
-- `employeeRoleLabel` (стр. 443) — локальный
-- `ownerServiceResourceGroup` (стр. 449) — локальный
-- `ownerBookingBoxes` (стр. 453) — локальный
-- `ownerLocationLabel` (стр. 461) — локальный
-- `parseOwnerBookingMinutes` (стр. 465) — локальный
-- `match` (стр. 466) — локальный
-- `hours` (стр. 468) — локальный
-- `minutes` (стр. 469) — локальный
-- `formatSlotMinutesLabel` (стр. 474) — локальный
-- `safe` (стр. 475) — локальный
-- `dayShift` (стр. 476) — локальный
-- `minutesOfDay` (стр. 477) — локальный
-- `label` (стр. 478) — локальный
-- `OWNER_CALENDAR_WEEKDAYS` (стр. 482) — локальный
-- `OWNER_CALENDAR_MONTHS` (стр. 483) — локальный
-- `OWNER_CALENDAR_DEFAULT_OPEN` (стр. 487) — локальный
-- `OWNER_CALENDAR_DEFAULT_CLOSE` (стр. 488) — локальный
-- `ownerScheduleTimeToMinutes` (стр. 490) — локальный
-- `ownerMonthTitle` (стр. 494) — локальный
-- `ownerBuildMonthCells` (стр. 498) — локальный
-- `year` (стр. 499) — локальный
-- `month` (стр. 500) — локальный
-- `first` (стр. 501) — локальный
-- `offset` (стр. 502) — локальный
-- `daysInMonth` (стр. 503) — локальный
-- `date` (стр. 509) — локальный
-- `ownerCalendarDayHours` (стр. 518) — локальный
-- `parsedDate` (стр. 519) — локальный
-- `daySchedule` (стр. 523) — локальный
-- `open` (стр. 527) — локальный
-- `close` (стр. 528) — локальный
-- `OWNER_CALENDAR_LOAD_COLORS` (стр. 532) — локальный
-- `ownerCalendarLoadTone` (стр. 538) — локальный
-- `ratio` (стр. 540) — локальный
-- `ownerGroupBookingsByHour` (стр. 550) — локальный
-- `timed` (стр. 555) — локальный
-- `hourLabel` (стр. 558) — локальный
-- `slotEnd` (стр. 559) — локальный
-- `slotBookings` (стр. 560) — локальный
-- `start` (стр. 562) — локальный
-- `ownerOpenBookingDetail` (стр. 574) — локальный
-- `ownerBookingBlocksBox` (стр. 583) — локальный
-- `nextStart` (стр. 586) — локальный
-- `existingStart` (стр. 587) — локальный
-- `nextEnd` (стр. 589) — локальный
-- `existingEnd` (стр. 590) — локальный
-- `ownerPickDefaultBookingBox` (стр. 594) — локальный
-- `resourceGroup` (стр. 603) — локальный
-- `preferred` (стр. 604) — локальный
-- `fallback` (стр. 605) — локальный
-- `candidates` (стр. 606) — локальный
-- `serviceResourceGroupForCategory` (стр. 611) — локальный
-- `numberInputValue` (стр. 615) — локальный
-- `defaultPiggyGroup` (стр. 631) — локальный
-- `rg` (стр. 632) — локальный
-- `ORDER_STEPS` (стр. 637) — локальный
-- `serviceMoneySummary` (стр. 659) — локальный
-- `piggyTargetLabel` (стр. 660) — локальный
-- `master` (стр. 664) — локальный
-- `piggy` (стр. 669) — локальный
-- `owners` (стр. 680) — локальный
-- `previewServiceSplit` (стр. 688) — локальный
-- `materials` (стр. 693) — локальный
-- `net` (стр. 694) — локальный
-- `order` (стр. 695) — локальный
-- `pipeline` (стр. 696) — локальный
-- `piggyType` (стр. 697) — локальный
-- `computeMaster` (стр. 704) — локальный
-- `cap` (стр. 706) — локальный
-- `computePiggy` (стр. 715) — локальный
-- `grp` (стр. 720) — локальный
-- `m` (стр. 728) — локальный
-- `p` (стр. 730) — локальный
-- `afterMasterPiggy` (стр. 735) — локальный
-- `m` (стр. 754) — локальный
-- `p` (стр. 758) — локальный
-- `claimed` (стр. 763) — локальный
-- `numberFromInput` (стр. 789) — локальный
-- `parseDecimalInput` (стр. 794) — локальный
-- `normalized` (стр. 795) — локальный
-- `parsed` (стр. 796) — локальный
-- `isValidAmountInput` (стр. 800) — локальный
-- `n` (стр. 801) — локальный
-- `toISODate` (стр. 805) — локальный
-- `parsed` (стр. 806) — локальный
-- `y` (стр. 808) — локальный
-- `m` (стр. 809) — локальный
-- `d` (стр. 810) — локальный
-- `TIME_SLOTS` (стр. 814) — локальный
-- `h` (стр. 815) — локальный
-- `m` (стр. 816) — локальный
-- `OwnerPayoutSection` (стр. 825) — локальный
-- `confirmed` (стр. 838) — локальный
-- `selected` (стр. 840) — локальный
-- `recipients` (стр. 841) — локальный
-- `others` (стр. 842) — локальный
-- `showOthers` (стр. 843) — локальный
-- `weights` (стр. 844) — локальный
-- `total` (стр. 850) — локальный
-- `save` (стр. 851) — локальный
-- `body` (стр. 855) — локальный
-- `result` (стр. 860) — локальный
-- `w` (стр. 888) — локальный
-- `share` (стр. 889) — локальный
-- `OwnerApp` (стр. 939)
-- `isAccountant` (стр. 1009) — локальный
-- `modalMaxHeight` (стр. 1010) — локальный
-- `financeRoleTitle` (стр. 1011) — локальный
-- `financeNotificationRole` (стр. 1012) — локальный
-- `visibleKpiBookings` (стр. 1036) — локальный
-- `piggyAdjustDateValid` (стр. 1077) — локальный
-- `piggyAdjustBalance` (стр. 1078) — локальный
-- `piggyAdjustBalanceLabel` (стр. 1079) — локальный
-- `piggyAdjustNewBalance` (стр. 1080) — локальный
-- `piggyAdjustPurpose` (стр. 1081) — локальный
-- `now` (стр. 1088) — локальный
-- `dayOfWeek` (стр. 1089) — локальный
-- `diffToSaturday` (стр. 1090) — локальный
-- `weekSaturday` (стр. 1091) — локальный
-- `weekFriday` (стр. 1094) — локальный
-- `weekStart` (стр. 1097) — локальный
-- `weekEnd` (стр. 1098) — локальный
-- `reportDateFrom` (стр. 1099) — локальный
-- `reportDateTo` (стр. 1100) — локальный
-- `newPayRequestId` (стр. 1113) — локальный
-- `piggyWithdrawRequestIdRef` (стр. 1122) — локальный
-- `piggyAdjustRequestIdRef` (стр. 1124) — локальный
-- `piggyDepositRequestIdRef` (стр. 1125) — локальный
-- `expenseRequestId` (стр. 1131) — локальный
-- `incomeRequestId` (стр. 1132) — локальный
-- `bonusRequestId` (стр. 1178) — локальный
-- `fineRequestId` (стр. 1179) — локальный
-- `deductionRequestId` (стр. 1180) — локальный
-- `repayRequestId` (стр. 1181) — локальный
-- `salaryBookingsRef` (стр. 1197) — локальный
-- `salaryPayoutRef` (стр. 1198) — локальный
-- `salaryHistoryRef` (стр. 1199) — локальный
-- `flashSalaryForm` (стр. 1201) — локальный
-- `el` (стр. 1204) — локальный
-- `input` (стр. 1207) — локальный
-- `outsourcersApi` (стр. 1217) — локальный
-- `payrollPath` (стр. 1223) — локальный
-- `ownerSalaryLoading` (стр. 1234) — локальный
-- `salaryLoading` (стр. 1239) — локальный
-- `visibleSalaryBookings` (стр. 1240) — локальный
-- `historyRequestId` (стр. 1275) — локальный
-- `today` (стр. 1372) — локальный
-- `previewDraftRef` (стр. 1401) — локальный
-- `simDraftRef` (стр. 1402) — локальный
-- `addSimDop` (стр. 1415) — локальный
-- `patchSimDop` (стр. 1420) — локальный
-- `removeSimDop` (стр. 1422) — локальный
-- `pd` (стр. 1425) — локальный
-- `sd` (стр. 1430) — локальный
-- `t` (стр. 1436) — локальный
-- `clearOwnerResetFlow` (стр. 1551) — локальный
-- `nextBoxes` (стр. 1574) — локальный
-- `handlePayOwnerSalary` (стр. 1612) — локальный
-- `amount` (стр. 1613) — локальный
-- `handleToggleOwnerMasterRole` (стр. 1646) — локальный
-- `piggyVisible` (стр. 1661) — локальный
-- `piggyFrom` (стр. 1664) — локальный
-- `piggyTo` (стр. 1665) — локальный
-- `piggyBankBalance` (стр. 1668) — локальный
-- `piggyBankTxs` (стр. 1669) — локальный
-- `walletOpen` (стр. 1673) — локальный
-- `reloadFinance` (стр. 1678) — локальный
-- `reloadBudgetAfterTransaction` (стр. 1684) — локальный
-- `handlePiggyWithdraw` (стр. 1692) — локальный
-- `f` (стр. 1693) — локальный
-- `amount` (стр. 1696) — локальный
-- `buyerLabel` (стр. 1727) — локальный
-- `segmentLabel` (стр. 1730) — локальный
+- `ContentEditor` (стр. 52) — локальный
+- `DepositPanel` (стр. 53) — локальный
+- `OwnerCleanupSection` (стр. 54) — локальный
+- `OwnerStockPage` (стр. 55) — локальный
+- `OwnerClientsScreen` (стр. 56) — локальный
+- `OwnerWalletScreen` (стр. 57) — локальный
+- `OwnerPiggyBankScreen` (стр. 58) — локальный
+- `OutsourcersPage` (стр. 59) — локальный
+- `MoneyRecalcCard` (стр. 60) — локальный
+- `stockCategoryIdsWithDescendants` (стр. 63) — локальный
+- `map` (стр. 64) — локальный
+- `queue` (стр. 67) — локальный
+- `visited` (стр. 68) — локальный
+- `BookingHistoryNotice` (стр. 83) — локальный
+- `sumDayRevenue` (стр. 114) — локальный
+- `amounts` (стр. 115) — локальный
+- `RevenuePaymentBreakdown` (стр. 126) — локальный
+- `mainServicePay` (стр. 240) — локальный
+- `extra` (стр. 241) — локальный
+- `piggyDepositDraft` (стр. 246) — локальный
+- `editableOwnerShares` (стр. 253) — локальный
+- `paid` (стр. 256) — локальный
+- `pending` (стр. 257) — локальный
+- `previous` (стр. 260) — локальный
+- `EXPENSE_CATEGORIES` (стр. 449) — локальный
+- `STOCK_UNITS` (стр. 460) — локальный
+- `SERVICE_TYPE_OPTIONS` (стр. 461) — локальный
+- `ownerBookingStatusRequiresScheduledSlot` (стр. 472) — локальный
+- `employeeRoleLabel` (стр. 475) — локальный
+- `ownerServiceResourceGroup` (стр. 481) — локальный
+- `ownerBookingBoxes` (стр. 485) — локальный
+- `ownerLocationLabel` (стр. 493) — локальный
+- `parseOwnerBookingMinutes` (стр. 497) — локальный
+- `match` (стр. 498) — локальный
+- `hours` (стр. 500) — локальный
+- `minutes` (стр. 501) — локальный
+- `formatSlotMinutesLabel` (стр. 506) — локальный
+- `safe` (стр. 507) — локальный
+- `dayShift` (стр. 508) — локальный
+- `minutesOfDay` (стр. 509) — локальный
+- `label` (стр. 510) — локальный
+- `OWNER_CALENDAR_WEEKDAYS` (стр. 514) — локальный
+- `OWNER_CALENDAR_MONTHS` (стр. 515) — локальный
+- `OWNER_CALENDAR_DEFAULT_OPEN` (стр. 519) — локальный
+- `OWNER_CALENDAR_DEFAULT_CLOSE` (стр. 520) — локальный
+- `ownerScheduleTimeToMinutes` (стр. 522) — локальный
+- `ownerMonthTitle` (стр. 526) — локальный
+- `ownerBuildMonthCells` (стр. 530) — локальный
+- `year` (стр. 531) — локальный
+- `month` (стр. 532) — локальный
+- `first` (стр. 533) — локальный
+- `offset` (стр. 534) — локальный
+- `daysInMonth` (стр. 535) — локальный
+- `date` (стр. 541) — локальный
+- `ownerCalendarDayHours` (стр. 550) — локальный
+- `parsedDate` (стр. 551) — локальный
+- `daySchedule` (стр. 555) — локальный
+- `open` (стр. 559) — локальный
+- `close` (стр. 560) — локальный
+- `OWNER_CALENDAR_LOAD_COLORS` (стр. 564) — локальный
+- `ownerCalendarLoadTone` (стр. 570) — локальный
+- `ratio` (стр. 572) — локальный
+- `ownerGroupBookingsByHour` (стр. 582) — локальный
+- `timed` (стр. 587) — локальный
+- `hourLabel` (стр. 590) — локальный
+- `slotEnd` (стр. 591) — локальный
+- `slotBookings` (стр. 592) — локальный
+- `start` (стр. 594) — локальный
+- `ownerOpenBookingDetail` (стр. 606) — локальный
+- `ownerBookingBlocksBox` (стр. 615) — локальный
+- `nextStart` (стр. 618) — локальный
+- `existingStart` (стр. 619) — локальный
+- `nextEnd` (стр. 621) — локальный
+- `existingEnd` (стр. 622) — локальный
+- `ownerPickDefaultBookingBox` (стр. 626) — локальный
+- `resourceGroup` (стр. 635) — локальный
+- `preferred` (стр. 636) — локальный
+- `fallback` (стр. 637) — локальный
+- `candidates` (стр. 638) — локальный
+- `serviceResourceGroupForCategory` (стр. 643) — локальный
+- `numberInputValue` (стр. 647) — локальный
+- `defaultPiggyGroup` (стр. 663) — локальный
+- `rg` (стр. 664) — локальный
+- `ORDER_STEPS` (стр. 669) — локальный
+- `serviceMoneySummary` (стр. 691) — локальный
+- `piggyTargetLabel` (стр. 692) — локальный
+- `master` (стр. 696) — локальный
+- `piggy` (стр. 701) — локальный
+- `owners` (стр. 712) — локальный
+- `previewServiceSplit` (стр. 720) — локальный
+- `materials` (стр. 725) — локальный
+- `net` (стр. 726) — локальный
+- `order` (стр. 727) — локальный
+- `pipeline` (стр. 728) — локальный
+- `piggyType` (стр. 729) — локальный
+- `computeMaster` (стр. 736) — локальный
+- `cap` (стр. 738) — локальный
+- `computePiggy` (стр. 747) — локальный
+- `grp` (стр. 752) — локальный
+- `m` (стр. 760) — локальный
+- `p` (стр. 762) — локальный
+- `afterMasterPiggy` (стр. 767) — локальный
+- `m` (стр. 786) — локальный
+- `p` (стр. 790) — локальный
+- `claimed` (стр. 795) — локальный
+- `numberFromInput` (стр. 821) — локальный
+- `parseDecimalInput` (стр. 826) — локальный
+- `normalized` (стр. 827) — локальный
+- `parsed` (стр. 828) — локальный
+- `isValidAmountInput` (стр. 832) — локальный
+- `n` (стр. 833) — локальный
+- `toISODate` (стр. 837) — локальный
+- `parsed` (стр. 838) — локальный
+- `y` (стр. 840) — локальный
+- `m` (стр. 841) — локальный
+- `d` (стр. 842) — локальный
+- `TIME_SLOTS` (стр. 846) — локальный
+- `h` (стр. 847) — локальный
+- `m` (стр. 848) — локальный
+- `OwnerPayoutSection` (стр. 857) — локальный
+- `confirmed` (стр. 870) — локальный
+- `selected` (стр. 872) — локальный
+- `recipients` (стр. 873) — локальный
+- `others` (стр. 874) — локальный
+- `showOthers` (стр. 875) — локальный
+- `weights` (стр. 876) — локальный
+- `total` (стр. 882) — локальный
+- `save` (стр. 883) — локальный
+- `body` (стр. 887) — локальный
+- `result` (стр. 892) — локальный
+- `w` (стр. 920) — локальный
+- `share` (стр. 921) — локальный
+- `OwnerApp` (стр. 971)
+- `isAccountant` (стр. 1042) — локальный
+- `modalMaxHeight` (стр. 1043) — локальный
+- `financeRoleTitle` (стр. 1044) — локальный
+- `financeNotificationRole` (стр. 1045) — локальный
+- `piggyAdjustDateValid` (стр. 1109) — локальный
+- `piggyAdjustBalance` (стр. 1110) — локальный
+- `piggyAdjustBalanceLabel` (стр. 1111) — локальный
+- `piggyAdjustNewBalance` (стр. 1112) — локальный
+- `piggyAdjustPurpose` (стр. 1113) — локальный
+- `now` (стр. 1120) — локальный
+- `dayOfWeek` (стр. 1121) — локальный
+- `diffToSaturday` (стр. 1122) — локальный
+- `weekSaturday` (стр. 1123) — локальный
+- `weekFriday` (стр. 1126) — локальный
+- `weekStart` (стр. 1129) — локальный
+- `weekEnd` (стр. 1130) — локальный
+- `reportDateFrom` (стр. 1131) — локальный
+- `reportDateTo` (стр. 1132) — локальный
+- `newPayRequestId` (стр. 1145) — локальный
+- `piggyWithdrawRequestIdRef` (стр. 1154) — локальный
+- `piggyAdjustRequestIdRef` (стр. 1156) — локальный
+- `piggyDepositRequestIdRef` (стр. 1157) — локальный
+- `expenseRequestId` (стр. 1163) — локальный
+- `incomeRequestId` (стр. 1164) — локальный
+- `bonusRequestId` (стр. 1210) — локальный
+- `fineRequestId` (стр. 1211) — локальный
+- `deductionRequestId` (стр. 1212) — локальный
+- `repayRequestId` (стр. 1213) — локальный
+- `salaryBookingsRef` (стр. 1229) — локальный
+- `salaryPayoutRef` (стр. 1230) — локальный
+- `salaryHistoryRef` (стр. 1231) — локальный
+- `flashSalaryForm` (стр. 1233) — локальный
+- `el` (стр. 1236) — локальный
+- `input` (стр. 1239) — локальный
+- `outsourcersApi` (стр. 1249) — локальный
+- `payrollPath` (стр. 1255) — локальный
+- `ownerSalaryLoading` (стр. 1266) — локальный
+- `salaryLoading` (стр. 1271) — локальный
+- `visibleSalaryBookings` (стр. 1272) — локальный
+- `historyRequestId` (стр. 1307) — локальный
+- `today` (стр. 1404) — локальный
+- `previewDraftRef` (стр. 1433) — локальный
+- `simDraftRef` (стр. 1434) — локальный
+- `addSimDop` (стр. 1447) — локальный
+- `patchSimDop` (стр. 1452) — локальный
+- `removeSimDop` (стр. 1454) — локальный
+- `pd` (стр. 1457) — локальный
+- `sd` (стр. 1462) — локальный
+- `t` (стр. 1468) — локальный
+- `clearOwnerResetFlow` (стр. 1583) — локальный
+- `nextBoxes` (стр. 1606) — локальный
+- `handlePayOwnerSalary` (стр. 1644) — локальный
+- `amount` (стр. 1645) — локальный
+- `handleToggleOwnerMasterRole` (стр. 1678) — локальный
+- `piggyVisible` (стр. 1693) — локальный
+- `piggyFrom` (стр. 1696) — локальный
+- `piggyTo` (стр. 1697) — локальный
+- `piggyBankBalance` (стр. 1700) — локальный
+- `piggyBankTxs` (стр. 1701) — локальный
+- `walletOpen` (стр. 1705) — локальный
+- `reloadFinance` (стр. 1710) — локальный
+- `reloadBudgetAfterTransaction` (стр. 1716) — локальный
+- `handlePiggyWithdraw` (стр. 1724) — локальный
+- `f` (стр. 1725) — локальный
+- `amount` (стр. 1728) — локальный
+- `buyerLabel` (стр. 1759) — локальный
+- `segmentLabel` (стр. 1762) — локальный
 
 ### frontend/src/app/components/owner/OwnerCleanupSection.tsx (498 строк)
 
@@ -5457,25 +5485,29 @@ snapshot/
 
 - `EmptyState` (стр. 7)
 
-### frontend/src/app/components/shared/OutsourcerFields.tsx (226 строк)
+### frontend/src/app/components/shared/OutsourcerFields.tsx (251 строк)
 
 - `useOutsourcers` (стр. 13)
-- `reload` (стр. 15) — локальный
-- `create` (стр. 21) — локальный
-- `created` (стр. 22) — локальный
-- `OutsourcerFields` (стр. 43)
-- `options` (стр. 49) — локальный
-- `left` (стр. 50) — локальный
-- `handleCreate` (стр. 52) — локальный
-- `name` (стр. 53) — локальный
-- `created` (стр. 57) — локальный
-- `BookingOutsourceEditor` (стр. 137)
-- `additionalTotal` (стр. 143) — локальный
-- `mainPrice` (стр. 146) — локальный
-- `name` (стр. 147) — локальный
-- `open` (стр. 149) — локальный
-- `save` (стр. 156) — локальный
-- `invalid` (стр. 188) — локальный
+- `request` (стр. 17) — локальный
+- `reload` (стр. 18) — локальный
+- `next` (стр. 20) — локальный
+- `ensureLoaded` (стр. 32) — локальный
+- `create` (стр. 35) — локальный
+- `created` (стр. 36) — локальный
+- `OutsourcerFields` (стр. 57)
+- `options` (стр. 64) — локальный
+- `left` (стр. 65) — локальный
+- `handleCreate` (стр. 67) — локальный
+- `name` (стр. 68) — локальный
+- `created` (стр. 72) — локальный
+- `BookingOutsourceEditor` (стр. 156)
+- `additionalTotal` (стр. 162) — локальный
+- `mainPrice` (стр. 165) — локальный
+- `missingName` (стр. 169) — локальный
+- `name` (стр. 170) — локальный
+- `open` (стр. 174) — локальный
+- `save` (стр. 181) — локальный
+- `invalid` (стр. 213) — локальный
 
 ### frontend/src/app/components/shared/RolePreviewSwitcher.tsx (242 строк)
 
@@ -5784,208 +5816,243 @@ snapshot/
 
 - `REFERRAL_SOURCES` (стр. 1)
 
-### frontend/src/app/context/AppContext.tsx (2286 строк)
+### frontend/src/app/context/AppContext.tsx (2306 строк)
 
-- `newClientRequestId` (стр. 278)
-- `g` (стр. 279) — локальный
-- `EMPTY_CONTENT` (стр. 1013)
-- `timeToMinutes` (стр. 1035) — локальный
-- `minutesToTime` (стр. 1042) — локальный
-- `hours` (стр. 1043) — локальный
-- `minutes` (стр. 1044) — локальный
-- `buildTimeSlots` (стр. 1048) — локальный
-- `timeRangesOverlap` (стр. 1056) — локальный
-- `AppContext` (стр. 1060) — локальный
-- `normalizeWorker` (стр. 1062) — локальный
-- `normalizeBootstrap` (стр. 1076) — локальный
-- `checkConsent` (стр. 1100) — локальный
-- `response` (стр. 1101) — локальный
-- `AppProvider` (стр. 1105)
-- `THEME_OVERRIDE_KEY` (стр. 1114) — локальный
-- `readThemeOverride` (стр. 1115) — локальный
-- `raw` (стр. 1117) — локальный
-- `writeThemeOverride` (стр. 1123) — локальный
-- `override` (стр. 1132) — локальный
-- `upcomingDates` (стр. 1153) — локальный
-- `todayLabel` (стр. 1154) — локальный
-- `tomorrowLabel` (стр. 1155) — локальный
-- `applyBootstrap` (стр. 1157) — локальный
-- `normalized` (стр. 1158) — локальный
-- `refreshBootstrap` (стр. 1188) — локальный
-- `bootstrap` (стр. 1189) — локальный
-- `startRolePreview` (стр. 1193) — локальный
-- `bootstrap` (стр. 1197) — локальный
-- `stopRolePreview` (стр. 1210) — локальный
+- `newClientRequestId` (стр. 279)
+- `g` (стр. 280) — локальный
+- `EMPTY_CONTENT` (стр. 1017)
+- `timeToMinutes` (стр. 1039) — локальный
+- `minutesToTime` (стр. 1046) — локальный
+- `hours` (стр. 1047) — локальный
+- `minutes` (стр. 1048) — локальный
+- `buildTimeSlots` (стр. 1052) — локальный
+- `timeRangesOverlap` (стр. 1060) — локальный
+- `AppContext` (стр. 1064) — локальный
+- `normalizeWorker` (стр. 1066) — локальный
+- `normalizeBookings` (стр. 1080) — локальный
+- `normalizeBootstrap` (стр. 1091) — локальный
+- `checkConsent` (стр. 1108) — локальный
+- `response` (стр. 1109) — локальный
+- `AppProvider` (стр. 1113)
+- `THEME_OVERRIDE_KEY` (стр. 1122) — локальный
+- `readThemeOverride` (стр. 1123) — локальный
+- `raw` (стр. 1125) — локальный
+- `writeThemeOverride` (стр. 1131) — локальный
+- `override` (стр. 1140) — локальный
+- `upcomingDates` (стр. 1162) — локальный
+- `todayLabel` (стр. 1163) — локальный
+- `tomorrowLabel` (стр. 1164) — локальный
+- `applyBootstrap` (стр. 1166) — локальный
+- `normalized` (стр. 1167) — локальный
+- `startRolePreview` (стр. 1210) — локальный
 - `bootstrap` (стр. 1214) — локальный
-- `handleError` (стр. 1227) — локальный
-- `message` (стр. 1228) — локальный
-- `restoreSession` (стр. 1233) — локальный
-- `bootstrap` (стр. 1235) — локальный
-- `refreshActiveSessions` (стр. 1244) — локальный
-- `applyTelegramTheme` (стр. 1248) — локальный
-- `root` (стр. 1252) — локальный
-- `theme` (стр. 1253) — локальный
-- `cssVar` (стр. 1256) — локальный
-- `tg` (стр. 1263) — локальный
-- `logout` (стр. 1280) — локальный
-- `loginClient` (стр. 1306) — локальный
-- `bootstrap` (стр. 1310) — локальный
-- `linkStaff` (стр. 1324) — локальный
+- `stopRolePreview` (стр. 1227) — локальный
+- `bootstrap` (стр. 1231) — локальный
+- `handleError` (стр. 1244) — локальный
+- `message` (стр. 1245) — локальный
+- `restoreSession` (стр. 1250) — локальный
+- `refreshActiveSessions` (стр. 1260) — локальный
+- `applyTelegramTheme` (стр. 1264) — локальный
+- `root` (стр. 1268) — локальный
+- `theme` (стр. 1269) — локальный
+- `cssVar` (стр. 1272) — локальный
+- `tg` (стр. 1279) — локальный
+- `logout` (стр. 1296) — локальный
+- `loginClient` (стр. 1324) — локальный
 - `bootstrap` (стр. 1328) — локальный
-- `switchRole` (стр. 1342) — локальный
+- `linkStaff` (стр. 1342) — локальный
 - `bootstrap` (стр. 1346) — локальный
-- `updateClientProfile` (стр. 1360) — локальный
-- `payload` (стр. 1361) — локальный
-- `saved` (стр. 1362) — локальный
-- `remindAdminAboutInactiveClients` (стр. 1366) — локальный
-- `response` (стр. 1367) — локальный
-- `addClient` (стр. 1371) — локальный
-- `created` (стр. 1372) — локальный
-- `normalized` (стр. 1373) — локальный
-- `updateClientCard` (стр. 1378) — локальный
-- `saved` (стр. 1379) — локальный
-- `normalized` (стр. 1380) — локальный
-- `deleteClient` (стр. 1384) — локальный
-- `listDepositClients` (стр. 1389) — локальный
-- `items` (стр. 1390) — локальный
-- `getDepositOverview` (стр. 1394) — локальный
-- `overview` (стр. 1395) — локальный
-- `updateDepositSubscription` (стр. 1403) — локальный
-- `overview` (стр. 1404) — локальный
-- `depositTopUp` (стр. 1412) — локальный
-- `txn` (стр. 1413) — локальный
-- `depositAdjust` (стр. 1417) — локальный
-- `overview` (стр. 1418) — локальный
-- `depositRecordWash` (стр. 1426) — локальный
-- `overview` (стр. 1427) — локальный
-- `depositSettleMonth` (стр. 1435) — локальный
+- `switchRole` (стр. 1360) — локальный
+- `bootstrap` (стр. 1364) — локальный
+- `updateClientProfile` (стр. 1378) — локальный
+- `payload` (стр. 1379) — локальный
+- `saved` (стр. 1380) — локальный
+- `remindAdminAboutInactiveClients` (стр. 1384) — локальный
+- `response` (стр. 1385) — локальный
+- `addClient` (стр. 1389) — локальный
+- `created` (стр. 1390) — локальный
+- `normalized` (стр. 1391) — локальный
+- `updateClientCard` (стр. 1396) — локальный
+- `saved` (стр. 1397) — локальный
+- `normalized` (стр. 1398) — локальный
+- `deleteClient` (стр. 1402) — локальный
+- `listDepositClients` (стр. 1407) — локальный
+- `items` (стр. 1408) — локальный
+- `getDepositOverview` (стр. 1412) — локальный
+- `overview` (стр. 1413) — локальный
+- `updateDepositSubscription` (стр. 1421) — локальный
+- `overview` (стр. 1422) — локальный
+- `depositTopUp` (стр. 1430) — локальный
+- `txn` (стр. 1431) — локальный
+- `depositAdjust` (стр. 1435) — локальный
 - `overview` (стр. 1436) — локальный
-- `resolveOwnerExportDelivery` (стр. 1450) — локальный
-- `failedCount` (стр. 1452) — локальный
-- `downloadDepositExport` (стр. 1467) — локальный
-- `downloadDepositExportAll` (стр. 1471) — локальный
-- `sendDepositExport` (стр. 1475) — локальный
-- `sendDepositExportAll` (стр. 1479) — локальный
-- `addBooking` (стр. 1483) — локальный
-- `keyed` (стр. 1485) — локальный
-- `created` (стр. 1486) — локальный
-- `existingClient` (стр. 1506) — локальный
-- `nextClient` (стр. 1507) — локальный
-- `updateBooking` (стр. 1531) — локальный
-- `updated` (стр. 1532) — локальный
-- `deleteBooking` (стр. 1560) — локальный
-- `addBookingService` (стр. 1565) — локальный
-- `updated` (стр. 1566) — локальный
-- `addBookingAdditionalService` (стр. 1587) — локальный
-- `updated` (стр. 1588) — локальный
-- `updateBookingAdditionalService` (стр. 1609) — локальный
-- `updated` (стр. 1610) — локальный
-- `removeBookingAdditionalService` (стр. 1631) — локальный
-- `updated` (стр. 1632) — локальный
-- `addNotification` (стр. 1653) — локальный
-- `created` (стр. 1654) — локальный
-- `markNotificationRead` (стр. 1674) — локальный
-- `markAllNotificationsRead` (стр. 1679) — локальный
-- `refreshNotifications` (стр. 1693) — локальный
-- `list` (стр. 1694) — локальный
-- `sendWorkerBroadcast` (стр. 1698) — локальный
-- `body` (стр. 1699) — локальный
-- `result` (стр. 1700) — локальный
-- `takeNotificationToWork` (стр. 1705) — локальный
-- `updated` (стр. 1706) — локальный
-- `completeNotificationTask` (стр. 1710) — локальный
-- `updated` (стр. 1711) — локальный
-- `addStockItem` (стр. 1715) — локальный
-- `created` (стр. 1716) — локальный
-- `updateStockItem` (стр. 1720) — локальный
-- `updated` (стр. 1721) — локальный
-- `writeOffStock` (стр. 1725) — локальный
-- `updated` (стр. 1726) — локальный
-- `getWriteOffHistory` (стр. 1730) — локальный
-- `deleteStockItem` (стр. 1734) — локальный
-- `addStockCategory` (стр. 1739) — локальный
-- `created` (стр. 1740) — локальный
-- `updateStockCategory` (стр. 1744) — локальный
-- `updated` (стр. 1745) — локальный
-- `deleteStockCategory` (стр. 1749) — локальный
-- `addExpense` (стр. 1758) — локальный
-- `created` (стр. 1759) — локальный
-- `addIncome` (стр. 1763) — локальный
-- `created` (стр. 1764) — локальный
-- `updateExpense` (стр. 1768) — локальный
-- `updated` (стр. 1769) — локальный
-- `updateIncome` (стр. 1773) — локальный
-- `updated` (стр. 1774) — локальный
-- `addPenalty` (стр. 1778) — локальный
-- `revokePenalty` (стр. 1783) — локальный
-- `revokeAllPenalties` (стр. 1788) — локальный
-- `createTelegramLinkCode` (стр. 1793) — локальный
-- `created` (стр. 1794) — локальный
-- `downloadOwnerExport` (стр. 1798) — локальный
-- `fallback` (стр. 1799) — локальный
-- `qs` (стр. 1802) — локальный
-- `qstr` (стр. 1807) — локальный
-- `sendOwnerExportToTelegram` (стр. 1813) — локальный
-- `fallback` (стр. 1814) — локальный
-- `qs` (стр. 1817) — локальный
-- `qstr` (стр. 1822) — локальный
-- `sendOwnerSummaryReport` (стр. 1828) — локальный
-- `response` (стр. 1829) — локальный
-- `failedCount` (стр. 1833) — локальный
-- `dispatchOwnerReminders` (стр. 1839) — локальный
-- `saveServices` (стр. 1849) — локальный
-- `saveBoxes` (стр. 1854) — локальный
-- `saveSchedule` (стр. 1858) — локальный
-- `saveAdminProfile` (стр. 1862) — локальный
-- `saved` (стр. 1863) — локальный
-- `saveAdminNotificationSettings` (стр. 1867) — локальный
-- `saved` (стр. 1868) — локальный
-- `saveWorkerProfile` (стр. 1872) — локальный
-- `saved` (стр. 1873) — локальный
-- `normalized` (стр. 1874) — локальный
-- `saveWorkerNotificationSettings` (стр. 1881) — локальный
-- `saved` (стр. 1882) — локальный
-- `saveOwnerCompany` (стр. 1889) — локальный
-- `saved` (стр. 1890) — локальный
-- `saveOwnerNotificationSettings` (стр. 1894) — локальный
-- `saved` (стр. 1895) — локальный
-- `saveOwnerIntegrations` (стр. 1899) — локальный
+- `depositRecordWash` (стр. 1444) — локальный
+- `overview` (стр. 1445) — локальный
+- `depositSettleMonth` (стр. 1453) — локальный
+- `overview` (стр. 1454) — локальный
+- `resolveOwnerExportDelivery` (стр. 1468) — локальный
+- `failedCount` (стр. 1470) — локальный
+- `downloadDepositExport` (стр. 1485) — локальный
+- `downloadDepositExportAll` (стр. 1489) — локальный
+- `sendDepositExport` (стр. 1493) — локальный
+- `sendDepositExportAll` (стр. 1497) — локальный
+- `addBooking` (стр. 1501) — локальный
+- `keyed` (стр. 1503) — локальный
+- `created` (стр. 1504) — локальный
+- `existingClient` (стр. 1524) — локальный
+- `nextClient` (стр. 1525) — локальный
+- `updateBooking` (стр. 1549) — локальный
+- `updated` (стр. 1550) — локальный
+- `deleteBooking` (стр. 1578) — локальный
+- `addBookingService` (стр. 1583) — локальный
+- `updated` (стр. 1584) — локальный
+- `addBookingAdditionalService` (стр. 1605) — локальный
+- `updated` (стр. 1606) — локальный
+- `updateBookingAdditionalService` (стр. 1627) — локальный
+- `updated` (стр. 1628) — локальный
+- `removeBookingAdditionalService` (стр. 1649) — локальный
+- `updated` (стр. 1650) — локальный
+- `addNotification` (стр. 1671) — локальный
+- `created` (стр. 1672) — локальный
+- `markNotificationRead` (стр. 1692) — локальный
+- `markAllNotificationsRead` (стр. 1697) — локальный
+- `refreshNotifications` (стр. 1711) — локальный
+- `list` (стр. 1712) — локальный
+- `sendWorkerBroadcast` (стр. 1716) — локальный
+- `body` (стр. 1717) — локальный
+- `result` (стр. 1718) — локальный
+- `takeNotificationToWork` (стр. 1723) — локальный
+- `updated` (стр. 1724) — локальный
+- `completeNotificationTask` (стр. 1728) — локальный
+- `updated` (стр. 1729) — локальный
+- `addStockItem` (стр. 1733) — локальный
+- `created` (стр. 1734) — локальный
+- `updateStockItem` (стр. 1738) — локальный
+- `updated` (стр. 1739) — локальный
+- `writeOffStock` (стр. 1743) — локальный
+- `updated` (стр. 1744) — локальный
+- `getWriteOffHistory` (стр. 1748) — локальный
+- `deleteStockItem` (стр. 1752) — локальный
+- `addStockCategory` (стр. 1757) — локальный
+- `created` (стр. 1758) — локальный
+- `updateStockCategory` (стр. 1762) — локальный
+- `updated` (стр. 1763) — локальный
+- `deleteStockCategory` (стр. 1767) — локальный
+- `addExpense` (стр. 1776) — локальный
+- `created` (стр. 1777) — локальный
+- `addIncome` (стр. 1781) — локальный
+- `created` (стр. 1782) — локальный
+- `updateExpense` (стр. 1786) — локальный
+- `updated` (стр. 1787) — локальный
+- `updateIncome` (стр. 1791) — локальный
+- `updated` (стр. 1792) — локальный
+- `addPenalty` (стр. 1796) — локальный
+- `revokePenalty` (стр. 1801) — локальный
+- `revokeAllPenalties` (стр. 1806) — локальный
+- `createTelegramLinkCode` (стр. 1811) — локальный
+- `created` (стр. 1812) — локальный
+- `downloadOwnerExport` (стр. 1816) — локальный
+- `fallback` (стр. 1817) — локальный
+- `qs` (стр. 1820) — локальный
+- `qstr` (стр. 1825) — локальный
+- `sendOwnerExportToTelegram` (стр. 1831) — локальный
+- `fallback` (стр. 1832) — локальный
+- `qs` (стр. 1835) — локальный
+- `qstr` (стр. 1840) — локальный
+- `sendOwnerSummaryReport` (стр. 1846) — локальный
+- `response` (стр. 1847) — локальный
+- `failedCount` (стр. 1851) — локальный
+- `dispatchOwnerReminders` (стр. 1857) — локальный
+- `saveServices` (стр. 1867) — локальный
+- `saveBoxes` (стр. 1872) — локальный
+- `saveSchedule` (стр. 1876) — локальный
+- `saveAdminProfile` (стр. 1880) — локальный
+- `saved` (стр. 1881) — локальный
+- `saveAdminNotificationSettings` (стр. 1885) — локальный
+- `saved` (стр. 1886) — локальный
+- `saveWorkerProfile` (стр. 1890) — локальный
+- `saved` (стр. 1891) — локальный
+- `normalized` (стр. 1892) — локальный
+- `saveWorkerNotificationSettings` (стр. 1899) — локальный
 - `saved` (стр. 1900) — локальный
-- `saveOwnerSecurity` (стр. 1904) — локальный
-- `saved` (стр. 1905) — локальный
-- `saveWorkerSettings` (стр. 1909) — локальный
-- `saved` (стр. 1910) — локальный
-- `saveAdminWorkerPayroll` (стр. 1914) — локальный
-- `params` (стр. 1917) — локальный
-- `saved` (стр. 1922) — локальный
-- `normalized` (стр. 1923) — локальный
-- `nextWorker` (стр. 1925) — локальный
-- `setOwnerMasterRole` (стр. 1930) — локальный
-- `saved` (стр. 1931) — локальный
-- `normalized` (стр. 1932) — локальный
-- `exists` (стр. 1934) — локальный
-- `saveContent` (стр. 1941) — локальный
-- `saved` (стр. 1942) — локальный
-- `createPayrollEntry` (стр. 1946) — локальный
-- `submitConsent` (стр. 1951) — локальный
-- `listShiftChecklists` (стр. 1955) — локальный
-- `entries` (стр. 1956) — локальный
-- `submitShiftChecklist` (стр. 1960) — локальный
-- `entry` (стр. 1961) — локальный
-- `listAdminShiftInspections` (стр. 1968) — локальный
-- `entries` (стр. 1969) — локальный
-- `submitAdminShiftInspection` (стр. 1977) — локальный
-- `entry` (стр. 1984) — локальный
-- `openShiftForMasters` (стр. 1995) — локальный
-- `entry` (стр. 1996) — локальный
-- `hireWorker` (стр. 2007) — локальный
-- `created` (стр. 2008) — локальный
-- `normalized` (стр. 2009) — локальный
-- `fireWorker` (стр. 2019) — локальный
-- `resetWorkerPassword` (стр. 2024) — локальный
-- `changePassword` (стр. 2031) — локальный
-- `requestOwnerDatabaseReset` (стр. 2038) — локальный
-- `response` (стр. 2039) — локальный
+- `saveOwnerCompany` (стр. 1907) — локальный
+- `saved` (стр. 1908) — локальный
+- `saveOwnerNotificationSettings` (стр. 1912) — локальный
+- `saved` (стр. 1913) — локальный
+- `saveOwnerIntegrations` (стр. 1917) — локальный
+- `saved` (стр. 1918) — локальный
+- `saveOwnerSecurity` (стр. 1922) — локальный
+- `saved` (стр. 1923) — локальный
+- `saveWorkerSettings` (стр. 1927) — локальный
+- `saved` (стр. 1928) — локальный
+- `saveAdminWorkerPayroll` (стр. 1932) — локальный
+- `params` (стр. 1935) — локальный
+- `saved` (стр. 1940) — локальный
+- `normalized` (стр. 1941) — локальный
+- `nextWorker` (стр. 1943) — локальный
+- `setOwnerMasterRole` (стр. 1948) — локальный
+- `saved` (стр. 1949) — локальный
+- `normalized` (стр. 1950) — локальный
+- `exists` (стр. 1952) — локальный
+- `saveContent` (стр. 1959) — локальный
+- `saved` (стр. 1960) — локальный
+- `createPayrollEntry` (стр. 1964) — локальный
+- `submitConsent` (стр. 1969) — локальный
+- `listShiftChecklists` (стр. 1973) — локальный
+- `entries` (стр. 1974) — локальный
+- `submitShiftChecklist` (стр. 1978) — локальный
+- `entry` (стр. 1979) — локальный
+- `listAdminShiftInspections` (стр. 1986) — локальный
+- `entries` (стр. 1987) — локальный
+- `submitAdminShiftInspection` (стр. 1995) — локальный
+- `entry` (стр. 2002) — локальный
+- `openShiftForMasters` (стр. 2013) — локальный
+- `entry` (стр. 2014) — локальный
+- `hireWorker` (стр. 2025) — локальный
+- `created` (стр. 2026) — локальный
+- `normalized` (стр. 2027) — локальный
+- `fireWorker` (стр. 2037) — локальный
+- `resetWorkerPassword` (стр. 2042) — локальный
+- `changePassword` (стр. 2049) — локальный
+- `requestOwnerDatabaseReset` (стр. 2056) — локальный
+- `response` (стр. 2057) — локальный
+- `approveOwnerDatabaseReset` (стр. 2074) — локальный
+- `response` (стр. 2075) — локальный
+
+### frontend/src/app/context/sessionRequests.test.ts (63 строк)
+
+- `session` (стр. 4) — локальный
+- `recent` (стр. 5) — локальный
+- `full` (стр. 6) — локальный
+- `setup` (стр. 8) — локальный
+- `fetch` (стр. 9) — локальный
+- `apply` (стр. 10) — локальный
+- `history` (стр. 11) — локальный
+- `requests` (стр. 12) — локальный
+- `r` (стр. 18) — локальный
+- `r` (стр. 30) — локальный
+- `first` (стр. 32) — локальный
+- `second` (стр. 37) — локальный
+- `r` (стр. 44) — локальный
+- `r` (стр. 54) — локальный
+
+### frontend/src/app/context/sessionRequests.ts (96 строк)
+
+- `createSessionRequests` (стр. 10)
+- `start` (стр. 23) — локальный
+- `restore` (стр. 28) — локальный
+- `request` (стр. 30) — локальный
+- `clear` (стр. 39) — локальный
+- `checkSession` (стр. 44) — локальный
+- `loadBookingHistory` (стр. 51) — локальный
+- `current` (стр. 52) — локальный
+- `previous` (стр. 55) — локальный
+- `data` (стр. 59) — локальный
+- `refreshBootstrap` (стр. 72) — локальный
+- `current` (стр. 73) — локальный
+- `previous` (стр. 77) — локальный
+- `request` (стр. 78) — локальный
+- `data` (стр. 81) — локальный
 
 ### frontend/src/app/hooks/useFinanceQuery.ts (44 строк)
 
@@ -6396,18 +6463,18 @@ snapshot/
 
 ## Недавно изменённые файлы
 
-- `training/frontend/src/app/utils/date.ts` (2026-12-14 12:03)
-- `training/frontend/src/app/utils/useVisualViewport.ts` (2026-12-14 12:03)
-- `training/frontend/src/app/utils/validation.ts` (2026-12-14 12:03)
-- `training/frontend/src/imports/pasted_text/telegram-webapp-design.txt` (2026-12-14 12:03)
-- `training/frontend/src/main.tsx` (2026-12-14 12:03)
-- `training/frontend/src/styles/fonts.css` (2026-12-14 12:03)
-- `training/frontend/src/styles/index.css` (2026-12-14 12:03)
-- `training/frontend/src/styles/tailwind.css` (2026-12-14 12:03)
-- `training/frontend/src/styles/theme.css` (2026-12-14 12:03)
-- `training/frontend/vercel.json` (2026-12-14 12:03)
-- `training/frontend/vite.config.ts` (2026-12-14 12:03)
-- `vercel.json` (2026-12-14 12:03)
-- `training/frontend/src/app/utils/complaints.ts` (2026-12-14 12:03)
-- `training/frontend/src/app/context/AppContext.tsx` (2026-12-14 12:03)
-- `training/frontend/src/app/hooks/useTelegramBackButton.ts` (2026-12-14 12:03)
+- `vercel.json` (2026-12-14 12:14)
+- `training/frontend/vite.config.ts` (2026-12-14 12:14)
+- `training/frontend/src/styles/theme.css` (2026-12-14 12:14)
+- `training/frontend/vercel.json` (2026-12-14 12:14)
+- `training/frontend/src/styles/tailwind.css` (2026-12-14 12:14)
+- `training/frontend/src/styles/fonts.css` (2026-12-14 12:14)
+- `training/frontend/src/styles/index.css` (2026-12-14 12:14)
+- `training/frontend/src/main.tsx` (2026-12-14 12:14)
+- `training/frontend/src/imports/pasted_text/telegram-webapp-design.txt` (2026-12-14 12:14)
+- `training/frontend/src/app/utils/useVisualViewport.ts` (2026-12-14 12:14)
+- `training/frontend/src/app/utils/validation.ts` (2026-12-14 12:14)
+- `training/frontend/src/app/utils/date.ts` (2026-12-14 12:14)
+- `training/frontend/src/app/utils/complaints.ts` (2026-12-14 12:14)
+- `training/frontend/src/app/mocks/trainingStubs.ts` (2026-12-14 12:14)
+- `training/frontend/src/app/hooks/useTelegramMainButton.ts` (2026-12-14 12:14)
