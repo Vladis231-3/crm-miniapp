@@ -1147,6 +1147,12 @@ class SessionPayload(BaseModel):
     realDisplayName: str | None = None
 
 
+class SessionBookingHistoryPayload(BaseModel):
+    session: SessionPayload
+    bookings: list[BookingPayload]
+    nextAfterId: str | None = None
+
+
 class IncomePayload(BaseModel):
     id: str
     amount: float
@@ -1164,7 +1170,7 @@ class BootstrapPayload(BaseModel):
     staffProfile: WorkerPayload | None = None
     clients: list[ClientSummaryPayload]
     bookings: list[BookingPayload]
-    # При наличии границы старые закрытые записи запрашиваются через include_history.
+    # Граница для GET /api/auth/session/booking-history?before=ДД.ММ.ГГГГ.
     bookingHistoryFrom: str | None = None
     notifications: list[NotificationPayload]
     stockItems: list[StockItemPayload]

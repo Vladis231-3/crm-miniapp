@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { apiDownload, apiRequest, getTelegramWebApp } from '../api';
-import { createSessionRequests } from './sessionRequests';
+import { createSessionRequests, type BookingHistoryPage } from './sessionRequests';
 import { getScheduleDayIndex, getUpcomingDates, isPastTimeSlot, parseFlexibleDate } from '../utils/date';
 
 export type Role = 'client' | 'admin' | 'worker' | 'owner' | 'accountant';
@@ -1077,22 +1077,32 @@ function normalizeWorker(worker: Worker) {
   };
 }
 
-function normalizeBookings(bookings: BootstrapPayload['bookings']) {
-  return bookings.map((booking) => ({
+type BookingResponse = BootstrapPayload['bookings'][number];
+
+function normalizeBooking(booking: BookingResponse) {
+  return {
     ...booking,
     createdAt: new Date(booking.createdAt),
     additionalServices: (booking.additionalServices || []).map((as) => ({
       ...as,
       createdAt: new Date(as.createdAt),
     })),
-  }));
+  };
+}
+
+function mergeBookingHistory(current: Booking[], older: BookingResponse[]) {
+  const ids = new Set(current.map(booking => booking.id));
+  // Запись могла сменить статус между входом и чтением архива.
+  const merged = [...current, ...older.filter(row => !ids.has(row.id)).map(normalizeBooking)];
+  return merged.sort((a, b) => b.date.localeCompare(a.date) || b.time.localeCompare(a.time)
+    || b.createdAt.getTime() - a.createdAt.getTime());
 }
 
 function normalizeBootstrap(bootstrap: BootstrapPayload) {
   return {
     ...bootstrap,
     clients: bootstrap.clients.map((client) => ({ ...client, createdAt: new Date(client.createdAt) })),
-    bookings: normalizeBookings(bootstrap.bookings),
+    bookings: bootstrap.bookings.map(normalizeBooking),
     notifications: bootstrap.notifications.map((notification) => ({ ...notification, createdAt: new Date(notification.createdAt) })),
     penalties: bootstrap.penalties.map((penalty) => ({
       ...penalty,
@@ -1163,14 +1173,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const todayLabel = upcomingDates[0];
   const tomorrowLabel = upcomingDates[1] || upcomingDates[0];
 
-  function applyBootstrap(bootstrap: BootstrapPayload) {
+  function applyBootstrap(bootstrap: BootstrapPayload, history?: BookingResponse[]) {
     const normalized = normalizeBootstrap(bootstrap);
     setSession(normalized.session);
     setClientProfile(normalized.clientProfile || EMPTY_CLIENT_PROFILE);
     setStaffProfile(normalized.staffProfile || null);
     setClients(normalized.clients);
-    setBookings(normalized.bookings);
-    setBookingHistoryFrom(normalized.bookingHistoryFrom ?? null);
+    setBookings(history ? mergeBookingHistory(normalized.bookings, history) : normalized.bookings);
+    setBookingHistoryFrom(history ? null : normalized.bookingHistoryFrom ?? null);
     setNotifications(normalized.notifications);
     setStockItems(normalized.stockItems);
     setStockCategories(normalized.stockCategories || []);
@@ -1195,13 +1205,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setRolePreview(normalized.rolePreview ?? null);
   }
 
-  const [sessionRequests] = useState(() => createSessionRequests<BootstrapPayload>(
-    includeHistory => apiRequest<BootstrapPayload>(
-      includeHistory ? '/api/auth/session?compact=true&include_history=true' : '/api/auth/session?compact=true',
-    ),
+  const [sessionRequests] = useState(() => createSessionRequests<BootstrapPayload, BookingResponse>(
+    () => apiRequest<BootstrapPayload>('/api/auth/session?compact=true'),
+    (before, afterId) => {
+      const params = new URLSearchParams({ before });
+      if (afterId) params.set('after_id', afterId);
+      return apiRequest<BookingHistoryPage<BookingResponse>>(`/api/auth/session/booking-history?${params}`);
+    },
     applyBootstrap,
-    data => {
-      setBookings(normalizeBookings(data.bookings));
+    rows => {
+      setBookings(current => mergeBookingHistory(current, rows));
       setBookingHistoryFrom(null);
     },
   ));
@@ -1501,24 +1514,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   async function addBooking(booking: BookingCreateInput) {
     // T3: ключ вызывающего побеждает — повтор той же формы replay'ится бэкендом.
     const keyed = { clientRequestId: newClientRequestId(), ...booking };
-    const created = normalizeBootstrap({
-      session: session as SessionInfo,
-      clientProfile,
-      staffProfile,
-      clients: [],
-      bookings: [await apiRequest<BootstrapPayload['bookings'][number]>('/api/bookings', { method: 'POST', body: keyed })],
-      notifications: [],
-      stockItems: [],
-      stockCategories: [],
-      expenses: [],
-      penalties: [],
-      workers: [],
-      services: [],
-      boxes: [],
-      schedule: [],
-      settings,
-    }).bookings[0];
-    setBookings((current) => [created, ...current]);
+    const saved = sessionRequests.beginBookingChange();
+    const created = normalizeBooking(await apiRequest<BookingResponse>('/api/bookings', { method: 'POST', body: keyed }));
+    saved();
+    setBookings((current) => [created, ...current.filter(row => row.id !== created.id)]);
     if (created.clientId) {
       setClients((current) => {
         const existingClient = current.find((client) => client.id === created.clientId);
@@ -1547,23 +1546,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function updateBooking(id: string, updates: BookingUpdateInput) {
-    const updated = normalizeBootstrap({
-      session: session as SessionInfo,
-      clientProfile,
-      staffProfile,
-      clients: [],
-      bookings: [await apiRequest<BootstrapPayload['bookings'][number]>(`/api/bookings/${id}`, { method: 'PATCH', body: updates })],
-      notifications: [],
-      stockItems: [],
-      stockCategories: [],
-      expenses: [],
-      penalties: [],
-      workers: [],
-      services: [],
-      boxes: [],
-      schedule: [],
-      settings,
-    }).bookings[0];
+    const saved = sessionRequests.beginBookingChange();
+    const updated = normalizeBooking(await apiRequest<BookingResponse>(`/api/bookings/${id}`, { method: 'PATCH', body: updates }));
+    saved();
     setBookings((current) => current.map((booking) => (booking.id === id ? updated : booking)));
     if (updated.clientId) {
       setClients((current) => current.map((client) => (
@@ -1576,94 +1561,40 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function deleteBooking(id: string) {
+    const saved = sessionRequests.beginBookingChange();
     await apiRequest<{ message: string }>(`/api/bookings/${id}`, { method: 'DELETE' });
+    saved();
     setBookings((current) => current.filter((booking) => booking.id !== id));
   }
 
   async function addBookingService(bookingId: string, service: Omit<BookingServiceItem, 'serviceId'> & { serviceId: string }) {
-    const updated = normalizeBootstrap({
-      session: session as SessionInfo,
-      clientProfile,
-      staffProfile,
-      clients: [],
-      bookings: [await apiRequest<BootstrapPayload['bookings'][number]>(`/api/bookings/${bookingId}/services`, { method: 'POST', body: service })],
-      notifications: [],
-      stockItems: [],
-      stockCategories: [],
-      expenses: [],
-      penalties: [],
-      workers: [],
-      services: [],
-      boxes: [],
-      schedule: [],
-      settings,
-    }).bookings[0];
+    const saved = sessionRequests.beginBookingChange();
+    const updated = normalizeBooking(await apiRequest<BookingResponse>(`/api/bookings/${bookingId}/services`, { method: 'POST', body: service }));
+    saved();
     setBookings((current) => current.map((booking) => (booking.id === bookingId ? updated : booking)));
     return updated;
   }
 
   async function addBookingAdditionalService(bookingId: string, service: AddAdditionalServiceInput) {
-    const updated = normalizeBootstrap({
-      session: session as SessionInfo,
-      clientProfile,
-      staffProfile,
-      clients: [],
-      bookings: [await apiRequest<BootstrapPayload['bookings'][number]>(`/api/bookings/${bookingId}/additional-services`, { method: 'POST', body: service })],
-      notifications: [],
-      stockItems: [],
-      stockCategories: [],
-      expenses: [],
-      penalties: [],
-      workers: [],
-      services: [],
-      boxes: [],
-      schedule: [],
-      settings,
-    }).bookings[0];
+    const saved = sessionRequests.beginBookingChange();
+    const updated = normalizeBooking(await apiRequest<BookingResponse>(`/api/bookings/${bookingId}/additional-services`, { method: 'POST', body: service }));
+    saved();
     setBookings((current) => current.map((booking) => (booking.id === bookingId ? updated : booking)));
     return updated;
   }
 
   async function updateBookingAdditionalService(bookingId: string, additionalServiceId: string, updates: Partial<AddAdditionalServiceInput>) {
-    const updated = normalizeBootstrap({
-      session: session as SessionInfo,
-      clientProfile,
-      staffProfile,
-      clients: [],
-      bookings: [await apiRequest<BootstrapPayload['bookings'][number]>(`/api/bookings/${bookingId}/additional-services/${additionalServiceId}`, { method: 'PATCH', body: updates })],
-      notifications: [],
-      stockItems: [],
-      stockCategories: [],
-      expenses: [],
-      penalties: [],
-      workers: [],
-      services: [],
-      boxes: [],
-      schedule: [],
-      settings,
-    }).bookings[0];
+    const saved = sessionRequests.beginBookingChange();
+    const updated = normalizeBooking(await apiRequest<BookingResponse>(`/api/bookings/${bookingId}/additional-services/${additionalServiceId}`, { method: 'PATCH', body: updates }));
+    saved();
     setBookings((current) => current.map((booking) => (booking.id === bookingId ? updated : booking)));
     return updated;
   }
 
   async function removeBookingAdditionalService(bookingId: string, additionalServiceId: string) {
-    const updated = normalizeBootstrap({
-      session: session as SessionInfo,
-      clientProfile,
-      staffProfile,
-      clients: [],
-      bookings: [await apiRequest<BootstrapPayload['bookings'][number]>(`/api/bookings/${bookingId}/additional-services/${additionalServiceId}`, { method: 'DELETE' })],
-      notifications: [],
-      stockItems: [],
-      stockCategories: [],
-      expenses: [],
-      penalties: [],
-      workers: [],
-      services: [],
-      boxes: [],
-      schedule: [],
-      settings,
-    }).bookings[0];
+    const saved = sessionRequests.beginBookingChange();
+    const updated = normalizeBooking(await apiRequest<BookingResponse>(`/api/bookings/${bookingId}/additional-services/${additionalServiceId}`, { method: 'DELETE' }));
+    saved();
     setBookings((current) => current.map((booking) => (booking.id === bookingId ? updated : booking)));
     return updated;
   }

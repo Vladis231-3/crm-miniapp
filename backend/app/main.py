@@ -30,7 +30,7 @@ from functools import lru_cache
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from itertools import islice
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Annotated, Any, Callable
 
 from uuid import uuid4
 
@@ -240,6 +240,8 @@ from .schemas import (
     AddBookingServiceRequest,
 
     BootstrapPayload,
+
+    SessionBookingHistoryPayload,
 
     BoxPayload,
 
@@ -5817,6 +5819,16 @@ def _mark_overdue_bookings_for_admin_review(db: Session) -> None:
 
 
 
+def _compact_booking_condition(history_from: date):
+    # Незакрытые записи и «На уточнении» входят в счётчики за всё время.
+    # Сохраняем также старые записи с нестандартной датой, в том числе ISO.
+    return or_(
+        Booking.status.not_in(("completed", "cancelled", "no_show")),
+        ~Booking.date.like("__.__.____"),
+        _dmy_key(Booking.date) >= history_from.strftime("%Y%m%d"),
+    )
+
+
 def _build_bootstrap(
     db: Session,
     session_data: dict,
@@ -5873,15 +5885,9 @@ def _build_bootstrap(
     )
     history_from = None
     if compact and not include_history and role in {"owner", "accountant"}:
-        # Отказы за 30 дней + запас на разницу часовых поясов. Незакрытые
-        # записи и «На уточнении» входят в счётчики за всё время.
+        # Отказы за 30 дней + запас на разницу часовых поясов.
         history_from = _local_today() - timedelta(days=34)
-        bookings_query = bookings_query.where(or_(
-            Booking.status.not_in(("completed", "cancelled", "no_show")),
-            # Сохраняем старые записи с нестандартной датой, в том числе ISO.
-            ~Booking.date.like("__.__.____"),
-            _dmy_key(Booking.date) >= history_from.strftime("%Y%m%d"),
-        ))
+        bookings_query = bookings_query.where(_compact_booking_condition(history_from))
 
     notifications_query = select(Notification).where(Notification.deleted_at.is_(None)).order_by(Notification.created_at.desc())
 
@@ -27865,6 +27871,49 @@ def get_session_bootstrap(
         role_preview=_role_preview_state(db, authorization, session_data),
         compact=compact,
         include_history=include_history,
+    )
+
+
+@app.get("/api/auth/session/booking-history", response_model=SessionBookingHistoryPayload)
+def get_session_booking_history(
+    before: str,
+    after_id: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 1000,
+    session_data: dict = Depends(_require_session),
+    db: Session = Depends(get_db),
+) -> SessionBookingHistoryPayload:
+    """Вернуть закрытые записи, пропущенные при компактном входе."""
+    _ensure_staff_role(session_data, {"owner", "accountant"})
+    # Сохраняем границу из bookingHistoryFrom даже при смене дня между запросами.
+    try:
+        history_from = parse_dmy(before)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Ожидается дата в формате ДД.ММ.ГГГГ") from exc
+
+    query = select(Booking).where(
+        Booking.deleted_at.is_(None), ~_compact_booking_condition(history_from),
+    )
+    if after_id is not None:
+        query = query.where(Booking.id > after_id)
+    rows = db.scalars(
+        query.options(*booking_split_options()).order_by(Booking.id.asc()).limit(limit + 1)
+    ).unique().all()
+    has_more = len(rows) > limit
+    if has_more:
+        rows = rows[:limit]
+
+    worker_ids = {link.worker_id for row in rows for link in row.worker_links}
+    complaints = _complaints_by_worker([
+        penalty for batch in id_batches(worker_ids)
+        for penalty in _load_penalties(db, worker_ids=set(batch), details=False)
+    ])
+    return SessionBookingHistoryPayload(
+        session=_session_payload(session_data),
+        bookings=[
+            _hide_outsource_for_role(_booking_payload(row, complaints), session_data["role"])
+            for row in rows
+        ],
+        nextAfterId=rows[-1].id if has_more else None,
     )
 
 

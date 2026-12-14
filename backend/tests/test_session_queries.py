@@ -183,6 +183,64 @@ def test_compact_dashboard_keeps_recent_future_and_unresolved_visits(database, m
     assert next(w for w in full.workers if w.id == "worker").payrollSummary is not None
 
 
+@pytest.mark.parametrize("role", ["owner", "accountant"])
+def test_booking_history_pages_complete_compact_session(database, monkeypatch, role):
+    app, engine = database
+    monkeypatch.setattr(app, "_local_today", lambda: date(2026, 2, 20))
+    monkeypatch.setattr(app, "_mark_overdue_bookings_for_admin_review", lambda db: None)
+    add_bookings(database, 0, 17)
+    with Session(engine) as db:
+        db.get(app.Booking, "b-1").status = "no_show"
+        db.get(app.Booking, "b-2").status = "cancelled"
+        db.get(app.Booking, "b-3").status = "admin_review"
+        db.get(app.Booking, "b-4").date = "2026-01-01"
+        db.get(app.Booking, "b-5").deleted_at = datetime(2026, 1, 25, tzinfo=UTC)
+        db.commit()
+
+    full, _ = bootstrap(database, role)
+    compact, _ = bootstrap(database, role, compact=True)
+    assert compact.bookingHistoryFrom == "17.01.2026"
+    assert {row.id for row in compact.bookings} == {"b-3", "b-4", "b-15", "b-16"}
+    # Старые страницы должны дополнять исходную сессию даже после полуночи.
+    monkeypatch.setattr(app, "_local_today", lambda: date(2026, 2, 21))
+    session = {"actorId": role, "role": role, "displayName": role}
+    expected = sorted((row for row in full.bookings if row not in compact.bookings), key=lambda row: row.id)
+    assert len(expected) == 12
+    assert expected[0].workers[0].percent == 20
+    after_id = None
+    with Session(engine) as db:
+        for start in range(0, len(expected), 5):
+            page = app.get_session_booking_history(
+                before=compact.bookingHistoryFrom, after_id=after_id, limit=5, session_data=session, db=db,
+            )
+            assert page.session == compact.session
+            assert page.bookings == expected[start:start + 5]
+            after_id = page.nextAfterId
+            assert after_id == (page.bookings[-1].id if start + 5 < len(expected) else None)
+        empty = app.get_session_booking_history(
+            before=compact.bookingHistoryFrom, after_id=expected[-1].id, session_data=session, db=db,
+        )
+        assert not empty.bookings and empty.nextAfterId is None
+
+
+@pytest.mark.parametrize("role", ["client", "worker", "admin"])
+def test_booking_history_forbids_other_roles(database, role):
+    app, engine = database
+    with Session(engine) as db, pytest.raises(app.HTTPException) as exc:
+        app.get_session_booking_history(
+            before="17.01.2026", session_data={"actorId": role, "role": role, "displayName": role}, db=db,
+        )
+    assert exc.value.status_code == 403
+
+
+@pytest.mark.parametrize("before", ["2026-02-01", "31.02.2026", ""])
+def test_booking_history_rejects_invalid_boundary(database, before):
+    app, engine = database
+    with Session(engine) as db, pytest.raises(app.HTTPException) as exc:
+        app.get_session_booking_history(before=before, session_data={"role": "owner"}, db=db)
+    assert exc.value.status_code == 422
+
+
 @pytest.mark.parametrize("role", ["client", "worker", "admin"])
 def test_compact_other_roles_keep_visits_and_payroll_totals(database, role):
     app, engine = database
