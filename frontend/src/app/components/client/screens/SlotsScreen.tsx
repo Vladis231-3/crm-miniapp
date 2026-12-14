@@ -45,15 +45,13 @@ export function SlotsScreen({
   availableCount,
   occupiedCount,
   isDetailing,
-  slots,
+  slots: slotCards,
   loading,
   loadingLabel,
   emptyLabel,
   selectedSlot,
   onSelectSlot,
 }: SlotsScreenProps) {
-  const slotCards = slots.filter((slot) => slot.available || slot.occupiedBoxes > 0);
-
   return (
     <motion.div
       key="slots"

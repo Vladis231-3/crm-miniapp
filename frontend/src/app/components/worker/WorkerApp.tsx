@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { lazy, Suspense, useState, useEffect, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Bell, Sun, Moon, CalendarDays, Play,
@@ -10,10 +10,14 @@ import { SourceBadge } from '../shared/SourceBadge';
 import { FIXED_MASTER_EARNED, formatFixedMasterAmount, isFixedMasterService } from '../ui/utils';
 import { dopWorkerEarned, mainWorkerEarned } from '../../utils/moneySplit';
 import { WorkerTodayScreen } from './screens/WorkerTodayScreen';
-import { WorkerScheduleScreen } from './screens/WorkerScheduleScreen';
-import { WorkerEarningsScreen } from './screens/WorkerEarningsScreen';
-import { WorkerProfileScreen } from './screens/WorkerProfileScreen';
+import { isWorkerTask } from './workerTasks';
+import { bookingStartTime, elapsedTime, runWhileVisible, withWorkerTimeout } from './workerTimers';
 import { Button, Dialog, FormRow, Input, Money, Sheet } from '../atmosfera';
+
+const WorkerScheduleScreen = lazy(() => import('./screens/WorkerScheduleScreen').then(m => ({ default: m.WorkerScheduleScreen })));
+const WorkerEarningsScreen = lazy(() => import('./screens/WorkerEarningsScreen').then(m => ({ default: m.WorkerEarningsScreen })));
+const WorkerProfileScreen = lazy(() => import('./screens/WorkerProfileScreen').then(m => ({ default: m.WorkerProfileScreen })));
+const loadingScreen = <div role="status" className="p-4 text-sm">Загрузка...</div>;
 
 type WorkerTab = 'today' | 'schedule' | 'earnings' | 'profile';
 type ProfileSection = null | 'personal' | 'notifications' | 'history' | 'security' | 'shift' | 'attendance';
@@ -96,6 +100,15 @@ function formatBookingInstant(value: string | Date | null | undefined) {
 }
 
 
+function TaskTimer({ start }: { start: number | null }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (start === null) return;
+    return runWhileVisible(() => setNow(Date.now()), 1000);
+  }, [start]);
+  return start === null ? '00:00:00' : elapsedTime(start, now);
+}
+
 export function WorkerApp() {
   const {
     isDark,
@@ -135,8 +148,9 @@ export function WorkerApp() {
   const [sendCheck, setSendCheck] = useState(true);
   const [finishSuccess, setFinishSuccess] = useState(false);
   const [filterMine, setFilterMine] = useState(true);
-  const [timer, setTimer] = useState(0);
-  const [timerRunning, setTimerRunning] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
+  const [finishing, setFinishing] = useState(false);
   const [finishError, setFinishError] = useState<string | null>(null);
 
   // Profile state (профиль/безопасность/чек-лист/уведомления) переехал в
@@ -145,8 +159,9 @@ export function WorkerApp() {
 
   // loadCalendar + эффекты calendar/cars удалены вместе с мёртвыми табами (§6.3)
 
-  const myNotifications = notifications.filter(n => n.recipientRole === 'worker' && n.recipientId === workerId);
-  const unreadCount = myNotifications.filter(n => !n.read).length;
+  const myNotifications = useMemo(() => notifications.filter(n => n.recipientRole === 'worker' && n.recipientId === workerId),
+    [notifications, workerId]);
+  const unreadCount = useMemo(() => myNotifications.filter(n => !n.read).length, [myNotifications]);
   const [taskActionId, setTaskActionId] = useState<string | null>(null);
   const [taskActionError, setTaskActionError] = useState<string | null>(null);
   // Локальный статус поручений от владельца: бэкенд хранит только read,
@@ -159,35 +174,18 @@ export function WorkerApp() {
   const refreshRef = useRef(refreshNotifications);
   refreshRef.current = refreshNotifications;
   useEffect(() => {
-    let alive = true;
     let busy = false;
     const tick = () => {
-      if (!alive || busy || document.hidden) return;
+      if (busy || document.hidden) return;
       busy = true;
-      refreshRef.current().catch(() => {}).finally(() => { busy = false; });
+      withWorkerTimeout(refreshRef.current).catch(() => {}).finally(() => { busy = false; });
     };
-    const timerId = setInterval(tick, 30000);
-    const onVisible = () => { if (!document.hidden) tick(); };
-    document.addEventListener('visibilitychange', onVisible);
-    return () => { alive = false; clearInterval(timerId); document.removeEventListener('visibilitychange', onVisible); };
+    return runWhileVisible(tick, 30000);
   }, []);
 
-  const isMyTask = (b: Booking) =>
-    b.workers.some(w => w.workerId === workerId) ||
-    (b.additionalServices || []).some(as => as.workers.some(w => w.workerId === workerId));
-
-  const allTasks = (bookings || []).filter(b =>
-    filterMine ? isMyTask(b) : true
-  );
-  const todayTasks = (allTasks || []).filter(b => b.date === todayLabel).sort((a, b) => a.time.localeCompare(b.time));
-
-  useEffect(() => {
-    let interval: ReturnType<typeof setInterval>;
-    if (timerRunning) interval = setInterval(() => setTimer(t => t + 1), 1000);
-    return () => clearInterval(interval);
-  }, [timerRunning]);
-
-  const formatTimer = (s: number) => `${String(Math.floor(s / 3600)).padStart(2, '0')}:${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  const todayTasks = useMemo(() => bookings
+    .filter(task => task.date === todayLabel && (!filterMine || isWorkerTask(task, workerId)))
+    .sort((a, b) => a.time.localeCompare(b.time)), [bookings, filterMine, todayLabel, workerId]);
 
   const glass = isDark ? 'bg-white/5 backdrop-blur-md border border-white/10' : 'bg-white/70 backdrop-blur-md border border-white/50 shadow-sm';
   const bg = isDark ? 'bg-[#131316]' : 'bg-[#F7F7F8]';
@@ -197,12 +195,26 @@ export function WorkerApp() {
   const accent = isDark ? '#34D399' : '#10B981';
   const surface = isDark ? '#1C1C1F' : '#ffffff';
 
-  const handleStartTask = (task: Booking) => {
-    (window as any).Telegram?.WebApp?.HapticFeedback?.impactOccurred('light');
-    updateBooking(task.id, { status: 'in_progress' });
-    setTimerRunning(true);
-    setTimer(0);
+  const closeStart = () => {
+    if (starting) return;
     setShowStartConfirm(null);
+    setStartError(null);
+  };
+
+  const handleStartTask = async (task: Booking) => {
+    if (starting) return;
+    (window as any).Telegram?.WebApp?.HapticFeedback?.impactOccurred('light');
+    setStarting(true);
+    setStartError(null);
+    try {
+      const updated = await withWorkerTimeout(signal => updateBooking(task.id, { status: 'in_progress' }, signal));
+      setSelectedTask(current => current?.id === task.id ? updated : current);
+      setShowStartConfirm(null);
+    } catch (error) {
+      setStartError(error instanceof Error ? error.message : 'Не удалось начать задачу');
+    } finally {
+      setStarting(false);
+    }
   };
 
   const openFinishModal = (task: Booking) => {
@@ -215,31 +227,28 @@ export function WorkerApp() {
   };
 
   const handleFinish = async () => {
-    if (!selectedTask) return;
+    if (!selectedTask || finishing) return;
     if (finishPaymentSettled && !finishPaymentType) {
       setFinishError('Укажите способ оплаты');
       return;
     }
     const nextNote = finishNote.trim();
+    setFinishing(true);
+    setFinishError(null);
     try {
-      await updateBooking(selectedTask.id, {
+      const updated = await withWorkerTimeout(signal => updateBooking(selectedTask.id, {
         status: 'completed',
         paymentSettled: finishPaymentSettled,
         paymentType: finishPaymentSettled ? finishPaymentType : selectedTask.paymentType,
         notes: nextNote || selectedTask.notes || '',
-      });
-      setSelectedTask(prev => prev ? {
-        ...prev,
-        status: 'completed',
-        paymentSettled: finishPaymentSettled,
-        paymentType: finishPaymentSettled ? finishPaymentType : prev.paymentType,
-        notes: nextNote || prev.notes,
-      } : null);
+      }, signal));
+      setSelectedTask(current => current?.id === selectedTask.id ? updated : current);
     } catch (error) {
       setFinishError(error instanceof Error ? error.message : 'Не удалось завершить задачу');
       return;
+    } finally {
+      setFinishing(false);
     }
-    setTimerRunning(false);
     if (sendCheck) {
       addNotification({
         recipientRole: 'client', recipientId: selectedTask.clientId,
@@ -466,7 +475,9 @@ export function WorkerApp() {
               {selectedTask.status === 'in_progress' && (
                 <div className={`${glass} rounded-2xl p-4 mb-3 text-center`}>
                   <div className={`text-xs ${sub} mb-2`}>Время работы</div>
-                  <div className="text-3xl font-bold" style={{ color: primary }}>{formatTimer(timer)}</div>
+                  <div className="text-3xl font-bold" style={{ color: primary }}>
+                    <TaskTimer key={selectedTask.id} start={bookingStartTime(selectedTask.startedAt)} />
+                  </div>
                 </div>
               )}
               <div className="space-y-2">
@@ -495,26 +506,32 @@ export function WorkerApp() {
             />
 
           ) : tab === 'schedule' && !profileSection ? (
-            <WorkerScheduleScreen
-              upcomingDates={upcomingDates}
-              bookings={bookings}
-              workerId={workerId}
-              isDark={isDark}
-              workers={workers}
-              schedule={schedule}
-            />
+            <Suspense key={`schedule-${workerId}`} fallback={loadingScreen}>
+              <WorkerScheduleScreen
+                upcomingDates={upcomingDates}
+                bookings={bookings}
+                workerId={workerId}
+                isDark={isDark}
+                workers={workers}
+                schedule={schedule}
+              />
+            </Suspense>
 
 
           ) : tab === 'earnings' && !profileSection ? (
-            <WorkerEarningsScreen workerId={workerId} onSelectBooking={setSelectedCompletedOrder} />
+            <Suspense key={`earnings-${workerId}`} fallback={loadingScreen}>
+              <WorkerEarningsScreen workerId={workerId} onSelectBooking={setSelectedCompletedOrder} />
+            </Suspense>
 
           ) : tab === 'profile' ? (
-            <WorkerProfileScreen
-              section={profileSection}
-              onSectionChange={setProfileSection}
-              workerId={workerId}
-              onOpenTaskDetails={setSelectedCompletedOrder}
-            />
+            <Suspense key={`profile-${workerId}`} fallback={loadingScreen}>
+              <WorkerProfileScreen
+                section={profileSection}
+                onSectionChange={setProfileSection}
+                workerId={workerId}
+                onOpenTaskDetails={setSelectedCompletedOrder}
+              />
+            </Suspense>
 
           ) : null}
         </AnimatePresence>
@@ -545,14 +562,14 @@ export function WorkerApp() {
       {/* ── START CONFIRMATION  -  DS Dialog ── */}
       <Dialog
         open={Boolean(showStartConfirm)}
-        onClose={() => setShowStartConfirm(null)}
+        onClose={closeStart}
         title="Начать задачу?"
         footer={
           <>
-            <Button variant="secondary" className="flex-1" onClick={() => setShowStartConfirm(null)}>
+            <Button variant="secondary" className="flex-1" disabled={starting} onClick={closeStart}>
               Отмена
             </Button>
-            <Button className="flex-1" onClick={() => showStartConfirm && handleStartTask(showStartConfirm)}>
+            <Button className="flex-1" loading={starting} onClick={() => showStartConfirm && handleStartTask(showStartConfirm)}>
               Начать
             </Button>
           </>
@@ -562,6 +579,7 @@ export function WorkerApp() {
           <>
             <span className="block font-medium text-foreground">{showStartConfirm.service}</span>
             <span className="mt-0.5 block">{showStartConfirm.clientName} · {showStartConfirm.time}</span>
+            {startError && <span role="alert" className="mt-2 block text-[var(--status-danger)]">{startError}</span>}
           </>
         )}
       </Dialog>
@@ -569,7 +587,7 @@ export function WorkerApp() {
       {/* ── FINISH  -  DS Sheet ── */}
       <Sheet
         open={showFinishModal}
-        onClose={() => { if (!finishSuccess) { setShowFinishModal(false); setFinishError(null); } }}
+        onClose={() => { if (!finishSuccess && !finishing) { setShowFinishModal(false); setFinishError(null); } }}
         title="Завершить задачу"
       >
         {finishSuccess ? (
@@ -583,7 +601,7 @@ export function WorkerApp() {
           </div>
         ) : (
           <>
-            <div className="space-y-4">
+            <fieldset disabled={finishing} className="space-y-4">
               <FormRow label="Сумма услуги">
                 <div className="flex items-center justify-between rounded-xl border border-border bg-[var(--sunken,#EEEFF3)] px-3.5 py-2.5 text-sm dark:bg-white/5">
                   <Money amount={selectedTask?.price ?? 0} />
@@ -638,10 +656,10 @@ export function WorkerApp() {
                 </button>
                 <span className="text-sm">Отправить чек клиенту</span>
               </label>
-            </div>
+            </fieldset>
             <div className="mt-5 space-y-2 pb-2">
-              <Button size="lg" onClick={() => { void handleFinish(); }}>Подтвердить</Button>
-              <button onClick={() => { setShowFinishModal(false); setFinishError(null); }} className="w-full py-2 text-sm text-[var(--fg-secondary,#5A6072)]">Отмена</button>
+              <Button size="lg" loading={finishing} onClick={() => { void handleFinish(); }}>Подтвердить</Button>
+              <button disabled={finishing} onClick={() => { setShowFinishModal(false); setFinishError(null); }} className="w-full py-2 text-sm text-[var(--fg-secondary,#5A6072)]">Отмена</button>
             </div>
           </>
         )}

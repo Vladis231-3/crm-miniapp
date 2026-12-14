@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ChevronRight, Download, Edit3, Minus, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { useApp, type Booking } from '../../../context/AppContext';
@@ -269,7 +269,17 @@ export function OwnerPiggyBankScreen({
   const [repayAmount, setRepayAmount] = useState('');
   const [repaying, setRepaying] = useState(false);
   const byPeriod = Boolean(dateFrom || dateTo);
-  const filteredTxs = piggyTab === 'all' ? piggyBankTxs : piggyBankTxs.filter(tx => tx.resourceGroup === piggyTab);
+  const filteredTxs = useMemo(() => piggyTab === 'all' ? piggyBankTxs : piggyBankTxs.filter(tx => tx.resourceGroup === piggyTab),
+    [piggyTab, piggyBankTxs]);
+  const bookingsById = useMemo(() => {
+    const byId = new Map<string, Booking>();
+    if (piggyTxExpanded) {
+      for (const booking of bookings) {
+        if (!byId.has(booking.id)) byId.set(booking.id, booking);
+      }
+    }
+    return byId;
+  }, [bookings, piggyTxExpanded]);
   const selectedDebt = selectedDebtorId
     ? piggyBank?.spenderDebts?.find(debt => debt.spentById === selectedDebtorId)
     : undefined;
@@ -746,7 +756,7 @@ export function OwnerPiggyBankScreen({
             {filteredTxs.map(tx => {
               const isDeposit = tx.amount > 0;
               const txLabel = piggyTransactionLabel(tx);
-              const booking = tx.bookingId ? bookings.find(b => b.id === tx.bookingId) : null;
+              const booking = tx.bookingId ? bookingsById.get(tx.bookingId) : null;
               const handleClick = () => {
                 if (booking) {
                   onSelectBooking(booking);

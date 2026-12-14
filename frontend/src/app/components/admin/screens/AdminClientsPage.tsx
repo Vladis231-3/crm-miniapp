@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import { ArrowLeft, ChevronRight, Phone, Plus, Trash2, Users } from 'lucide-react';
 import { useApp, type Booking, type RegisteredClient } from '../../../context/AppContext';
@@ -12,10 +12,7 @@ import {
   validateVehicleName,
 } from '../../../utils/validation';
 
-function normalizePhoneSearchValue(value: string) {
-  return value.replace(/\D/g, '');
-}
-import { getClientHistories } from '../../../utils/clientHistory';
+import { getClientHistories, type ClientHistory } from '../../../utils/clientHistory';
 import { REFERRAL_SOURCES } from '../../../constants/referralSources';
 import { BookingSearchField } from '../../shared/BookingSearchField';
 import { ClientVisitReport } from '../../shared/ClientVisitReport';
@@ -23,6 +20,10 @@ import { searchBookings } from '../../../utils/bookingSearch';
 import { Button, Card, Dialog, FormRow, Input, Money, Sheet, StatTile, StatusBadge, Textarea } from '../../atmosfera';
 
 type ClientSearchMode = 'phone' | 'plate' | 'name';
+
+function normalizePhoneSearchValue(value: string) {
+  return value.replace(/\D/g, '');
+}
 
 interface CreateClientForm {
   name: string;
@@ -37,6 +38,90 @@ interface CreateClientForm {
 const EMPTY_CREATE_FORM: CreateClientForm = {
   name: '', phone: '', car: '', plate: '', plateType: 'russian', notes: '', referralSource: '',
 };
+
+const glass = 'border border-border bg-[var(--card)]';
+const sub = 'text-[var(--fg-secondary,#5A6072)]';
+const incompleteDot = (
+  <span className="absolute -right-1 -top-1 size-3.5 animate-pulse rounded-full bg-[var(--status-danger)] shadow-lg shadow-red-500/50 ring-2 ring-white dark:ring-gray-900" />
+);
+
+const ClientRow = memo(function ClientRow({ client, history, onSelect, onDelete }: {
+  client: RegisteredClient;
+  history?: ClientHistory;
+  onSelect: (id: string) => void;
+  onDelete: (client: { id: string; name: string }) => void;
+}) {
+  const spent = history?.totalSpent ?? 0;
+  const last = history?.lastVisit;
+  const displayName = client.name.trim() || 'Клиент без имени';
+  const phone = client.phone.trim();
+  const isIncomplete =
+    !client.phone.trim() || !client.car.trim() || !client.plate.trim();
+  return (
+    <div
+      className={`${glass} mb-3 cursor-pointer rounded-2xl p-4 transition-transform hover:-translate-y-0.5`}
+      onClick={() => onSelect(client.id)}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          onSelect(client.id);
+        }
+      }}
+    >
+      <div className="mb-3 flex items-start gap-3">
+        <div className="relative shrink-0">
+          <div
+            className="flex size-12 items-center justify-center rounded-full text-lg font-bold text-white"
+            style={{ background: 'var(--primary-600)' }}
+          >
+            {displayName.charAt(0).toUpperCase() || '?'}
+          </div>
+          {isIncomplete && incompleteDot}
+        </div>
+        <div className="flex-1">
+          <div className="font-semibold">{displayName}</div>
+          <div className={`text-xs ${sub}`}>{client.car || 'Автомобиль не указан'}</div>
+          {client.plate && <div className={`font-mono text-xs ${sub}`}>{client.plate}</div>}
+          {phone ? (
+            <a href={`tel:${phone}`} className="mt-0.5 flex items-center gap-1 text-xs text-[var(--primary-600)]">
+              <Phone size={10} strokeWidth={1.75} aria-hidden />
+              {phone}
+            </a>
+          ) : (
+            <div className={`mt-0.5 text-xs ${sub}`}>Телефон не указан</div>
+          )}
+          <div className={`mt-1 text-[11px] ${sub}`}>
+            {last ? `Последний визит: ${last.date} ${last.time}` : 'Истории посещений пока нет'}
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={(event) => {
+              event.stopPropagation();
+              onDelete({ id: client.id, name: client.name });
+            }}
+            className="rounded-xl bg-[var(--status-danger-soft)] p-2 text-[var(--status-danger)]"
+            aria-label={`Удалить клиента ${client.name}`}
+          >
+            <Trash2 size={16} strokeWidth={1.75} />
+          </button>
+          <ChevronRight size={16} strokeWidth={1.75} className={sub} aria-hidden />
+        </div>
+      </div>
+      <div className="grid grid-cols-3 gap-2">
+        <StatTile label="Записей" value={String(history?.bookings.length ?? 0)} className="p-2" />
+        <StatTile label="Визитов" value={String(history?.completedCount ?? 0)} className="p-2" />
+        <StatTile label="Потрачено" value={<Money amount={spent} />} className="p-2" />
+      </div>
+      <div className={`mt-3 flex items-center justify-between gap-3 text-xs ${sub}`}>
+        <span>Открой карточку, чтобы увидеть все услуги и детали клиента</span>
+        <span>Рейтинг: {client.adminRating ? `${client.adminRating}/5` : 'без оценки'}</span>
+      </div>
+    </div>
+  );
+});
 
 function paymentLabel(paymentType?: string, settled?: boolean) {
   const base = paymentType === 'cash' ? 'Наличные' : paymentType === 'transfer' ? 'Перевод' : paymentType === 'invoice' ? 'По счёту' : '';
@@ -67,37 +152,42 @@ export function AdminClientsPage({ onAddPastBooking, onOpenBooking }: {
   const [createErrors, setCreateErrors] = useState<{ name?: string; phone?: string; car?: string; plate?: string }>({});
   const [createSaving, setCreateSaving] = useState(false);
 
+  const selectedClient = useMemo(
+    () => selectedClientId ? registeredClients.find((client) => client.id === selectedClientId) : undefined,
+    [registeredClients, selectedClientId],
+  );
   useEffect(() => {
-    if (selectedClientId && !registeredClients.some((c) => c.id === selectedClientId)) {
-      setSelectedClientId(null);
+    if (selectedClientId && !selectedClient) setSelectedClientId(null);
+  }, [selectedClientId, selectedClient]);
+  const selectClient = useCallback((id: string) => {
+    setSelectedClientId(id);
+    setHistoryQuery('');
+  }, []);
+
+  const filteredClients = useMemo(() => {
+    if (!clientSearchQuery.trim()) return registeredClients;
+    if (clientSearchMode === 'name') {
+      const query = clientSearchQuery.trim().toLowerCase();
+      return registeredClients.filter((client) => client.name.toLowerCase().includes(query));
     }
-  }, [registeredClients, selectedClientId]);
-
-  const selectedClient = registeredClients.find((client) => client.id === selectedClientId) ?? null;
-
-  const normalizedQuery = {
-    name: clientSearchQuery.trim().toLowerCase(),
-    phone: normalizePhoneSearchValue(clientSearchQuery),
-    plate: normalizePlateInput(clientSearchQuery),
-  }[clientSearchMode];
-  const filteredClients = registeredClients.filter((client) => {
-    if (!normalizedQuery) return true;
     if (clientSearchMode === 'phone') {
-      return normalizePhoneSearchValue(client.phone).includes(normalizedQuery);
+      const query = normalizePhoneSearchValue(clientSearchQuery);
+      return query ? registeredClients.filter((client) => normalizePhoneSearchValue(client.phone).includes(query)) : registeredClients;
     }
-    if (clientSearchMode === 'name') return client.name.toLowerCase().includes(normalizedQuery);
-    const plates = [
-      client.plate,
-      ...(client.vehicles || []).map((vehicle) => vehicle.plate),
-    ]
-      .map((plate) => normalizePlateInput(plate || ''))
-      .filter(Boolean);
-    return plates.some((plate) => plate.includes(normalizedQuery));
-  });
+    const query = normalizePlateInput(clientSearchQuery);
+    if (!query) return registeredClients;
+    return registeredClients.filter((client) =>
+      normalizePlateInput(client.plate || '').includes(query)
+      || client.vehicles?.some((vehicle) => normalizePlateInput(vehicle.plate || '').includes(query)),
+    );
+  }, [registeredClients, clientSearchQuery, clientSearchMode]);
 
   const selectedHistory = selectedClient ? clientHistories.get(selectedClient.id) : undefined;
   const selectedClientBookings = selectedHistory?.bookings ?? [];
-  const selectedClientFilteredBookings = searchBookings(selectedClientBookings, historyQuery);
+  const selectedClientFilteredBookings = useMemo(
+    () => searchBookings(selectedHistory?.bookings ?? [], historyQuery),
+    [selectedHistory, historyQuery],
+  );
   const selectedClientVehicles = selectedClient
     ? (selectedClient.vehicles?.length ? selectedClient.vehicles : [{ car: selectedClient.car, plate: selectedClient.plate }])
         .filter((vehicle) => vehicle.car || vehicle.plate)
@@ -142,14 +232,9 @@ export function AdminClientsPage({ onAddPastBooking, onOpenBooking }: {
     }
   };
 
-  const glass = 'border border-border bg-[var(--card)]';
-  const sub = 'text-[var(--fg-secondary,#5A6072)]';
   const inputCls =
     'w-full rounded-xl border border-[var(--input,var(--border))] bg-[var(--input-background,#EEEFF3)] px-3 py-2.5 text-sm text-foreground outline-none focus:border-[var(--ring)] dark:bg-white/[.06]';
   const selectCls = inputCls;
-  const incompleteDot = (
-    <span className="absolute -right-1 -top-1 size-3.5 animate-pulse rounded-full bg-[var(--status-danger)] shadow-lg shadow-red-500/50 ring-2 ring-white dark:ring-gray-900" />
-  );
 
   return (
     <motion.div key="clients" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="px-4 py-4">
@@ -222,82 +307,15 @@ export function AdminClientsPage({ onAddPastBooking, onOpenBooking }: {
       )}
 
       {/* Список */}
-      {!selectedClient &&
-        filteredClients.map((client) => {
-          const history = clientHistories.get(client.id);
-          const spent = history?.totalSpent ?? 0;
-          const last = history?.lastVisit;
-          const displayName = client.name.trim() || 'Клиент без имени';
-          const phone = client.phone.trim();
-          const isIncomplete =
-            !client.phone.trim() || !client.car.trim() || !client.plate.trim();
-          return (
-            <div
-              key={client.id}
-              className={`${glass} mb-3 cursor-pointer rounded-2xl p-4 transition-transform hover:-translate-y-0.5`}
-              onClick={() => { setSelectedClientId(client.id); setHistoryQuery(''); }}
-              role="button"
-              tabIndex={0}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' || event.key === ' ') {
-                  event.preventDefault();
-                  setSelectedClientId(client.id);
-                  setHistoryQuery('');
-                }
-              }}
-            >
-              <div className="mb-3 flex items-start gap-3">
-                <div className="relative shrink-0">
-                  <div
-                    className="flex size-12 items-center justify-center rounded-full text-lg font-bold text-white"
-                    style={{ background: 'var(--primary-600)' }}
-                  >
-                    {displayName.charAt(0).toUpperCase() || '?'}
-                  </div>
-                  {isIncomplete && incompleteDot}
-                </div>
-                <div className="flex-1">
-                  <div className="font-semibold">{displayName}</div>
-                  <div className={`text-xs ${sub}`}>{client.car || 'Автомобиль не указан'}</div>
-                  {client.plate && <div className={`font-mono text-xs ${sub}`}>{client.plate}</div>}
-                  {phone ? (
-                    <a href={`tel:${phone}`} className="mt-0.5 flex items-center gap-1 text-xs text-[var(--primary-600)]">
-                      <Phone size={10} strokeWidth={1.75} aria-hidden />
-                      {phone}
-                    </a>
-                  ) : (
-                    <div className={`mt-0.5 text-xs ${sub}`}>Телефон не указан</div>
-                  )}
-                  <div className={`mt-1 text-[11px] ${sub}`}>
-                    {last ? `Последний визит: ${last.date} ${last.time}` : 'Истории посещений пока нет'}
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      setPendingDelete({ id: client.id, name: client.name });
-                    }}
-                    className="rounded-xl bg-[var(--status-danger-soft)] p-2 text-[var(--status-danger)]"
-                    aria-label={`Удалить клиента ${client.name}`}
-                  >
-                    <Trash2 size={16} strokeWidth={1.75} />
-                  </button>
-                  <ChevronRight size={16} strokeWidth={1.75} className={sub} aria-hidden />
-                </div>
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                <StatTile label="Записей" value={String(history?.bookings.length ?? 0)} className="p-2" />
-                <StatTile label="Визитов" value={String(history?.completedCount ?? 0)} className="p-2" />
-                <StatTile label="Потрачено" value={<Money amount={spent} />} className="p-2" />
-              </div>
-              <div className={`mt-3 flex items-center justify-between gap-3 text-xs ${sub}`}>
-                <span>Открой карточку, чтобы увидеть все услуги и детали клиента</span>
-                <span>Рейтинг: {client.adminRating ? `${client.adminRating}/5` : 'без оценки'}</span>
-              </div>
-            </div>
-          );
-        })}
+      {!selectedClient && filteredClients.map((client) => (
+        <ClientRow
+          key={client.id}
+          client={client}
+          history={clientHistories.get(client.id)}
+          onSelect={selectClient}
+          onDelete={setPendingDelete}
+        />
+      ))}
       {!selectedClient && registeredClients.length > 0 && filteredClients.length === 0 && (
         <div className={`${glass} rounded-2xl p-6 text-center`}>
           <div className="mb-1 font-medium">Ничего не найдено</div>

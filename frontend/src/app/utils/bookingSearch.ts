@@ -27,29 +27,69 @@ function phoneDigits(value: string) {
   return digits.length === 11 && /^[78]/.test(digits) ? digits.slice(1) : digits;
 }
 
+type SearchIndex = {
+  source: Pick<SearchableBooking, 'clientName' | 'car' | 'plate'>;
+  plate: string;
+  name: string;
+  car: string;
+  rawFields?: (string | null | undefined)[];
+  fields?: string[];
+};
+
+// Entries are released along with their booking. Compare values, including service
+// names, so edits to an existing object cannot leave a stale search result.
+const searchIndex = new WeakMap<SearchableBooking, SearchIndex>();
+
+function quickFields(booking: SearchableBooking): SearchIndex {
+  const { clientName, car, plate } = booking;
+  const cached = searchIndex.get(booking);
+  if (cached && cached.source.clientName === clientName && cached.source.car === car && cached.source.plate === plate) {
+    return cached;
+  }
+  const prepared = {
+    source: { clientName, car, plate },
+    plate: normalizePlate(plate ?? ''),
+    name: compactText(clientName ?? ''),
+    car: compactText(car ?? ''),
+  };
+  searchIndex.set(booking, prepared);
+  return prepared;
+}
+
+function searchableFields(booking: SearchableBooking, cached: SearchIndex) {
+  const fields = [
+    booking.id, booking.clientName, booking.car, booking.plate, booking.service,
+    booking.date, booking.time, booking.box,
+  ];
+  for (const service of booking.services ?? []) fields.push(service.name);
+  for (const service of booking.additionalServices ?? []) fields.push(service.name);
+  if (
+    cached.fields && cached.rawFields?.length === fields.length
+    && fields.every((value, i) => value === cached.rawFields![i])
+  ) return cached.fields;
+
+  cached.rawFields = fields;
+  cached.fields = fields.map((value) => normalizeText(value ?? ''));
+  return cached.fields;
+}
+
 export function searchBookings<T extends SearchableBooking>(bookings: T[], query: string): T[] {
   const text = normalizeText(query.trim());
   if (!text) return bookings;
 
-  const terms = text.split(/\s+/);
+  const terms = text.split(/\s+/).map((term) => ({ term, plateTerm: normalizePlate(term) }));
   const plate = normalizePlate(text);
   const phone = /^[\d\s+().-]+$/.test(text) && !/^\d{1,2}\.\d{1,2}\.\d{4}$/.test(text) ? phoneDigits(text) : '';
   const compact = compactText(text);
 
   return bookings.filter((booking) => {
     if (phone && phoneDigits(booking.clientPhone ?? '').includes(phone)) return true;
-    const storedPlate = normalizePlate(booking.plate ?? '');
-    if (plate && storedPlate.includes(plate)) return true;
-    if (compact && [booking.clientName, booking.car].some((value) => compactText(value ?? '').includes(compact))) return true;
-    const fields = [
-      booking.id, booking.clientName, booking.car, booking.plate, booking.service,
-      booking.date, booking.time, booking.box,
-      ...(booking.services ?? []).map((service) => service.name),
-      ...(booking.additionalServices ?? []).map((service) => service.name),
-    ].map((value) => normalizeText(value ?? ''));
-    return terms.every((term) => {
-      const plateTerm = normalizePlate(term);
-      return fields.some((field) => field.includes(term)) || (plateTerm && storedPlate.includes(plateTerm));
-    });
+    const stored = quickFields(booking);
+    if (plate && stored.plate.includes(plate)) return true;
+    if (compact && (stored.name.includes(compact) || stored.car.includes(compact))) return true;
+    const fields = searchableFields(booking, stored);
+    return terms.every(({ term, plateTerm }) =>
+      fields.some((field) => field.includes(term)) || (plateTerm && stored.plate.includes(plateTerm)),
+    );
   });
 }

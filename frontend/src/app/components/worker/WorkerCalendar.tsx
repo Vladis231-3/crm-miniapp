@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
+import { groupWorkerCalendar } from './workerTasks';
 import { motion } from 'motion/react';
 import { ArrowLeft, CalendarDays, ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
 import type { Booking, ScheduleDay, Worker } from '../../context/AppContext';
@@ -206,10 +207,6 @@ export function WorkerCalendar({
   });
   const [selectedDate, setSelectedDate] = useState(todayLabel);
 
-  const isMineBooking = (booking: WorkerCalendarBooking, id: string) =>
-    booking.workers.some((item) => item.workerId === id) ||
-    (booking.additionalServices || []).some((as) => (as.workers || []).some((w) => w.workerId === id));
-
   const myExtras = (booking: WorkerCalendarBooking, id: string) =>
     (booking.additionalServices || []).filter((as) => (as.workers || []).some((w) => w.workerId === id));
 
@@ -218,29 +215,18 @@ export function WorkerCalendar({
 
   // Календарь мастера: только записи, где он участвует —
   // основная услуга ИЛИ доп. услуга. Чужие записи скрыты.
-  const relevantBookings = bookings.filter(
-    (booking) => Boolean(booking.date?.trim()) && booking.status !== 'cancelled' && isMineBooking(booking, workerId),
-  );
-  const bookingsByDate = relevantBookings.reduce<Record<string, WorkerCalendarBooking[]>>((acc, booking) => {
-    const dateLabel = booking.date.trim();
-    acc[dateLabel] = [...(acc[dateLabel] || []), booking];
-    return acc;
-  }, {});
-  Object.values(bookingsByDate).forEach((dayItems) => {
-    dayItems.sort((left, right) => left.time.localeCompare(right.time));
-  });
-
-  const monthCells = workerBuildMonthCells(month);
+  const bookingsByDate = useMemo(() => groupWorkerCalendar(bookings, workerId), [bookings, workerId]);
+  const monthCells = useMemo(() => workerBuildMonthCells(month), [month]);
   const monthLabel = workerMonthTitle(month);
   const monthLoads = monthCells
     .filter((cell) => cell.dateLabel)
     .map((cell) => bookingsByDate[cell.dateLabel]?.length || 0);
   const monthMaxLoad = Math.max(1, ...monthLoads, 0);
 
-  const dayBookings = (bookingsByDate[selectedDate] || []).slice();
+  const dayBookings = bookingsByDate[selectedDate] || [];
   const dayHours = workerCalendarDayHours(schedule, selectedDate);
-  const hourSlots = workerGroupBookingsByHour(dayBookings, dayHours.open, dayHours.close);
-  const untimedBookings = dayBookings.filter((booking) => workerParseBookingMinutes(booking.time) === null);
+  const hourSlots = view === 'day' ? workerGroupBookingsByHour(dayBookings, dayHours.open, dayHours.close) : [];
+  const untimedBookings = view === 'day' ? dayBookings.filter((booking) => workerParseBookingMinutes(booking.time) === null) : [];
   const dayTitle = parseFlexibleDate(selectedDate)?.toLocaleDateString('ru-RU', {
     weekday: 'long',
     day: 'numeric',
@@ -291,6 +277,7 @@ export function WorkerCalendar({
                 <button
                   type="button"
                   onClick={onRefresh}
+                  disabled={loading}
                   className={`p-2 rounded-xl ${isDark ? 'bg-white/6' : 'bg-black/5'}`}
                   aria-label="Обновить"
                 >
@@ -420,6 +407,7 @@ export function WorkerCalendar({
             <button
               type="button"
               onClick={onRefresh}
+              disabled={loading}
               className={`p-2 rounded-xl ${isDark ? 'bg-white/6' : 'bg-black/5'}`}
               aria-label="Обновить"
             >

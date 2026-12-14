@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { AlertCircle, DollarSign } from 'lucide-react';
 import { useApp } from '../../../context/AppContext';
@@ -61,13 +61,16 @@ export function WorkerEarningsScreen({ workerId, onSelectBooking }: WorkerEarnin
   const [bookingQuery, setBookingQuery] = useState('');
   const [breakdownQuery, setBreakdownQuery] = useState('');
   const searching = Boolean(bookingQuery.trim());
-  const visibleBookings = searchBookings(salaryDetail?.bookings ?? [], bookingQuery);
+  const visibleGroups = useMemo(() => {
+    if (earningsViewMode !== 'list' && !searching) return [];
+    return groupBookingsByDate(searchBookings(salaryDetail?.bookings ?? [], bookingQuery));
+  }, [earningsViewMode, searching, salaryDetail?.bookings, bookingQuery]);
 
   /** Кликабельные плитки сводки: какая расшифровка открыта. */
   const [breakdown, setBreakdown] = useState<'earned' | 'paid' | 'balance' | 'shifts' | null>(null);
-  const breakdownBookings = breakdown === 'earned'
+  const breakdownBookings = useMemo(() => breakdown === 'earned'
     ? searchBookings(salaryDetail?.bookings ?? [], breakdownQuery)
-    : [];
+    : [], [breakdown, salaryDetail?.bookings, breakdownQuery]);
   const [opsFilter, setOpsFilter] = useState<'all' | 'payout'>('all');
   const compositionRef = useRef<HTMLDivElement | null>(null);
   const bookingsRef = useRef<HTMLDivElement | null>(null);
@@ -244,7 +247,7 @@ export function WorkerEarningsScreen({ workerId, onSelectBooking }: WorkerEarnin
 
           {(earningsViewMode === 'list' || searching) && (
             <div className="mb-3 space-y-3">
-              {groupBookingsByDate(visibleBookings).map(({ date, items }) => (
+              {visibleGroups.map(({ date, items }) => (
                 <div key={date}>
                   <div className={`mb-1.5 text-xs font-medium ${sub}`}>{date}</div>
                   {items.map((b: any) => (
@@ -276,7 +279,7 @@ export function WorkerEarningsScreen({ workerId, onSelectBooking }: WorkerEarnin
                   ))}
                 </div>
               ))}
-              {visibleBookings.length === 0 && (
+              {visibleGroups.length === 0 && (
                 <div className={`${glass} rounded-2xl p-8 text-center`}>
                   <DollarSign size={36} strokeWidth={1.75} className={`mx-auto mb-3 ${sub}`} aria-hidden />
                   <p className={sub}>{searching ? 'По этому запросу задач нет' : 'Нет завершённых задач'}</p>

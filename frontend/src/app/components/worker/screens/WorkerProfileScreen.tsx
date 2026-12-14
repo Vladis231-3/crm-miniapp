@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { isWorkerTask } from '../workerTasks';
 import { BookingSearchField } from '../../shared/BookingSearchField';
 import { searchBookings } from '../../../utils/bookingSearch';
 import { motion } from 'motion/react';
@@ -102,11 +103,9 @@ export function WorkerProfileScreen({
   }, [section]);
 
   // ── Derived (формулы 1-в-1 из родителя) ──
-  const isMyTask = (b: any) =>
-    b.workers.some((w: any) => w.workerId === workerId) ||
-    (b.additionalServices || []).some((as: any) => as.workers.some((w: any) => w.workerId === workerId));
-
-  const allMyTasks = (bookings || []).filter(isMyTask);
+  const allMyTasks = useMemo(() => bookings.filter(task => isWorkerTask(task, workerId)), [bookings, workerId]);
+  const visibleTasks = useMemo(() => section === 'history' ? searchBookings(allMyTasks, historyQuery) : [],
+    [allMyTasks, historyQuery, section]);
   const [earnings, setEarnings] = useState<Map<string, number> | null>(null);
   const [earningsError, setEarningsError] = useState(false);
   useEffect(() => {
@@ -481,7 +480,6 @@ export function WorkerProfileScreen({
 
   /* ── HISTORY ── */
   if (section === 'history') {
-    const visibleTasks = searchBookings(allMyTasks, historyQuery);
     return (
       <motion.div key="profile-history" initial={{ opacity: 0, x: 30 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 30 }} className="px-4 py-4">
         <button onClick={() => { setHistoryQuery(''); onSectionChange(null); }} className={`mb-4 flex items-center gap-2 text-sm ${sub}`}>

@@ -5,8 +5,8 @@ import {
   Tooltip as RTooltip, XAxis, YAxis,
 } from 'recharts';
 import { useApp } from '../../../context/AppContext';
-import { formatDate, getLastNDates, parseFlexibleDate } from '../../../utils/date';
-import { isFixedMasterService, FIXED_MASTER_EARNED } from '../../ui/utils';
+import { formatDate, getLastNDates } from '../../../utils/date';
+import { bookingsSince, summarizeBookings } from '../bookingStats';
 import { Money, StatTile } from '../../atmosfera';
 import { CancellationStatsCard } from '../../shared/CancellationStatsCard';
 
@@ -61,143 +61,35 @@ export function AdminStatsPage() {
   const { bookings, services, workers } = useApp();
   const [period, setPeriod] = useState<Period>('month');
 
-  const filtered = useMemo(() => {
-    const start = periodStart(period);
-    if (!start) return bookings;
-    return bookings.filter((b) => {
-      const parsed = parseFlexibleDate(b.date);
-      return parsed !== null && parsed >= start;
-    });
-  }, [bookings, period]);
-
-  const completedAll = useMemo(() => filtered.filter((b) => b.status === 'completed'), [filtered]);
   const todayLabel = formatDate(new Date());
-  const todayBookings = useMemo(
-    () => bookings.filter((b) => b.date === todayLabel),
-    [bookings, todayLabel],
+  const filtered = useMemo(() => bookingsSince(bookings, periodStart(period)), [bookings, period, todayLabel]);
+  const todayCount = useMemo(() => bookings.filter((b) => b.date === todayLabel).length, [bookings, todayLabel]);
+  const hoursDate = period === 'day' ? todayLabel : undefined;
+  const { statusCounts, payments, totalRevenue, byService, workerStats, referralStats, revenueByDate, hourData } = useMemo(
+    () => summarizeBookings(filtered, services, workers, hoursDate),
+    [filtered, services, workers, hoursDate],
   );
-  const totalRevenue = completedAll.reduce((s, b) => s + b.price, 0);
-  const avgCheck = completedAll.length > 0 ? Math.round(totalRevenue / completedAll.length) : 0;
-  const conversionRate = filtered.length > 0 ? Math.round((completedAll.length / filtered.length) * 100) : 0;
+  const completed = statusCounts.completed ?? 0;
+  const avgCheck = completed > 0 ? Math.round(totalRevenue / completed) : 0;
+  const conversionRate = filtered.length > 0 ? Math.round((completed / filtered.length) * 100) : 0;
 
-  const byService = useMemo(
-    () =>
-      services
-        .map((s) => ({
-          name: s.name.split(' ')[0],
-          count: filtered.filter((b) => b.serviceId === s.id).length,
-          revenue: filtered
-            .filter((b) => b.serviceId === s.id && b.status === 'completed')
-            .reduce((acc, b) => acc + b.price, 0),
-        }))
-        .filter((s) => s.count > 0)
-        .sort((a, b) => b.revenue - a.revenue),
-    [services, filtered],
-  );
-
-  const byStatus = useMemo(
-    () =>
-      (
-        [
-          ['new', 'Новые'],
-          ['confirmed', 'Подтверждены'],
-          ['scheduled', 'Запланировано'],
-          ['in_progress', 'В работе'],
-          ['completed', 'Завершено'],
-          ['admin_review', 'На уточнении'],
-          ['no_show', 'Не приехал'],
-          ['cancelled', 'Отменено'],
-        ] as const
-      )
-        .map(([key, name]) => ({ name, key, value: filtered.filter((b) => b.status === key).length }))
-        .filter((s) => s.value > 0),
-    [filtered],
-  );
-
-  const byPayment = useMemo(
-    () =>
-      (
-        [
-          ['Наличные', 'cash', 'var(--status-success)'],
-          ['Перевод', 'transfer', 'var(--primary-600)'],
-          ['По счёту', 'invoice', 'var(--primary-800)'],
-        ] as const
-      )
-        .map<{ name: string; value: number; color: string }>(([name, type, color]) => ({
-          name,
-          value: filtered.filter((b) => b.paymentSettled && b.paymentType === type).length,
-          color,
-        }))
-        .concat([
-          {
-            name: 'Не оплачено',
-            value: filtered.filter((b) => !b.paymentSettled).length,
-            color: 'var(--status-danger)',
-          },
-        ])
-        .filter((p) => p.value > 0),
-    [filtered],
-  );
-
-  const workerStats = useMemo(
-    () =>
-      workers
-        .filter((w) => w.role === 'worker' || w.role === 'owner')
-        .map((w) => ({
-          ...w,
-          tasks: completedAll.filter((b) => b.workers.some((bw) => bw.workerId === w.id)).length,
-          // Оценка для статистики: база = цена − допы(add) − работы в составе.
-          // Точная сумма — salary-detail с бэка (материалы/subtract/жалобы/master_pay_type).
-          earned: completedAll
-            .filter((b) => b.workers.some((bw) => bw.workerId === w.id))
-            .reduce((s, b) => {
-              const bw = b.workers.find((bwk) => bwk.workerId === w.id);
-              if (bw?.payType === 'fixed') return s + (bw.fixedAmount || 0);
-              if (isFixedMasterService(services, b.serviceId, b.service)) return s + FIXED_MASTER_EARNED;
-              const addTotal = (b.additionalServices || []).reduce((t, as) => t + (as.priceMode === 'subtract' ? 0 : as.price), 0);
-              const legacyTotal = (b.services || []).reduce((t, svc) => t + svc.price, 0);
-              const base = Math.max(0, b.price - addTotal - legacyTotal);
-              return s + Math.round(base * (bw?.percent || 0) / 100);
-            }, 0),
-        }))
-        .sort((a, b) => b.earned - a.earned),
-    [workers, completedAll, services],
-  );
+  const byStatus = useMemo(() => Object.entries(STATUS_LABELS_SHORT)
+    .map(([key, name]) => ({ name, key, value: statusCounts[key] ?? 0 }))
+    .filter((status) => status.value > 0), [statusCounts]);
+  const byPayment = useMemo(() => [
+    { name: 'Наличные', value: payments.cash, color: 'var(--status-success)' },
+    { name: 'Перевод', value: payments.transfer, color: 'var(--primary-600)' },
+    { name: 'По счёту', value: payments.invoice, color: 'var(--primary-800)' },
+    { name: 'Не оплачено', value: payments.unpaid, color: 'var(--status-danger)' },
+  ].filter((payment) => payment.value > 0), [payments]);
 
   const revenueData = useMemo(() => {
-    const days = period === 'day' ? getLastNDates(1) : getLastNDates(period === 'week' ? 7 : 30);
-    return days.map((date) => {
-      const formatted = formatDate(date);
-      return {
-        day: date.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' }),
-        revenue: filtered
-          .filter((booking) => booking.date === formatted && booking.status === 'completed')
-          .reduce((sum, booking) => sum + booking.price, 0),
-      };
-    });
-  }, [filtered, period]);
-
-  const hourData = useMemo(() => {
-    const source = period === 'day' ? todayBookings : filtered;
-    return Array.from(new Set(source.map((b) => b.time.slice(0, 2))))
-      .sort()
-      .map((hour) => ({
-        hour: `${hour}:00`,
-        count: source.filter((b) => b.time.startsWith(hour)).length,
-      }));
-  }, [filtered, todayBookings, period]);
-
-  const referralStats = useMemo(() => {
-    const map = new Map<string, { name: string; value: number; revenue: number }>();
-    filtered.forEach((b) => {
-      const src = (b.referralSource?.trim() || 'Не указано');
-      const cur = map.get(src) || { name: src, value: 0, revenue: 0 };
-      cur.value += 1;
-      if (b.status === 'completed') cur.revenue += b.price;
-      map.set(src, cur);
-    });
-    return Array.from(map.values()).sort((a, b) => b.value - a.value);
-  }, [filtered]);
+    if (period === 'day') return [];
+    return getLastNDates(period === 'week' ? 7 : 30).map((date) => ({
+      day: date.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' }),
+      revenue: revenueByDate.get(formatDate(date)) ?? 0,
+    }));
+  }, [revenueByDate, period, todayLabel]);
 
   const glass = 'border border-border bg-[var(--card)]';
   const sub = 'text-[var(--fg-secondary,#5A6072)]';
@@ -232,10 +124,10 @@ export function AdminStatsPage() {
         <StatTile label="Выручка" value={<Money amount={totalRevenue} />} />
         <StatTile label="Средний чек" value={<Money amount={avgCheck} />} />
         <StatTile label="Конверсия" value={`${conversionRate}%`} />
-        <StatTile label="Завершено" value={String(completedAll.length)} />
-        <StatTile label="Отменено" value={String(filtered.filter((b) => b.status === 'cancelled').length)} />
-        <StatTile label="На сегодня" value={String(todayBookings.length)} />
-        <StatTile label="В работе" value={String(filtered.filter((b) => b.status === 'in_progress').length)} />
+        <StatTile label="Завершено" value={String(completed)} />
+        <StatTile label="Отменено" value={String(statusCounts.cancelled ?? 0)} />
+        <StatTile label="На сегодня" value={String(todayCount)} />
+        <StatTile label="В работе" value={String(statusCounts.in_progress ?? 0)} />
       </div>
 
       <CancellationStatsCard bookings={filtered} />
@@ -347,7 +239,7 @@ export function AdminStatsPage() {
             <div className="min-w-0 flex-1 space-y-1">
               {referralStats.map((entry, idx) => {
                 const palette = ['#0EA5E9', '#8B5CF6', '#10B981', '#F59E0B', '#EF4444', '#6366F1', '#EC4899', '#71717A'];
-                const total = referralStats.reduce((s, r) => s + r.value, 0);
+                const total = filtered.length;
                 const pct = total > 0 ? Math.round((entry.value / total) * 100) : 0;
                 return (
                   <div key={entry.name} className="flex items-center justify-between gap-2 text-xs">

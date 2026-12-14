@@ -72,6 +72,7 @@ declare global {
 type RequestOptions = {
   method?: string;
   body?: unknown;
+  signal?: AbortSignal;
 };
 
 function getInitData(): string {
@@ -113,12 +114,22 @@ function getEncodeMap(encoding: string): Map<string, number> {
 function encodeWith(str: string, encoding: string): Uint8Array | null {
   const map = getEncodeMap(encoding);
   const out = new Uint8Array(str.length);
+  let remaining = 0;
   for (let i = 0; i < str.length; i++) {
     const b = map.get(str[i]);
     if (b === undefined) return null;
+    // Быстро отсеиваем невозможные UTF-8 последовательности без исключений
+    // на обычных русских словах. Окончательная проверка остаётся у TextDecoder.
+    if (remaining > 0) {
+      if (b < 0x80 || b > 0xbf) return null;
+      remaining--;
+    } else if (b >= 0x80) {
+      if (b < 0xc2 || b > 0xf4) return null;
+      remaining = b < 0xe0 ? 1 : b < 0xf0 ? 2 : 3;
+    }
     out[i] = b;
   }
-  return out;
+  return remaining === 0 ? out : null;
 }
 
 function decodeUtf8Strict(bytes: Uint8Array): string | null {
@@ -153,13 +164,12 @@ function repairStep(value: string): string | null {
   const variants = [value];
   // Апостроф при конвертациях искажался: байт 0x92 (’) часто превращался в '/`
   if (value.includes("'") || value.includes('`')) variants.push(value.replace(/['`]/g, '\u2019'));
-  const seen = new Set<string>([value]);
   for (const text of variants) {
     for (const encoding of MOJIBAKE_ENCODINGS) {
       const bytes = encodeWith(text, encoding);
       if (!bytes) continue;
       const fixed = decodeUtf8Strict(bytes);
-      if (!fixed || fixed === value || seen.has(fixed)) continue;
+      if (!fixed || fixed === value) continue;
       // Результат обязан быть похож на осмысленный текст (кириллица, ₽/€/№,
       // типографика, символы, эмодзи) — иначе это ложное срабатывание.
       if (!looksLikeFixedMojibake(fixed)) continue;
@@ -181,19 +191,41 @@ function repairMojibake(value: string): string {
 }
 
 function repairNested<T>(value: T): T {
-  if (typeof value === 'string') return repairMojibake(value) as unknown as T;
-  if (Array.isArray(value)) return (value as unknown[]).map((v) => repairNested(v)) as unknown as T;
-  if (value && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      // Ключи тоже чиним: сервер отдаёт динамические ключи (имена услуг/категорий),
-      // старые строки там бывают битыми. ASCII-ключи repairMojibake возвращает как есть.
-      const fixedKey = repairMojibake(k);
-      out[fixedKey] = repairNested(v);
-    }
-    return out as T;
+  // Имена и названия услуг повторяются в истории. Кэш живёт только до
+  // конца обработки текущего ответа и не удерживает длинные комментарии.
+  const cache = new Map<string, string>();
+  function fix(text: string): string {
+    if (!/[^\u0000-\u007F]/.test(text)) return text;
+    const cached = cache.get(text);
+    if (cached !== undefined) return cached;
+    const fixed = repairMojibake(text);
+    if (cache.size < 1024 && text.length <= 256) cache.set(text, fixed);
+    return fixed;
   }
-  return value;
+
+  // Работаем только со свежим JSON из response.json(). Новый объект нужен
+  // лишь при переименовании ключей, чтобы сохранить порядок при совпадениях.
+  function visit(item: unknown): unknown {
+    if (typeof item === 'string') return fix(item);
+    if (Array.isArray(item)) {
+      for (let i = 0; i < item.length; i++) {
+        const fixed = visit(item[i]);
+        if (fixed !== item[i]) item[i] = fixed;
+      }
+    } else if (item && typeof item === 'object') {
+      const obj = item as Record<string, unknown>;
+      let rename = false;
+      for (const key in obj) {
+        if (!Object.prototype.hasOwnProperty.call(obj, key)) continue;
+        if (!rename && fix(key) !== key) rename = true;
+        const fixed = visit(obj[key]);
+        if (fixed !== obj[key]) obj[key] = fixed;
+      }
+      if (rename) return Object.fromEntries(Object.keys(obj).map(key => [fix(key), obj[key]]));
+    }
+    return item;
+  }
+  return visit(value) as T;
 }
 
 async function getErrorDetail(response: Response) {
@@ -302,6 +334,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   const response = await fetch(`${API_BASE_URL}${path}`, {
     method,
     headers,
+    signal: options.signal,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 

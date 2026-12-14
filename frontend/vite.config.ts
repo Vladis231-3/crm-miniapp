@@ -78,5 +78,14 @@ export default defineConfig({
   // Let Rollup share chart code only between screens that import it.
   build: {
     chunkSizeWarningLimit: 900,
+    rollupOptions: {
+      output: {
+        // Иконки используются на нескольких экранах. Объединяем их, чтобы
+        // браузер не запрашивал десятки файлов по 300–600 байт при входе.
+        manualChunks(id) {
+          if (id.includes('/node_modules/lucide-react/')) return 'icons'
+        },
+      },
+    },
   },
 })

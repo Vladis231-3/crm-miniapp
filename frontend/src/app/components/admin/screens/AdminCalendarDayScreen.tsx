@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, animate, motion, useMotionValue, type Variants } from 'motion/react';
 import { Calendar, ChevronDown, ChevronRight, Package, Plus, Search } from 'lucide-react';
 import type { Booking, Service } from '../../../context/AppContext';
@@ -88,8 +88,8 @@ export function AdminCalendarDayScreen({
   const [listOpen, setListOpen] = useState(false);
   const [bookingQuery, setBookingQuery] = useState('');
   const searching = Boolean(bookingQuery.trim());
-  const visibleToday = searchBookings(todayBookings, bookingQuery);
-  const visibleOther = searchBookings(otherBookings, bookingQuery);
+  const visibleToday = useMemo(() => searchBookings(todayBookings, bookingQuery), [todayBookings, bookingQuery]);
+  const visibleOther = useMemo(() => searchBookings(otherBookings, bookingQuery), [otherBookings, bookingQuery]);
   const inProgress = todayBookings.filter((i) => i.status === 'in_progress').length;
   const pending = todayBookings.filter((i) => i.status !== 'completed' && i.status !== 'in_progress').length;
   const completed = todayBookings.filter((i) => i.status === 'completed').length;
@@ -278,7 +278,7 @@ export function AdminCalendarDayScreen({
                       key={booking.id}
                       booking={booking}
                       services={services}
-                      onOpen={() => onOpenBooking(booking)}
+                      onOpen={onOpenBooking}
                     />
                   ))
                 )}
@@ -289,7 +289,7 @@ export function AdminCalendarDayScreen({
                   <h3 className={`mb-3 text-sm font-medium ${sub}`}>Другие записи</h3>
                   <motion.div variants={listVariants} initial="hidden" animate="show" className="space-y-3">
                     {visibleOther.map((booking) => (
-                      <OtherBookingRow key={booking.id} booking={booking} onOpen={() => onOpenBooking(booking)} />
+                      <OtherBookingRow key={booking.id} booking={booking} onOpen={onOpenBooking} />
                     ))}
                   </motion.div>
                 </div>
@@ -302,14 +302,14 @@ export function AdminCalendarDayScreen({
   );
 }
 
-function DayBookingCard({
+const DayBookingCard = memo(function DayBookingCard({
   booking,
   services,
   onOpen,
 }: {
   booking: Booking;
   services: Service[];
-  onOpen: () => void;
+  onOpen: (booking: Booking) => void;
 }) {
   const sub = 'text-[var(--fg-secondary,#5A6072)]';
   const fixed = isFixedMasterService(services, booking.serviceId, booking.service);
@@ -317,7 +317,7 @@ function DayBookingCard({
     <motion.button
       variants={cardItem}
       whileTap={{ scale: 0.98 }}
-      onClick={onOpen}
+      onClick={() => onOpen(booking)}
       className="w-full rounded-2xl border border-border p-4 text-left"
     >
       <div className="flex items-start gap-3">
@@ -360,15 +360,15 @@ function DayBookingCard({
       </div>
     </motion.button>
   );
-}
+});
 
-function OtherBookingRow({ booking, onOpen }: { booking: Booking; onOpen: () => void }) {
+const OtherBookingRow = memo(function OtherBookingRow({ booking, onOpen }: { booking: Booking; onOpen: (booking: Booking) => void }) {
   const sub = 'text-[var(--fg-secondary,#5A6072)]';
   return (
     <motion.button
       variants={cardItem}
       whileTap={{ scale: 0.98 }}
-      onClick={onOpen}
+      onClick={() => onOpen(booking)}
       className="w-full rounded-2xl border border-border p-4 text-left"
     >
       <div className="flex items-center justify-between">
@@ -398,7 +398,7 @@ function OtherBookingRow({ booking, onOpen }: { booking: Booking; onOpen: () => 
       </div>
     </motion.button>
   );
-}
+});
 
 // ── Локальные хелперы (формулы из родителя) ──
 function mainServiceBasePrice(booking: Booking): number {

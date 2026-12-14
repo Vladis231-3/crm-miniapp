@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   ArrowLeft,
@@ -60,7 +60,7 @@ export function ClientApp() {
   const [selectedService, setSelectedService] = useState<Service | null>(null);
   // T3: стабильный ключ попытки — дабл-клик/ретрай той же формы replay'ится,
   // а не двоится. Обновляется после успеха.
-  const confirmKeyRef = useRef<string>(newClientRequestId());
+  const confirmKeyRef = useRef<string | null>(null);
   const [selectedSlot, setSelectedSlot] = useState<string | null>(null);
   const [selectedDate, setSelectedDate] = useState(upcomingDates[0] || '');
   const [confirmedBooking, setConfirmedBooking] = useState<{ price: number; duration: number } | null>(null);
@@ -101,12 +101,14 @@ export function ClientApp() {
   // AppContext пересоздаёт функцию при каждом рендере, в том числе при смене темы.
   // Актуальные слоты и тарифы запрашиваем только при изменении параметров записи.
   const availabilityRef = useRef(getBookingAvailabilityForDate);
+  const slotsOpen = useRef(false);
   useEffect(() => {
     availabilityRef.current = getBookingAvailabilityForDate;
   }, [getBookingAvailabilityForDate]);
 
   useEffect(() => {
     if (!selectedService || !selectedDate || page !== 'slots') {
+      slotsOpen.current = false;
       setSlotAvailability([]);
       setSlotsLoading(false);
       return;
@@ -118,32 +120,40 @@ export function ClientApp() {
       return;
     }
 
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setSlotsLoading(true);
+    setSlotAvailability([]);
     const loadAvailability = async () => {
       try {
-        setSlotsLoading(true);
-        setSlotAvailability([]);
         const durationMinutes = isBoxRentalService(selectedService)
           ? boxRentalHours * 60
           : selectedService.duration;
         const nextSlots = await availabilityRef.current(selectedDate, {
+          signal,
           durationMinutes,
           serviceId: selectedService.id,
           resourceGroup: serviceResourceGroup(selectedService),
         });
-        if (!cancelled) {
+        if (!signal.aborted) {
           setSlotAvailability(nextSlots);
         }
       } finally {
-        if (!cancelled) {
+        if (!signal.aborted) {
           setSlotsLoading(false);
         }
       }
     };
 
-    void loadAvailability();
+    // При входе сразу запрашиваем слоты. Серия быстрых кликов по датам
+    // или длительности аренды требует только последнего расчёта.
+    let timer: number | undefined;
+    if (slotsOpen.current) timer = window.setTimeout(loadAvailability, 150);
+    else void loadAvailability();
+    slotsOpen.current = true;
     return () => {
-      cancelled = true;
+      window.clearTimeout(timer);
+      controller.abort();
     };
   }, [boxRentalHours, page, selectedDate, selectedService]);
 
@@ -158,13 +168,19 @@ export function ClientApp() {
     setDetailingNote('');
   }, [selectedService?.id]);
 
-  // Поиск/категории каталога переехали в screens/CatalogScreen.tsx
-  const clientBookings = bookings.filter((booking) => booking.clientId === session?.actorId);
-  const upcomingBookings = clientBookings.filter((booking) => UPCOMING_STATUSES.has(booking.status));
-  const completedBookings = clientBookings.filter((booking) => booking.status === 'completed');
-  const totalSpent = completedBookings.reduce((sum, booking) => sum + booking.price, 0);
-  const myNotifications = notifications.filter((notification) => notification.recipientRole === 'client' && notification.recipientId === session?.actorId);
-  const unreadCount = myNotifications.filter(n => !n.read).length;
+  const { clientBookings, upcomingCount, completedBookings, totalSpent } = useMemo(() => {
+    const clientBookings = bookings.filter(booking => booking.clientId === session?.actorId);
+    const completedBookings = clientBookings.filter(booking => booking.status === 'completed');
+    return {
+      clientBookings,
+      upcomingCount: clientBookings.filter(booking => UPCOMING_STATUSES.has(booking.status)).length,
+      completedBookings,
+      totalSpent: completedBookings.reduce((sum, booking) => sum + booking.price, 0),
+    };
+  }, [bookings, session?.actorId]);
+  const unreadCount = useMemo(() => notifications.filter(notification =>
+    notification.recipientRole === 'client' && notification.recipientId === session?.actorId && !notification.read
+  ).length, [notifications, session?.actorId]);
   const compatibleBoxes = bookingBoxesForService(selectedService, boxes);
   const defaultBoxName = compatibleBoxes[0]?.name || 'Детейлинг';
 
@@ -207,9 +223,8 @@ export function ClientApp() {
     ? slotAvailability.find(slot => slot.time === selectedSlot && slot.available)
     : undefined;
   const quotedPrice = selectedRentalSlot?.rentalPrice ?? selectedPrice;
-  const slotCards = slotAvailability.filter((slot) => slot.available || slot.occupiedBoxes > 0);
-  const availableSlotCards = slotCards.filter((slot) => slot.available).length;
-  const occupiedSlotCards = slotCards.filter((slot) => !slot.available).length;
+  const slotCards = useMemo(() => slotAvailability.filter(slot => slot.available || slot.occupiedBoxes > 0), [slotAvailability]);
+  const availableSlotCards = slotCards.filter(slot => slot.available).length;
 
   const handleConfirmBooking = async () => {
     if (!selectedService || !session) return;
@@ -226,6 +241,7 @@ export function ClientApp() {
       return;
     }
     const primaryVehicle = selectedBookingVehicle;
+    confirmKeyRef.current ??= newClientRequestId();
     const booking = await addBooking({
       clientRequestId: confirmKeyRef.current,
       clientId: session.actorId,
@@ -250,7 +266,7 @@ export function ClientApp() {
       notes: detailingNote.trim() || undefined,
     });
     setConfirmedBooking(booking);
-    confirmKeyRef.current = newClientRequestId();
+    confirmKeyRef.current = null;
     setPage('confirm');
   };
 
@@ -355,9 +371,9 @@ export function ClientApp() {
         >
           <CalendarDays size={20} strokeWidth={1.75} style={{ color: page === 'bookings' ? primary : undefined }} className={page !== 'bookings' ? sub : ''} />
           <span className="text-xs" style={{ color: page === 'bookings' ? primary : undefined }}>Мои записи</span>
-          {upcomingBookings.length > 0 && (
+          {upcomingCount > 0 && (
             <span className="absolute top-2 right-8 w-4 h-4 bg-red-500 text-white text-[10px] rounded-full flex items-center justify-center">
-              {upcomingBookings.length}
+              {upcomingCount}
             </span>
           )}
         </button>
@@ -414,9 +430,9 @@ export function ClientApp() {
               durationMinutes={selectedDuration}
               price={selectedPrice}
               availableCount={availableSlotCards}
-              occupiedCount={occupiedSlotCards}
+              occupiedCount={slotCards.length - availableSlotCards}
               isDetailing={selectedServiceIsDetailing}
-              slots={slotAvailability}
+              slots={slotCards}
               loading={slotsLoading}
               selectedSlot={selectedSlot}
               onSelectSlot={(time) => { setSelectedSlot(time); setShowSlotModal(true); }}
@@ -447,6 +463,9 @@ export function ClientApp() {
             >
               <h2 className="text-lg font-semibold mb-4">Мои записи</h2>
               <BookingsScreen
+                clientBookings={clientBookings}
+                completedBookings={completedBookings}
+                totalSpent={totalSpent}
                 onNavigateToCatalog={() => setPage('catalog')}
                 onRequestCancel={setShowCancelConfirm}
               />
@@ -454,7 +473,7 @@ export function ClientApp() {
           )}
 
           {page === 'profile' && (
-            <ProfileScreen upcomingCount={upcomingBookings.length} completedCount={completedBookings.length} totalSpent={totalSpent} />
+            <ProfileScreen upcomingCount={upcomingCount} completedCount={completedBookings.length} totalSpent={totalSpent} />
           )}
         </AnimatePresence>
       </div>

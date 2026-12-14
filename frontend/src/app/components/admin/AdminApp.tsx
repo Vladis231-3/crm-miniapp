@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useVisualViewport } from '../../utils/useVisualViewport';
 import { AttendanceTable } from '../shared/AttendanceTable';
 import { motion, AnimatePresence } from 'motion/react';
@@ -21,6 +21,7 @@ import {
   ShiftSection,
 } from './settings-sections/AdminSettingsSections';
 import { AdminCalendarDayScreen } from './screens/AdminCalendarDayScreen';
+import { availableMaterials } from '../../utils/availableMaterials';
 import { Sheet, StatusBadge } from '../atmosfera';
 import { AssignWorkersDialog, type AssignedWorkerDraft } from './shared/AssignWorkersDialog';
 import { useApp, Booking, BookingStatus, type AdditionalService, type EmployeeSetting, type PayrollEntryKind, type RegisteredClient, type Role, type Worker } from '../../context/AppContext';
@@ -53,30 +54,6 @@ const AdminStatsPage = lazy(() => import('./screens/AdminStatsPage').then(m => (
 const AdminClientsPage = lazy(() => import('./screens/AdminClientsPage').then(m => ({ default: m.AdminClientsPage })));
 const AdminStockPage = lazy(() => import('./screens/AdminStockPage').then(m => ({ default: m.AdminStockPage })));
 const AdminEmployeesPage = lazy(() => import('./screens/AdminEmployeesPage').then(m => ({ default: m.AdminEmployeesPage })));
-
-// Helper for unlimited category nesting — returns categoryId + all descendant ids
-function stockCategoryIdsWithDescendants(rootId: string, categories: { id: string; parentId?: string }[]): string[] {
-  const map = new Map<string, string[]>();
-  categories.forEach((c) => {
-    if (!c.parentId) return;
-    if (!map.has(c.parentId)) map.set(c.parentId, []);
-    map.get(c.parentId)!.push(c.id);
-  });
-  const result: string[] = [rootId];
-  const queue = [rootId];
-  const visited = new Set<string>();
-  while (queue.length) {
-    const cur = queue.shift()!;
-    if (visited.has(cur)) continue;
-    visited.add(cur);
-    const children = map.get(cur) || [];
-    children.forEach((childId) => {
-      result.push(childId);
-      queue.push(childId);
-    });
-  }
-  return result;
-}
 
 const STATUS_LABELS: Record<string, string> = {
   new: 'Новая заявка',
@@ -338,17 +315,35 @@ export function AdminApp() {
   const [payrollDateFrom, setPayrollDateFrom] = useState('');
   const [payrollDateTo, setPayrollDateTo] = useState('');
   const [payrollData, setPayrollData] = useState<Worker[] | null>(null);
-  const masterWorkers = workers.filter((worker) => worker.role === 'worker' || worker.role === 'owner');
-  const newBookingClient = findBookingClient(registeredClients, newBookingForm);
+  const masterWorkers = useMemo(
+    () => workers.filter((worker) => worker.role === 'worker' || worker.role === 'owner'),
+    [workers],
+  );
+  const { clientId, clientPhone, plate, plateType } = newBookingForm;
+  const newBookingClient = useMemo(
+    () => findBookingClient(registeredClients, { clientId, clientPhone, plate, plateType }),
+    [registeredClients, clientId, clientPhone, plate, plateType],
+  );
   const newBookingNote = resolveBookingNote(newBookingClient, newBookingForm.noteEdit);
-  const newBookingClientVehicles = newBookingForm.clientId
-    ? (() => {
-      const client = registeredClients.find((c) => c.id === newBookingForm.clientId);
-      if (!client) return [];
-      return (client.vehicles?.length ? client.vehicles : [{ car: client.car, plate: client.plate, plateType: client.plateType }])
-        .filter((vehicle) => vehicle.car || vehicle.plate);
-    })()
-    : [];
+  const newBookingClientVehicles = useMemo(() => {
+    const client = newBookingClient;
+    if (!clientId || !client) return [];
+    return (client.vehicles?.length ? client.vehicles : [{ car: client.car, plate: client.plate, plateType: client.plateType }])
+      .filter((vehicle) => vehicle.car || vehicle.plate);
+  }, [clientId, newBookingClient]);
+  const clientNameQuery = showClientSearch ? newBookingForm.clientName.trim().toLowerCase() : '';
+  const matchingClients = useMemo(
+    () => clientNameQuery ? registeredClients.filter((c) => c.name.toLowerCase().includes(clientNameQuery)) : [],
+    [registeredClients, clientNameQuery],
+  );
+  const newMaterials = useMemo(
+    () => showMaterialPicker ? availableMaterials(stockItems, stockCategories, materialPickerCategory) : [],
+    [showMaterialPicker, stockItems, stockCategories, materialPickerCategory],
+  );
+  const editMaterials = useMemo(
+    () => showEditMaterialPicker ? availableMaterials(stockItems, stockCategories, editMaterialPickerCategory) : [],
+    [showEditMaterialPicker, stockItems, stockCategories, editMaterialPickerCategory],
+  );
 
   useEffect(() => setBoxes(liveBoxes), [liveBoxes]);
   useEffect(() => setScheduleState(liveSchedule), [liveSchedule]);
@@ -396,27 +391,23 @@ export function AdminApp() {
   useEffect(() => setProfile(settings.adminProfile), [settings.adminProfile]);
   useEffect(() => {
     setPayrollSettings(
-      workers
-        .filter((worker) => worker.role === 'worker' || worker.role === 'owner')
-        .map((worker) => ({
-          id: worker.id,
-          role: 'worker',
-          name: worker.name,
-          percent: worker.defaultPercent,
-          salaryBase: worker.salaryBase,
-          salaryPerShift: worker.salaryPerShift,
-          active: worker.active,
-          telegramChatId: worker.telegramChatId,
-        })),
+      masterWorkers.map((worker) => ({
+        id: worker.id,
+        role: 'worker',
+        name: worker.name,
+        percent: worker.defaultPercent,
+        salaryBase: worker.salaryBase,
+        salaryPerShift: worker.salaryPerShift,
+        active: worker.active,
+        telegramChatId: worker.telegramChatId,
+      })),
     );
     setPayrollDrafts((current) =>
       Object.fromEntries(
-        workers
-          .filter((worker) => worker.role === 'worker' || worker.role === 'owner')
-          .map((worker) => [worker.id, current[worker.id] || { kind: 'advance', amount: '', note: '' }]),
+        masterWorkers.map((worker) => [worker.id, current[worker.id] || { kind: 'advance', amount: '', note: '' }]),
       ),
     );
-  }, [workers]);
+  }, [masterWorkers]);
   useEffect(() => {
     setPayrollError(null);
   }, [settingsSection]);
@@ -442,13 +433,35 @@ export function AdminApp() {
 
   const staffRoleTitle = session?.role === 'accountant' ? 'Бухгалтер' : 'Администратор';
   const staffNotificationsRole = session?.role === 'accountant' ? 'accountant' : 'admin';
-  const adminNotifications = notifications.filter((notification) =>
+  const adminNotifications = useMemo(() => notifications.filter((notification) =>
     staffNotificationsRole === 'accountant'
       ? notification.recipientRole === 'accountant' || notification.recipientRole === 'admin'
       : notification.recipientRole === 'admin',
-  );
-  const unreadCount = adminNotifications.filter((notification) => !notification.read).length;
-  const todayBookings = bookings.filter(b => b.date === todayLabel).sort((a, b) => a.time.localeCompare(b.time));
+  ), [notifications, staffNotificationsRole]);
+  const unreadCount = useMemo(() => adminNotifications.filter((notification) => !notification.read).length, [adminNotifications]);
+  const calendar = useMemo(() => {
+    if (page !== 'calendar') return null;
+    const todayBookings: Booking[] = [];
+    const otherBookings: Booking[] = [];
+    for (const booking of bookings) {
+      (booking.date === todayLabel ? todayBookings : otherBookings).push(booking);
+    }
+    todayBookings.sort((a, b) => a.time.localeCompare(b.time));
+    return (
+      <AdminCalendarDayScreen
+        todayBookings={todayBookings}
+        otherBookings={otherBookings}
+        services={services}
+        unreadCount={unreadCount}
+        todayLabel={todayLabel}
+        onQuickCreate={() => setShowNewBooking(true)}
+        onGoClients={() => setPage('clients')}
+        onGoStock={() => setPage('stock')}
+        onOpenNotifications={() => setShowNotifPanel(true)}
+        onOpenBooking={(booking) => { setSelectedBooking(booking); setShowSlideOver(true); }}
+      />
+    );
+  }, [page, bookings, todayLabel, services, unreadCount]);
 
   const glass = isDark ? 'bg-white/5 backdrop-blur-md border border-white/10' : 'bg-white/70 backdrop-blur-md border border-white/50 shadow-sm';
   const bg = isDark ? 'bg-[#131316]' : 'bg-[#F7F7F8]';
@@ -1263,20 +1276,7 @@ export function AdminApp() {
         <AnimatePresence mode="wait">
 
           {/* CALENDAR */}
-          {page === 'calendar' && (
-            <AdminCalendarDayScreen
-              todayBookings={todayBookings}
-              otherBookings={bookings.filter((b) => b.date !== todayLabel)}
-              services={services}
-              unreadCount={unreadCount}
-              todayLabel={todayLabel}
-              onQuickCreate={() => setShowNewBooking(true)}
-              onGoClients={() => setPage('clients')}
-              onGoStock={() => setPage('stock')}
-              onOpenNotifications={() => setShowNotifPanel(true)}
-              onOpenBooking={(booking) => { setSelectedBooking(booking); setShowSlideOver(true); }}
-            />
-          )}
+          {calendar}
 
           {/* STATS */}
           {page === 'stats' && <AdminStatsPage />}
@@ -2683,14 +2683,7 @@ export function AdminApp() {
                           </div>
                         </div>
                         <div className="overflow-y-auto p-4 space-y-2">
-                            {stockItems
-                            .filter(item => {
-                              if (!editMaterialPickerCategory) return true;
-                              const catIds = stockCategoryIdsWithDescendants(editMaterialPickerCategory, stockCategories);
-                              return item.categoryId ? catIds.includes(item.categoryId) : item.category === stockCategories.find(c => c.id === editMaterialPickerCategory)?.name;
-                            })
-                            .filter(item => item.qty > 0)
-                            .map(item => (
+                            {editMaterials.map(item => (
                               <div key={item.id} className={`${glass} rounded-xl p-3 flex items-center justify-between gap-3`}>
                                 <div className="min-w-0 flex-1">
                                   <div className="text-sm font-medium">{item.name}</div>
@@ -2706,11 +2699,7 @@ export function AdminApp() {
                                   style={{ background: primary }}>Выбрать</button>
                               </div>
                             ))}
-                          {stockItems.filter(item => {
-                            if (!editMaterialPickerCategory) return true;
-                            const catIds = stockCategoryIdsWithDescendants(editMaterialPickerCategory, stockCategories);
-                            return item.categoryId ? catIds.includes(item.categoryId) : item.category === stockCategories.find(c => c.id === editMaterialPickerCategory)?.name;
-                          }).filter(item => item.qty > 0).length === 0 && (
+                          {editMaterials.length === 0 && (
                             <div className={`text-sm ${sub} text-center py-6`}>Нет материалов в этой категории</div>
                           )}
                         </div>
@@ -3224,14 +3213,7 @@ export function AdminApp() {
                           </div>
                         </div>
                         <div className="overflow-y-auto p-4 space-y-2">
-                          {stockItems
-                            .filter(item => {
-                              if (!materialPickerCategory) return true;
-                              const catIds = stockCategoryIdsWithDescendants(materialPickerCategory, stockCategories);
-                              return item.categoryId ? catIds.includes(item.categoryId) : item.category === stockCategories.find(c => c.id === materialPickerCategory)?.name;
-                            })
-                            .filter(item => item.qty > 0)
-                            .map(item => (
+                          {newMaterials.map(item => (
                               <div key={item.id} className={`${glass} rounded-xl p-3 flex items-center justify-between gap-3`}>
                                 <div className="min-w-0 flex-1">
                                   <div className="text-sm font-medium">{item.name}</div>
@@ -3247,11 +3229,7 @@ export function AdminApp() {
                                   style={{ background: primary }}>Выбрать</button>
                               </div>
                             ))}
-                          {stockItems.filter(item => {
-                            if (!materialPickerCategory) return true;
-                            const catIds = stockCategoryIdsWithDescendants(materialPickerCategory, stockCategories);
-                            return item.categoryId ? catIds.includes(item.categoryId) : item.category === stockCategories.find(c => c.id === materialPickerCategory)?.name;
-                          }).filter(item => item.qty > 0).length === 0 && (
+                          {newMaterials.length === 0 && (
                             <div className={`text-sm ${sub} text-center py-6`}>Нет материалов в этой категории</div>
                           )}
                         </div>
@@ -3352,18 +3330,11 @@ export function AdminApp() {
                   <button onClick={() => setShowClientSearch(false)} className={`p-1.5 rounded-lg ${glass}`}><X size={16} strokeWidth={1.75} /></button>
                 </div>
                 <div className="text-xs" style={{ color: sub }}>
-                  {(() => {
-                    const q = newBookingForm.clientName.trim().toLowerCase();
-                    const matches = q ? registeredClients.filter(c => c.name.toLowerCase().includes(q)) : [];
-                    return matches.length > 0 ? `Найдено ${matches.length} клиент${matches.length === 1 ? '' : 'ов'}` : 'Введите имя для поиска';
-                  })()}
+                  {matchingClients.length > 0 ? `Найдено ${matchingClients.length} клиент${matchingClients.length === 1 ? '' : 'ов'}` : 'Введите имя для поиска'}
                 </div>
               </div>
               <div className="overflow-y-auto p-4 space-y-2">
-                {(() => {
-                  const q = newBookingForm.clientName.trim().toLowerCase();
-                  const matches = q ? registeredClients.filter(c => c.name.toLowerCase().includes(q)) : [];
-                  return matches.length > 0 ? matches.map(client => (
+                {matchingClients.length > 0 ? matchingClients.map(client => (
                     <button key={client.id} type="button" onClick={() => {
                       const clientVehicles = (client.vehicles?.length ? client.vehicles : [{ car: client.car, plate: client.plate, plateType: client.plateType }])
                         .filter((vehicle) => vehicle.car || vehicle.plate);
@@ -3389,11 +3360,10 @@ export function AdminApp() {
                   )) : (
                     <EmptyState
                       icon={Search}
-                      title={q ? 'Ничего не найдено' : 'Поиск клиентов'}
-                      subtitle={q ? 'Проверьте написание имени или телефона' : 'Начните вводить имя клиента'}
+                      title={clientNameQuery ? 'Ничего не найдено' : 'Поиск клиентов'}
+                      subtitle={clientNameQuery ? 'Проверьте написание имени или телефона' : 'Начните вводить имя клиента'}
                     />
-                  );
-                })()}
+                  )}
               </div>
             </motion.div>
           </motion.div>

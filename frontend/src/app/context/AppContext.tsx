@@ -1,7 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { reconcileNotifications } from './notifications';
 import { apiDownload, apiRequest, getTelegramWebApp } from '../api';
 import { createSessionRequests, type BookingHistoryPage } from './sessionRequests';
-import { getScheduleDayIndex, getUpcomingDates, isPastTimeSlot, parseFlexibleDate } from '../utils/date';
+import { formatDate, getScheduleDayIndex, getUpcomingDates, isPastTimeSlot, parseFlexibleDate } from '../utils/date';
 
 export type Role = 'client' | 'admin' | 'worker' | 'owner' | 'accountant';
 export type BookingStatus = 'new' | 'confirmed' | 'scheduled' | 'in_progress' | 'completed' | 'no_show' | 'cancelled' | 'admin_review';
@@ -254,6 +255,13 @@ export interface Booking {
   startedAt?: string | null;
   completedAt?: string | null;
 }
+
+type AvailabilityOptions = {
+  durationMinutes?: number;
+  serviceId?: string;
+  resourceGroup?: string;
+  signal?: AbortSignal;
+};
 
 export interface BookingSlotAvailability {
   time: string;
@@ -901,7 +909,7 @@ interface AppContextType {
   todayLabel: string;
   tomorrowLabel: string;
   getTimeSlotsForDate: (date: string, options?: { durationMinutes?: number; boxName?: string; resourceGroup?: string }) => string[];
-  getBookingAvailabilityForDate: (date: string, options?: { durationMinutes?: number; serviceId?: string; resourceGroup?: string }) => Promise<BookingSlotAvailability[]>;
+  getBookingAvailabilityForDate: (date: string, options?: AvailabilityOptions) => Promise<BookingSlotAvailability[]>;
   loginClient: (profile: { name: string; car?: string; plate?: string; registered?: boolean }) => Promise<Role>;
   linkStaff: (login: string, password: string) => Promise<Role>;
   switchRole: (targetRole: Role) => Promise<void>;
@@ -925,7 +933,7 @@ interface AppContextType {
   sendDepositExport: (clientId: string) => Promise<OwnerExportDelivery>;
   sendDepositExportAll: () => Promise<OwnerExportDelivery>;
   addBooking: (booking: BookingCreateInput) => Promise<Booking>;
-  updateBooking: (id: string, updates: BookingUpdateInput) => Promise<Booking>;
+  updateBooking: (id: string, updates: BookingUpdateInput, signal?: AbortSignal) => Promise<Booking>;
   deleteBooking: (id: string) => Promise<void>;
   addBookingService: (bookingId: string, service: Omit<BookingServiceItem, 'serviceId'> & { serviceId: string }) => Promise<Booking>;
   addBookingAdditionalService: (bookingId: string, service: AddAdditionalServiceInput) => Promise<Booking>;
@@ -934,7 +942,7 @@ interface AppContextType {
   addNotification: (notification: Omit<Notification, 'id' | 'createdAt'>) => Promise<void>;
   markNotificationRead: (id: string) => Promise<void>;
   markAllNotificationsRead: (role: Role) => Promise<void>;
-  refreshNotifications: () => Promise<void>;
+  refreshNotifications: (signal?: AbortSignal) => Promise<void>;
   sendWorkerBroadcast: (message: string, workerIds?: string[]) => Promise<WorkerBroadcastResult>;
   takeNotificationToWork: (id: string) => Promise<void>;
   completeNotificationTask: (id: string) => Promise<void>;
@@ -1169,7 +1177,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [settings, setSettings] = useState<SettingsBundle>(EMPTY_SETTINGS);
   const [content, setContent] = useState<ContentData>(EMPTY_CONTENT);
 
-  const upcomingDates = getUpcomingDates(10);
+  const [upcomingDates, setUpcomingDates] = useState(() => getUpcomingDates(10));
+  // Смена дня не должна зависеть от появления новых уведомлений.
+  useEffect(() => {
+    let timer: number;
+    function syncDates() {
+      window.clearTimeout(timer);
+      const now = new Date();
+      const nextDay = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+      setUpcomingDates(current => current[0] === formatDate(now) ? current : getUpcomingDates(10));
+      timer = window.setTimeout(syncDates, nextDay.getTime() - now.getTime());
+    }
+    syncDates();
+    document.addEventListener('visibilitychange', syncDates);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', syncDates);
+    };
+  }, []);
   const todayLabel = upcomingDates[0];
   const tomorrowLabel = upcomingDates[1] || upcomingDates[0];
 
@@ -1545,9 +1570,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return created;
   }
 
-  async function updateBooking(id: string, updates: BookingUpdateInput) {
+  async function updateBooking(id: string, updates: BookingUpdateInput, signal?: AbortSignal) {
     const saved = sessionRequests.beginBookingChange();
-    const updated = normalizeBooking(await apiRequest<BookingResponse>(`/api/bookings/${id}`, { method: 'PATCH', body: updates }));
+    const updated = normalizeBooking(await apiRequest<BookingResponse>(`/api/bookings/${id}`, { method: 'PATCH', body: updates, signal }));
     saved();
     setBookings((current) => current.map((booking) => (booking.id === id ? updated : booking)));
     if (updated.clientId) {
@@ -1639,9 +1664,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }));
   }
 
-  async function refreshNotifications() {
-    const list = await apiRequest<BootstrapPayload['notifications']>('/api/notifications');
-    setNotifications(list.map((notification) => ({ ...notification, createdAt: new Date(notification.createdAt) })));
+  async function refreshNotifications(signal?: AbortSignal) {
+    const list = await apiRequest<BootstrapPayload['notifications']>('/api/notifications', { signal });
+    setNotifications(current => {
+      // Пока шёл запрос, пользователь мог отметить сообщения или сменить роль.
+      if (current !== notifications) return current;
+      return reconcileNotifications(current, list);
+    });
   }
 
   async function sendWorkerBroadcast(message: string, workerIds?: string[]): Promise<WorkerBroadcastResult> {
@@ -2063,7 +2092,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
   }
 
-  async function getBookingAvailabilityForDate(date: string, options?: { durationMinutes?: number; serviceId?: string; resourceGroup?: string }) {
+  async function getBookingAvailabilityForDate(date: string, options?: AvailabilityOptions) {
     const durationMinutes = Math.max(1, options?.durationMinutes ?? 30);
     try {
       const params = new URLSearchParams({
@@ -2078,9 +2107,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       const response = await apiRequest<{ date: string; duration: number; slots: BookingSlotAvailability[] }>(
         `/api/bookings/availability?${params.toString()}`,
+        { signal: options?.signal },
       );
       return response.slots;
     } catch {
+      if (options?.signal?.aborted) return [];
       return getTimeSlotsForDate(date, { durationMinutes, resourceGroup: options?.resourceGroup }).map((time) => ({
         time,
         available: false,

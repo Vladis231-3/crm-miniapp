@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { searchWorkerCalendar, upcomingWorkerDays } from '../workerTasks';
+import { withWorkerTimeout } from '../workerTimers';
 import { BookingSearchField } from '../../shared/BookingSearchField';
 import { searchBookings } from '../../../utils/bookingSearch';
 import { motion } from 'motion/react';
@@ -37,43 +39,43 @@ export function WorkerScheduleScreen({
 }: WorkerScheduleScreenProps) {
   const [bookingQuery, setBookingQuery] = useState('');
   const [view, setView] = useState<ViewMode>('list');
-  const [calendarItems, setCalendarItems] = useState<WorkerCalendarBooking[] | null>(null);
-  const [calendarError, setCalendarError] = useState(false);
-
-  const loadCalendar = () => {
-    setCalendarItems(null);
-    setCalendarError(false);
-    apiRequest<WorkerCalendarBooking[]>('/api/worker/calendar')
-      .then(setCalendarItems)
-      .catch((e) => {
-        console.error('worker calendar error:', e);
-        setCalendarItems([]);
-        setCalendarError(true);
-      });
-  };
+  const [calendar, setCalendar] = useState<{
+    source: Booking[];
+    items: WorkerCalendarBooking[];
+    error: boolean;
+  } | null>(null);
+  const calendarItems = calendar?.source === bookings ? calendar.items : null;
+  const calendarError = calendar?.source === bookings && calendar.error;
+  const loading = useRef(false);
 
   useEffect(() => {
-    if (view === 'calendar' && calendarItems === null && !calendarError) {
-      loadCalendar();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view]);
-
-  const isMyTask = (task: Booking) =>
-    task.workers.some((w) => w.workerId === workerId) ||
-    (task.additionalServices || []).some((as) => as.workers.some((w) => w.workerId === workerId));
+    // Если записи обновились во время загрузки, старый ответ не показываем.
+    // После завершения запроса эффект подгрузит свежий календарь.
+    if (view !== 'calendar' || calendar?.source === bookings || loading.current) return;
+    loading.current = true;
+    withWorkerTimeout(signal => apiRequest<WorkerCalendarBooking[]>('/api/worker/calendar', { signal })).then(items => {
+      loading.current = false;
+      setCalendar({ source: bookings, items, error: false });
+    }, error => {
+      loading.current = false;
+      console.error('worker calendar error:', error);
+      setCalendar({ source: bookings, items: [], error: true });
+    });
+  }, [view, bookings, calendar]);
 
   const searching = Boolean(bookingQuery.trim());
-  const matchingTasks = searchBookings(bookings.filter(isMyTask), bookingQuery);
-  const calendarBookings = calendarItems ?? [];
-  const matchingIds = new Set([
-    ...searchBookings(calendarBookings, bookingQuery).map((booking) => booking.id),
-    ...matchingTasks.map((task) => task.id),
-  ]);
-  const matchingCalendar = searching ? calendarBookings.filter((booking) => matchingIds.has(booking.id)) : calendarBookings;
-  const dates = searching && view === 'list'
-    ? upcomingDates.slice(0, 3).filter((date) => matchingTasks.some((task) => task.date === date))
-    : upcomingDates.slice(0, 3);
+  const [today, tomorrow, dayAfter] = upcomingDates;
+  const days = useMemo(() => upcomingWorkerDays(
+    bookings, workerId, [today, tomorrow, dayAfter].filter(date => date != null),
+  ), [bookings, workerId, today, tomorrow, dayAfter]);
+  const visibleDays = useMemo(() => {
+    if (!searching || view !== 'list') return days;
+    return days.map(({ date, tasks }) => ({ date, tasks: searchBookings(tasks, bookingQuery) }))
+      .filter(day => day.tasks.length > 0);
+  }, [days, view, searching, bookingQuery]);
+  const matchingCalendar = useMemo(() =>
+    view === 'calendar' && calendarItems ? searchWorkerCalendar(calendarItems, bookings, workerId, bookingQuery) : [],
+  [calendarItems, bookings, workerId, bookingQuery, view]);
 
   return (
     <motion.div key="schedule" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="px-4 py-4">
@@ -100,9 +102,8 @@ export function WorkerScheduleScreen({
       {view === 'list' ? (
         <>
           <h2 className="mb-4 text-[15px] font-semibold">Ближайшие дни</h2>
-          {dates.length === 0 && <p className="text-sm text-[var(--fg-secondary)]">На ближайшие дни совпадений нет</p>}
-          {dates.map((date) => {
-            const dayTasks = matchingTasks.filter((booking) => booking.date === date);
+          {visibleDays.length === 0 && <p className="text-sm text-[var(--fg-secondary)]">На ближайшие дни совпадений нет</p>}
+          {visibleDays.map(({ date, tasks: dayTasks }) => {
             return (
               <div key={date} className="mb-4">
                 <div className="section-kicker mb-2">{date}</div>
@@ -183,7 +184,7 @@ export function WorkerScheduleScreen({
             sub="text-[var(--fg-secondary,#5A6072)]"
             primary="var(--primary-600)"
             accent="var(--status-success)"
-            onRefresh={loadCalendar}
+            onRefresh={() => setCalendar(null)}
           />
         </>
       )}

@@ -1,6 +1,6 @@
 # PROJECT_MAP — карта проекта
 
-> Автосгенерировано 2026-12-14 09:41 UTC. **НЕ РЕДАКТИРОВАТЬ ВРУЧНУЮ.**
+> Автосгенерировано 2026-12-14 10:05 UTC. **НЕ РЕДАКТИРОВАТЬ ВРУЧНУЮ.**
 
 **Обновление:**
 
@@ -12,9 +12,9 @@ python scripts/generate_project_map.py --install-hook  # git pre-commit хук (
 
 ## Статистика
 
-- Файлов кода: **536**
-- Строк кода: **185 064**
-- По расширениям: `.js`: 3, `.mjs`: 5, `.py`: 154, `.ts`: 52, `.tsx`: 322
+- Файлов кода: **551**
+- Строк кода: **185 748**
+- По расширениям: `.js`: 3, `.mjs`: 5, `.py`: 154, `.ts`: 66, `.tsx`: 323
 
 ## Архитектура
 
@@ -309,6 +309,8 @@ snapshot/
 │   │   │   │   │   ├── shared/
 │   │   │   │   │   │   └── AssignWorkersDialog.tsx
 │   │   │   │   │   ├── AdminApp.tsx
+│   │   │   │   │   ├── bookingStats.test.ts
+│   │   │   │   │   ├── bookingStats.ts
 │   │   │   │   │   └── ContentEditor.tsx
 │   │   │   │   ├── atmosfera/
 │   │   │   │   │   ├── Button.tsx
@@ -361,11 +363,14 @@ snapshot/
 │   │   │   │   │   │   └── PiggyNotCountedCard.tsx
 │   │   │   │   │   ├── bookingHistory.test.ts
 │   │   │   │   │   ├── bookingHistory.ts
+│   │   │   │   │   ├── bookingMetrics.test.ts
+│   │   │   │   │   ├── bookingMetrics.ts
 │   │   │   │   │   ├── DepositPanel.tsx
 │   │   │   │   │   ├── financeLabels.ts
 │   │   │   │   │   ├── MoneyRecalcCard.tsx
 │   │   │   │   │   ├── OutsourcersPage.tsx
 │   │   │   │   │   ├── OwnerApp.tsx
+│   │   │   │   │   ├── OwnerChart.tsx
 │   │   │   │   │   └── OwnerCleanupSection.tsx
 │   │   │   │   ├── shared/
 │   │   │   │   │   ├── Atmosfera.tsx
@@ -396,12 +401,18 @@ snapshot/
 │   │   │   │       │   ├── CarSearch.tsx
 │   │   │   │       │   └── EarningsCalendar.tsx
 │   │   │   │       ├── WorkerApp.tsx
-│   │   │   │       └── WorkerCalendar.tsx
+│   │   │   │       ├── WorkerCalendar.tsx
+│   │   │   │       ├── workerTasks.test.ts
+│   │   │   │       ├── workerTasks.ts
+│   │   │   │       ├── workerTimers.test.ts
+│   │   │   │       └── workerTimers.ts
 │   │   │   ├── constants/
 │   │   │   │   ├── cancelReasons.ts
 │   │   │   │   └── referralSources.ts
 │   │   │   ├── context/
 │   │   │   │   ├── AppContext.tsx
+│   │   │   │   ├── notifications.test.ts
+│   │   │   │   ├── notifications.ts
 │   │   │   │   ├── sessionRequests.test.ts
 │   │   │   │   └── sessionRequests.ts
 │   │   │   ├── hooks/
@@ -410,8 +421,11 @@ snapshot/
 │   │   │   │   ├── useTelegramMainButton.ts
 │   │   │   │   └── useTelegramSetup.ts
 │   │   │   ├── utils/
+│   │   │   │   ├── availableMaterials.test.ts
+│   │   │   │   ├── availableMaterials.ts
 │   │   │   │   ├── bookingClient.ts
 │   │   │   │   ├── bookingHistory.test.ts
+│   │   │   │   ├── bookingSearch.test.ts
 │   │   │   │   ├── bookingSearch.ts
 │   │   │   │   ├── clientHistory.ts
 │   │   │   │   ├── complaints.ts
@@ -421,6 +435,7 @@ snapshot/
 │   │   │   │   ├── useVisualViewport.ts
 │   │   │   │   ├── validation.test.ts
 │   │   │   │   └── validation.ts
+│   │   │   ├── api.test.ts
 │   │   │   ├── api.ts
 │   │   │   └── App.tsx
 │   │   ├── styles/
@@ -4053,74 +4068,91 @@ snapshot/
 
 ## Frontend — CRM-минапп (frontend/src)
 
-### frontend/src/app/api.ts (399 строк)
+### frontend/src/app/api.test.ts (44 строк)
+
+- `garble` (стр. 4) — локальный
+- `respond` (стр. 8) — локальный
+- `data` (стр. 17) — локальный
+- `name` (стр. 26) — локальный
+- `key` (стр. 27) — локальный
+- `price` (стр. 28) — локальный
+- `brokenPrice` (стр. 29) — локальный
+- `key` (стр. 35) — локальный
+
+### frontend/src/app/api.ts (432 строк)
 
 - `API_BASE_URL` (стр. 1) — локальный
-- `getInitData` (стр. 77) — локальный
-- `fromTelegram` (стр. 78) — локальный
-- `MOJIBAKE_ENCODINGS` (стр. 89) — локальный
-- `encodeMapCache` (стр. 91) — локальный
-- `getEncodeMap` (стр. 92) — локальный
-- `cached` (стр. 93) — локальный
-- `map` (стр. 95) — локальный
-- `bytes` (стр. 97) — локальный
-- `chars` (стр. 99) — локальный
-- `ch` (стр. 101) — локальный
-- `ch` (стр. 106) — локальный
-- `encodeWith` (стр. 113) — локальный
-- `map` (стр. 114) — локальный
-- `out` (стр. 115) — локальный
-- `b` (стр. 117) — локальный
-- `decodeUtf8Strict` (стр. 124) — локальный
-- `cyrCount` (стр. 132) — локальный
-- `m` (стр. 133) — локальный
-- `looksLikeFixedMojibake` (стр. 142) — локальный
-- `repairStep` (стр. 152) — локальный
-- `variants` (стр. 153) — локальный
-- `seen` (стр. 156) — локальный
-- `bytes` (стр. 159) — локальный
-- `fixed` (стр. 161) — локальный
-- `repairMojibake` (стр. 172) — локальный
-- `step` (стр. 176) — локальный
-- `repairNested` (стр. 183) — локальный
-- `fixedKey` (стр. 191) — локальный
-- `getErrorDetail` (стр. 199) — локальный
-- `payload` (стр. 202) — локальный
-- `messages` (стр. 206) — локальный
-- `field` (стр. 207) — локальный
-- `msg` (стр. 208) — локальный
-- `getDownloadFileName` (стр. 218) — локальный
-- `disposition` (стр. 219) — локальный
-- `utf8Match` (стр. 220) — локальный
-- `plainMatch` (стр. 228) — локальный
-- `raw` (стр. 230) — локальный
-- `getTelegramWebApp` (стр. 241)
-- `getTelegramInitData` (стр. 245)
-- `setupTelegramWebApp` (стр. 258)
-- `tg` (стр. 259) — локальный
-- `isDark` (стр. 280) — локальный
-- `isInsideTelegram` (стр. 286)
-- `apiRequest` (стр. 290)
-- `initData` (стр. 297) — локальный
-- `response` (стр. 302) — локальный
-- `detail` (стр. 309) — локальный
-- `raw` (стр. 332) — локальный
-- `apiDownload` (стр. 336)
-- `initData` (стр. 338) — локальный
-- `response` (стр. 343) — локальный
-- `fileName` (стр. 352) — локальный
-- `blob` (стр. 353) — локальный
-- `objectUrl` (стр. 354) — локальный
-- `anchor` (стр. 355) — локальный
-- `apiUploadFile` (стр. 365)
-- `initData` (стр. 366) — локальный
-- `formData` (стр. 367) — локальный
-- `response` (стр. 369) — локальный
-- `uploaded` (стр. 377) — локальный
-- `apiBlobUrl` (стр. 381)
-- `initData` (стр. 383) — локальный
-- `response` (стр. 388) — локальный
-- `blob` (стр. 397) — локальный
+- `getInitData` (стр. 78) — локальный
+- `fromTelegram` (стр. 79) — локальный
+- `MOJIBAKE_ENCODINGS` (стр. 90) — локальный
+- `encodeMapCache` (стр. 92) — локальный
+- `getEncodeMap` (стр. 93) — локальный
+- `cached` (стр. 94) — локальный
+- `map` (стр. 96) — локальный
+- `bytes` (стр. 98) — локальный
+- `chars` (стр. 100) — локальный
+- `ch` (стр. 102) — локальный
+- `ch` (стр. 107) — локальный
+- `encodeWith` (стр. 114) — локальный
+- `map` (стр. 115) — локальный
+- `out` (стр. 116) — локальный
+- `b` (стр. 119) — локальный
+- `decodeUtf8Strict` (стр. 135) — локальный
+- `cyrCount` (стр. 143) — локальный
+- `m` (стр. 144) — локальный
+- `looksLikeFixedMojibake` (стр. 153) — локальный
+- `repairStep` (стр. 163) — локальный
+- `variants` (стр. 164) — локальный
+- `bytes` (стр. 169) — локальный
+- `fixed` (стр. 171) — локальный
+- `repairMojibake` (стр. 182) — локальный
+- `step` (стр. 186) — локальный
+- `repairNested` (стр. 193) — локальный
+- `cache` (стр. 196) — локальный
+- `fix` (стр. 197) — локальный
+- `cached` (стр. 199) — локальный
+- `fixed` (стр. 201) — локальный
+- `visit` (стр. 208) — локальный
+- `fixed` (стр. 212) — локальный
+- `obj` (стр. 216) — локальный
+- `fixed` (стр. 221) — локальный
+- `getErrorDetail` (стр. 231) — локальный
+- `payload` (стр. 234) — локальный
+- `messages` (стр. 238) — локальный
+- `field` (стр. 239) — локальный
+- `msg` (стр. 240) — локальный
+- `getDownloadFileName` (стр. 250) — локальный
+- `disposition` (стр. 251) — локальный
+- `utf8Match` (стр. 252) — локальный
+- `plainMatch` (стр. 260) — локальный
+- `raw` (стр. 262) — локальный
+- `getTelegramWebApp` (стр. 273)
+- `getTelegramInitData` (стр. 277)
+- `setupTelegramWebApp` (стр. 290)
+- `tg` (стр. 291) — локальный
+- `isDark` (стр. 312) — локальный
+- `isInsideTelegram` (стр. 318)
+- `apiRequest` (стр. 322)
+- `initData` (стр. 329) — локальный
+- `response` (стр. 334) — локальный
+- `detail` (стр. 342) — локальный
+- `raw` (стр. 365) — локальный
+- `apiDownload` (стр. 369)
+- `initData` (стр. 371) — локальный
+- `response` (стр. 376) — локальный
+- `fileName` (стр. 385) — локальный
+- `blob` (стр. 386) — локальный
+- `objectUrl` (стр. 387) — локальный
+- `anchor` (стр. 388) — локальный
+- `apiUploadFile` (стр. 398)
+- `initData` (стр. 399) — локальный
+- `formData` (стр. 400) — локальный
+- `response` (стр. 402) — локальный
+- `uploaded` (стр. 410) — локальный
+- `apiBlobUrl` (стр. 414)
+- `initData` (стр. 416) — локальный
+- `response` (стр. 421) — локальный
+- `blob` (стр. 430) — локальный
 
 ### frontend/src/app/App.tsx (513 строк)
 
@@ -4156,208 +4188,246 @@ snapshot/
 - `App` (стр. 492)
 - `path` (стр. 494) — локальный
 
-### frontend/src/app/components/admin/AdminApp.tsx (3431 строк)
+### frontend/src/app/components/admin/AdminApp.tsx (3401 строк)
 
-- `AdminPayrollPage` (стр. 51) — локальный
-- `AdminStatsPage` (стр. 52) — локальный
-- `AdminClientsPage` (стр. 53) — локальный
-- `AdminStockPage` (стр. 54) — локальный
-- `AdminEmployeesPage` (стр. 55) — локальный
-- `stockCategoryIdsWithDescendants` (стр. 58) — локальный
-- `map` (стр. 59) — локальный
-- `queue` (стр. 66) — локальный
-- `visited` (стр. 67) — локальный
-- `cur` (стр. 69) — локальный
-- `children` (стр. 72) — локальный
-- `isWriteOffNote` (стр. 111) — локальный
-- `payrollKindLabel` (стр. 112) — локальный
-- `STOCK_UNITS` (стр. 121) — локальный
-- `isDetailingService` (стр. 122) — локальный
-- `serviceResourceGroup` (стр. 126) — локальный
-- `hasManualScheduling` (стр. 130) — локальный
-- `bookingBoxesForService` (стр. 134) — локальный
-- `bookingLocationLabel` (стр. 142) — локальный
-- `parseBookingMinutes` (стр. 146) — локальный
-- `match` (стр. 147) — локальный
-- `hours` (стр. 149) — локальный
-- `minutes` (стр. 150) — локальный
-- `bookingBlocksBox` (стр. 155) — локальный
-- `nextStart` (стр. 158) — локальный
-- `existingStart` (стр. 159) — локальный
-- `nextEnd` (стр. 161) — локальный
-- `existingEnd` (стр. 162) — локальный
-- `pickDefaultBookingBox` (стр. 166) — локальный
-- `resourceGroup` (стр. 175) — локальный
-- `preferred` (стр. 176) — локальный
-- `fallback` (стр. 177) — локальный
-- `candidates` (стр. 178) — локальный
-- `bookingStatusRequiresScheduledSlot` (стр. 183) — локальный
-- `numberInputValue` (стр. 187) — локальный
-- `numberFromInput` (стр. 191) — локальный
-- `toISODate` (стр. 195) — локальный
-- `parsed` (стр. 196) — локальный
-- `y` (стр. 198) — локальный
-- `m` (стр. 199) — локальный
-- `d` (стр. 200) — локальный
-- `TIME_SLOTS` (стр. 204) — локальный
-- `h` (стр. 205) — локальный
-- `m` (стр. 206) — локальный
-- `formatSlotMinutesLabel` (стр. 210) — локальный
-- `safe` (стр. 211) — локальный
-- `dayShift` (стр. 212) — локальный
-- `minutesOfDay` (стр. 213) — локальный
-- `label` (стр. 214) — локальный
-- `AdminApp` (стр. 218)
-- `outsourcersApi` (стр. 295) — локальный
-- `masterWorkers` (стр. 341) — локальный
-- `newBookingClient` (стр. 342) — локальный
-- `newBookingNote` (стр. 343) — локальный
-- `newBookingClientVehicles` (стр. 344) — локальный
-- `client` (стр. 346) — локальный
-- `selectedService` (стр. 358) — локальный
-- `defaultBoxForService` (стр. 376) — локальный
-- `settingsBoxes` (стр. 388) — локальный
-- `bookingFormBoxes` (стр. 389) — локальный
-- `editBookingBoxes` (стр. 390) — локальный
-- `newBookingLocationLabel` (стр. 393) — локальный
-- `editBookingLocationLabel` (стр. 394) — локальный
-- `modalMaxHeight` (стр. 429) — локальный
-- `vv` (стр. 433) — локальный
-- `handler` (стр. 435) — локальный
-- `el` (стр. 436) — локальный
-- `staffRoleTitle` (стр. 443) — локальный
-- `staffNotificationsRole` (стр. 444) — локальный
-- `adminNotifications` (стр. 445) — локальный
-- `unreadCount` (стр. 450) — локальный
-- `todayBookings` (стр. 451) — локальный
-- `glass` (стр. 453) — локальный
-- `bg` (стр. 454) — локальный
-- `text` (стр. 455) — локальный
-- `sub` (стр. 456) — локальный
-- `primary` (стр. 457) — локальный
-- `accent` (стр. 458) — локальный
-- `surface` (стр. 459) — локальный
-- `inputCls` (стр. 460) — локальный
-- `selectCls` (стр. 461) — локальный
-- `timeToMinutes` (стр. 462) — локальный
-- `match` (стр. 463) — локальный
-- `hours` (стр. 465) — локальный
-- `minutes` (стр. 466) — локальный
-- `scheduleSummary` (стр. 471) — локальный
-- `handleStatusChange` (стр. 472) — локальный
-- `target` (стр. 473) — локальный
-- `statusNeedsSlot` (стр. 474) — локальный
-- `handleCreateClient` (стр. 494) — локальный
-- `nameError` (стр. 496) — локальный
-- `phoneError` (стр. 500) — локальный
-- `carError` (стр. 504) — локальный
-- `plateError` (стр. 508) — локальный
-- `validateClientName` (стр. 537) — локальный
-- `validateClientPhone` (стр. 541) — локальный
-- `validateBookingDate` (стр. 545) — локальный
-- `parsedDate` (стр. 547) — локальный
-- `scheduleDay` (стр. 552) — локальный
-- `normalizedTime` (стр. 557) — локальный
-- `slotStart` (стр. 558) — локальный
-- `openMinutes` (стр. 567) — локальный
-- `closeMinutes` (стр. 568) — локальный
-- `slotEnd` (стр. 569) — локальный
-- `validateBookingDateForEdit` (стр. 582) — локальный
-- `parsedDate` (стр. 584) — локальный
-- `scheduleDay` (стр. 589) — локальный
-- `normalizedTime` (стр. 594) — локальный
-- `slotStart` (стр. 595) — локальный
-- `openMinutes` (стр. 601) — локальный
-- `closeMinutes` (стр. 602) — локальный
-- `slotEnd` (стр. 603) — локальный
-- `validateBookingDateTimeFormat` (стр. 615) — локальный
-- `parsedDate` (стр. 617) — локальный
-- `validateNewBookingForm` (стр. 630) — локальный
-- `selectedService` (стр. 632) — локальный
-- `nameError` (стр. 634) — локальный
-- `phoneError` (стр. 638) — локальный
-- `carError` (стр. 642) — локальный
-- `plateError` (стр. 646) — локальный
-- `hasDate` (стр. 649) — локальный
-- `hasTime` (стр. 650) — локальный
-- `requiresScheduledSlot` (стр. 651) — локальный
-- `validation` (стр. 668) — локальный
-- `resetNewBookingDraft` (стр. 678) — локальный
-- `openNewBookingModal` (стр. 710) — локальный
-- `openAdditionalServiceModal` (стр. 715) — локальный
-- `openNewBookingForClient` (стр. 724) — локальный
-- `historyDate` (стр. 726) — локальный
-- `clientVehicles` (стр. 728) — локальный
-- `mainVehicle` (стр. 730) — локальный
-- `hasPriorVisits` (стр. 731) — локальный
-- `closeNewBookingModal` (стр. 748) — локальный
-- `handleAddService` (стр. 753) — локальный
-- `svc` (стр. 758) — локальный
-- `workersList` (стр. 760) — локальный
-- `worker` (стр. 761) — локальный
-- `updatedBooking` (стр. 764) — локальный
-- `handleRemoveService` (стр. 785) — локальный
-- `handleCreateServiceFromQuery` (стр. 789) — локальный
-- `name` (стр. 790) — локальный
-- `createDraftId` (стр. 791) — локальный
-- `newId` (стр. 792) — локальный
-- `handleOpenEditAsvc` (стр. 820) — локальный
-- `handleSaveEditAsvc` (стр. 828) — локальный
-- `workersList` (стр. 834) — локальный
-- `worker` (стр. 835) — локальный
-- `updatedBooking` (стр. 838) — локальный
-- `closeAddServiceModal` (стр. 856) — локальный
-- `openEditModal` (стр. 862) — локальный
-- `handleSaveEditedBooking` (стр. 886) — локальный
-- `editServiceId` (стр. 888) — локальный
-- `detailingBooking` (стр. 889) — локальный
-- `requiresScheduledSlot` (стр. 890) — локальный
-- `statusNeedsSlot` (стр. 892) — локальный
-- `slotChanged` (стр. 893) — локальный
-- `validationErrors` (стр. 895) — локальный
-- `normalizedEditMaterials` (стр. 910) — локальный
-- `handleCancelBooking` (стр. 962) — локальный
-- `name` (стр. 965) — локальный
-- `picked` (стр. 966) — локальный
-- `handleAssignWorkers` (стр. 977) — локальный
-- `updatedWorkers` (стр. 979) — локальный
-- `w` (стр. 980) — локальный
-- `handleSaveNewBooking` (стр. 988) — локальный
-- `effectiveStatus` (стр. 991) — локальный
-- `svc` (стр. 998) — локальный
-- `normalizedClientName` (стр. 999) — локальный
-- `normalizedCar` (стр. 1000) — локальный
-- `normalizedPlate` (стр. 1001) — локальный
-- `hasDateTime` (стр. 1002) — локальный
-- `parsedDate` (стр. 1003) — локальный
-- `outsourceProblem` (стр. 1009) — локальный
-- `clientLabel` (стр. 1021) — локальный
-- `carLabel` (стр. 1022) — локальный
-- `createdWorkers` (стр. 1023) — локальный
-- `worker` (стр. 1024) — локальный
-- `normalizedDate` (стр. 1033) — локальный
-- `requestScheduleLabel` (стр. 1067) — локальный
-- `loadPayrollData` (стр. 1084) — локальный
-- `params` (стр. 1090) — локальный
-- `handleSaveSettings` (стр. 1102) — локальный
-- `handleGenerateTelegramCode` (стр. 1138) — локальный
-- `handleCreatePayrollEntry` (стр. 1142) — локальный
-- `draft` (стр. 1143) — локальный
-- `amount` (стр. 1144) — локальный
-- `liveWorker` (стр. 1149) — локальный
-- `accruedFromBookings` (стр. 1150) — локальный
-- `rawNote` (стр. 1159) — локальный
-- `noteToSend` (стр. 1160) — локальный
-- `openCompleteModal` (стр. 1185) — локальный
-- `handleCompleteBooking` (стр. 1194) — локальный
-- `normalizedAmount` (стр. 1196) — локальный
-- `nextNote` (стр. 1201) — локальный
-- `nextPrice` (стр. 1202) — локальный
-- `totalPercent` (стр. 1225) — локальный
-- `totalNewBookingPercent` (стр. 1226) — локальный
-- `nextRole` (стр. 1242) — локальный
+- `AdminPayrollPage` (стр. 52) — локальный
+- `AdminStatsPage` (стр. 53) — локальный
+- `AdminClientsPage` (стр. 54) — локальный
+- `AdminStockPage` (стр. 55) — локальный
+- `AdminEmployeesPage` (стр. 56) — локальный
+- `isWriteOffNote` (стр. 88) — локальный
+- `payrollKindLabel` (стр. 89) — локальный
+- `STOCK_UNITS` (стр. 98) — локальный
+- `isDetailingService` (стр. 99) — локальный
+- `serviceResourceGroup` (стр. 103) — локальный
+- `hasManualScheduling` (стр. 107) — локальный
+- `bookingBoxesForService` (стр. 111) — локальный
+- `bookingLocationLabel` (стр. 119) — локальный
+- `parseBookingMinutes` (стр. 123) — локальный
+- `match` (стр. 124) — локальный
+- `hours` (стр. 126) — локальный
+- `minutes` (стр. 127) — локальный
+- `bookingBlocksBox` (стр. 132) — локальный
+- `nextStart` (стр. 135) — локальный
+- `existingStart` (стр. 136) — локальный
+- `nextEnd` (стр. 138) — локальный
+- `existingEnd` (стр. 139) — локальный
+- `pickDefaultBookingBox` (стр. 143) — локальный
+- `resourceGroup` (стр. 152) — локальный
+- `preferred` (стр. 153) — локальный
+- `fallback` (стр. 154) — локальный
+- `candidates` (стр. 155) — локальный
+- `bookingStatusRequiresScheduledSlot` (стр. 160) — локальный
+- `numberInputValue` (стр. 164) — локальный
+- `numberFromInput` (стр. 168) — локальный
+- `toISODate` (стр. 172) — локальный
+- `parsed` (стр. 173) — локальный
+- `y` (стр. 175) — локальный
+- `m` (стр. 176) — локальный
+- `d` (стр. 177) — локальный
+- `TIME_SLOTS` (стр. 181) — локальный
+- `h` (стр. 182) — локальный
+- `m` (стр. 183) — локальный
+- `formatSlotMinutesLabel` (стр. 187) — локальный
+- `safe` (стр. 188) — локальный
+- `dayShift` (стр. 189) — локальный
+- `minutesOfDay` (стр. 190) — локальный
+- `label` (стр. 191) — локальный
+- `AdminApp` (стр. 195)
+- `outsourcersApi` (стр. 272) — локальный
+- `masterWorkers` (стр. 318) — локальный
+- `newBookingClient` (стр. 323) — локальный
+- `newBookingNote` (стр. 327) — локальный
+- `newBookingClientVehicles` (стр. 328) — локальный
+- `client` (стр. 329) — локальный
+- `clientNameQuery` (стр. 334) — локальный
+- `matchingClients` (стр. 335) — локальный
+- `newMaterials` (стр. 339) — локальный
+- `editMaterials` (стр. 343) — локальный
+- `selectedService` (стр. 353) — локальный
+- `defaultBoxForService` (стр. 371) — локальный
+- `settingsBoxes` (стр. 383) — локальный
+- `bookingFormBoxes` (стр. 384) — локальный
+- `editBookingBoxes` (стр. 385) — локальный
+- `newBookingLocationLabel` (стр. 388) — локальный
+- `editBookingLocationLabel` (стр. 389) — локальный
+- `modalMaxHeight` (стр. 420) — локальный
+- `vv` (стр. 424) — локальный
+- `handler` (стр. 426) — локальный
+- `el` (стр. 427) — локальный
+- `staffRoleTitle` (стр. 434) — локальный
+- `staffNotificationsRole` (стр. 435) — локальный
+- `adminNotifications` (стр. 436) — локальный
+- `unreadCount` (стр. 441) — локальный
+- `calendar` (стр. 442) — локальный
+- `glass` (стр. 466) — локальный
+- `bg` (стр. 467) — локальный
+- `text` (стр. 468) — локальный
+- `sub` (стр. 469) — локальный
+- `primary` (стр. 470) — локальный
+- `accent` (стр. 471) — локальный
+- `surface` (стр. 472) — локальный
+- `inputCls` (стр. 473) — локальный
+- `selectCls` (стр. 474) — локальный
+- `timeToMinutes` (стр. 475) — локальный
+- `match` (стр. 476) — локальный
+- `hours` (стр. 478) — локальный
+- `minutes` (стр. 479) — локальный
+- `scheduleSummary` (стр. 484) — локальный
+- `handleStatusChange` (стр. 485) — локальный
+- `target` (стр. 486) — локальный
+- `statusNeedsSlot` (стр. 487) — локальный
+- `handleCreateClient` (стр. 507) — локальный
+- `nameError` (стр. 509) — локальный
+- `phoneError` (стр. 513) — локальный
+- `carError` (стр. 517) — локальный
+- `plateError` (стр. 521) — локальный
+- `validateClientName` (стр. 550) — локальный
+- `validateClientPhone` (стр. 554) — локальный
+- `validateBookingDate` (стр. 558) — локальный
+- `parsedDate` (стр. 560) — локальный
+- `scheduleDay` (стр. 565) — локальный
+- `normalizedTime` (стр. 570) — локальный
+- `slotStart` (стр. 571) — локальный
+- `openMinutes` (стр. 580) — локальный
+- `closeMinutes` (стр. 581) — локальный
+- `slotEnd` (стр. 582) — локальный
+- `validateBookingDateForEdit` (стр. 595) — локальный
+- `parsedDate` (стр. 597) — локальный
+- `scheduleDay` (стр. 602) — локальный
+- `normalizedTime` (стр. 607) — локальный
+- `slotStart` (стр. 608) — локальный
+- `openMinutes` (стр. 614) — локальный
+- `closeMinutes` (стр. 615) — локальный
+- `slotEnd` (стр. 616) — локальный
+- `validateBookingDateTimeFormat` (стр. 628) — локальный
+- `parsedDate` (стр. 630) — локальный
+- `validateNewBookingForm` (стр. 643) — локальный
+- `selectedService` (стр. 645) — локальный
+- `nameError` (стр. 647) — локальный
+- `phoneError` (стр. 651) — локальный
+- `carError` (стр. 655) — локальный
+- `plateError` (стр. 659) — локальный
+- `hasDate` (стр. 662) — локальный
+- `hasTime` (стр. 663) — локальный
+- `requiresScheduledSlot` (стр. 664) — локальный
+- `validation` (стр. 681) — локальный
+- `resetNewBookingDraft` (стр. 691) — локальный
+- `openNewBookingModal` (стр. 723) — локальный
+- `openAdditionalServiceModal` (стр. 728) — локальный
+- `openNewBookingForClient` (стр. 737) — локальный
+- `historyDate` (стр. 739) — локальный
+- `clientVehicles` (стр. 741) — локальный
+- `mainVehicle` (стр. 743) — локальный
+- `hasPriorVisits` (стр. 744) — локальный
+- `closeNewBookingModal` (стр. 761) — локальный
+- `handleAddService` (стр. 766) — локальный
+- `svc` (стр. 771) — локальный
+- `workersList` (стр. 773) — локальный
+- `worker` (стр. 774) — локальный
+- `updatedBooking` (стр. 777) — локальный
+- `handleRemoveService` (стр. 798) — локальный
+- `handleCreateServiceFromQuery` (стр. 802) — локальный
+- `name` (стр. 803) — локальный
+- `createDraftId` (стр. 804) — локальный
+- `newId` (стр. 805) — локальный
+- `handleOpenEditAsvc` (стр. 833) — локальный
+- `handleSaveEditAsvc` (стр. 841) — локальный
+- `workersList` (стр. 847) — локальный
+- `worker` (стр. 848) — локальный
+- `updatedBooking` (стр. 851) — локальный
+- `closeAddServiceModal` (стр. 869) — локальный
+- `openEditModal` (стр. 875) — локальный
+- `handleSaveEditedBooking` (стр. 899) — локальный
+- `editServiceId` (стр. 901) — локальный
+- `detailingBooking` (стр. 902) — локальный
+- `requiresScheduledSlot` (стр. 903) — локальный
+- `statusNeedsSlot` (стр. 905) — локальный
+- `slotChanged` (стр. 906) — локальный
+- `validationErrors` (стр. 908) — локальный
+- `normalizedEditMaterials` (стр. 923) — локальный
+- `handleCancelBooking` (стр. 975) — локальный
+- `name` (стр. 978) — локальный
+- `picked` (стр. 979) — локальный
+- `handleAssignWorkers` (стр. 990) — локальный
+- `updatedWorkers` (стр. 992) — локальный
+- `w` (стр. 993) — локальный
+- `handleSaveNewBooking` (стр. 1001) — локальный
+- `effectiveStatus` (стр. 1004) — локальный
+- `svc` (стр. 1011) — локальный
+- `normalizedClientName` (стр. 1012) — локальный
+- `normalizedCar` (стр. 1013) — локальный
+- `normalizedPlate` (стр. 1014) — локальный
+- `hasDateTime` (стр. 1015) — локальный
+- `parsedDate` (стр. 1016) — локальный
+- `outsourceProblem` (стр. 1022) — локальный
+- `clientLabel` (стр. 1034) — локальный
+- `carLabel` (стр. 1035) — локальный
+- `createdWorkers` (стр. 1036) — локальный
+- `worker` (стр. 1037) — локальный
+- `normalizedDate` (стр. 1046) — локальный
+- `requestScheduleLabel` (стр. 1080) — локальный
+- `loadPayrollData` (стр. 1097) — локальный
+- `params` (стр. 1103) — локальный
+- `handleSaveSettings` (стр. 1115) — локальный
+- `handleGenerateTelegramCode` (стр. 1151) — локальный
+- `handleCreatePayrollEntry` (стр. 1155) — локальный
+- `draft` (стр. 1156) — локальный
+- `amount` (стр. 1157) — локальный
+- `liveWorker` (стр. 1162) — локальный
+- `accruedFromBookings` (стр. 1163) — локальный
+- `rawNote` (стр. 1172) — локальный
+- `noteToSend` (стр. 1173) — локальный
+- `openCompleteModal` (стр. 1198) — локальный
+- `handleCompleteBooking` (стр. 1207) — локальный
+- `normalizedAmount` (стр. 1209) — локальный
+- `nextNote` (стр. 1214) — локальный
+- `nextPrice` (стр. 1215) — локальный
+- `totalPercent` (стр. 1238) — локальный
+- `totalNewBookingPercent` (стр. 1239) — локальный
+- `nextRole` (стр. 1255) — локальный
 - `liveWorker` (стр. 1448) — локальный
 - `payrollSummary` (стр. 1449) — локальный
+- `isActive` (стр. 1625) — локальный
+- `earned` (стр. 1780) — локальный
+
+### frontend/src/app/components/admin/bookingStats.test.ts (61 строк)
+
+- `services` (стр. 5) — локальный
+- `workers` (стр. 9) — локальный
+- `bookings` (стр. 15) — локальный
+- `result` (стр. 42) — локальный
+
+### frontend/src/app/components/admin/bookingStats.ts (102 строк)
+
+- `bookingsSince` (стр. 5)
+- `dates` (стр. 7) — локальный
+- `parsed` (стр. 10) — локальный
+- `payoutBase` (стр. 18) — локальный
+- `extras` (стр. 19) — локальный
+- `legacy` (стр. 22) — локальный
+- `summarizeBookings` (стр. 26)
+- `payments` (стр. 28) — локальный
+- `serviceTotals` (стр. 29) — локальный
+- `workerTotals` (стр. 30) — локальный
+- `referrals` (стр. 31) — локальный
+- `revenueByDate` (стр. 32) — локальный
+- `hours` (стр. 33) — локальный
+- `fixedServices` (стр. 34) — локальный
+- `hour` (стр. 43) — локальный
+- `service` (стр. 47) — локальный
+- `name` (стр. 50) — локальный
+- `referral` (стр. 51) — локальный
+- `key` (стр. 62) — локальный
+- `fixed` (стр. 66) — локальный
+- `base` (стр. 67) — локальный
+- `seen` (стр. 68) — локальный
+- `totals` (стр. 72) — локальный
+- `byService` (стр. 82) — локальный
+- `totals` (стр. 83) — локальный
+- `workerStats` (стр. 86) — локальный
+- `referralStats` (стр. 90) — локальный
+- `hourData` (стр. 91) — локальный
 
 ### frontend/src/app/components/admin/ContentEditor.tsx (441 строк)
 
@@ -4416,41 +4486,43 @@ snapshot/
 - `percent` (стр. 416) — локальный
 - `earned` (стр. 417) — локальный
 
-### frontend/src/app/components/admin/screens/AdminClientsPage.tsx (605 строк)
+### frontend/src/app/components/admin/screens/AdminClientsPage.tsx (623 строк)
 
-- `normalizePhoneSearchValue` (стр. 15) — локальный
-- `paymentLabel` (стр. 41) — локальный
-- `base` (стр. 42) — локальный
-- `AdminClientsPage` (стр. 51)
-- `clientHistories` (стр. 56) — локальный
-- `selectedClient` (стр. 76) — локальный
-- `normalizedQuery` (стр. 78) — локальный
-- `filteredClients` (стр. 83) — локальный
-- `plates` (стр. 89) — локальный
-- `selectedHistory` (стр. 98) — локальный
-- `selectedClientBookings` (стр. 99) — локальный
-- `selectedClientFilteredBookings` (стр. 100) — локальный
-- `selectedClientVehicles` (стр. 101) — локальный
-- `handleCreateSubmit` (стр. 107) — локальный
-- `nameError` (стр. 109) — локальный
-- `phoneError` (стр. 112) — локальный
-- `carError` (стр. 116) — локальный
-- `plateError` (стр. 120) — локальный
-- `created` (стр. 127) — локальный
-- `glass` (стр. 145) — локальный
-- `sub` (стр. 146) — локальный
-- `selectCls` (стр. 149) — локальный
-- `incompleteDot` (стр. 150) — локальный
-- `history` (стр. 227) — локальный
-- `spent` (стр. 228) — локальный
-- `last` (стр. 229) — локальный
-- `displayName` (стр. 230) — локальный
-- `phone` (стр. 231) — локальный
-- `draft` (стр. 310) — локальный
-- `setDraft` (стр. 316) — локальный
-- `isIncomplete` (стр. 318) — локальный
-- `BookingHistoryCard` (стр. 554) — локальный
-- `sub` (стр. 555) — локальный
+- `normalizePhoneSearchValue` (стр. 24) — локальный
+- `glass` (стр. 42) — локальный
+- `sub` (стр. 43) — локальный
+- `incompleteDot` (стр. 44) — локальный
+- `ClientRow` (стр. 48) — локальный
+- `spent` (стр. 54) — локальный
+- `last` (стр. 55) — локальный
+- `displayName` (стр. 56) — локальный
+- `phone` (стр. 57) — локальный
+- `paymentLabel` (стр. 126) — локальный
+- `base` (стр. 127) — локальный
+- `AdminClientsPage` (стр. 136)
+- `clientHistories` (стр. 141) — локальный
+- `selectedClient` (стр. 155) — локальный
+- `selectClient` (стр. 162) — локальный
+- `filteredClients` (стр. 167) — локальный
+- `query` (стр. 170) — локальный
+- `query` (стр. 174) — локальный
+- `query` (стр. 177) — локальный
+- `selectedHistory` (стр. 185) — локальный
+- `selectedClientBookings` (стр. 186) — локальный
+- `selectedClientFilteredBookings` (стр. 187) — локальный
+- `selectedClientVehicles` (стр. 191) — локальный
+- `handleCreateSubmit` (стр. 197) — локальный
+- `nameError` (стр. 199) — локальный
+- `phoneError` (стр. 202) — локальный
+- `carError` (стр. 206) — локальный
+- `plateError` (стр. 210) — локальный
+- `created` (стр. 217) — локальный
+- `selectCls` (стр. 237) — локальный
+- `draft` (стр. 328) — локальный
+- `setDraft` (стр. 334) — локальный
+- `isIncomplete` (стр. 336) — локальный
+- `BookingHistoryCard` (стр. 572) — локальный
+- `sub` (стр. 573) — локальный
 
 ### frontend/src/app/components/admin/screens/AdminEmployeesPage.tsx (245 строк)
 
@@ -4490,47 +4562,31 @@ snapshot/
 - `r` (стр. 237) — локальный
 - `n` (стр. 242) — локальный
 
-### frontend/src/app/components/admin/screens/AdminStatsPage.tsx (404 строк)
+### frontend/src/app/components/admin/screens/AdminStatsPage.tsx (296 строк)
 
 - `periodStart` (стр. 37) — локальный
 - `now` (стр. 38) — локальный
 - `d` (стр. 42) — локальный
 - `d` (стр. 47) — локальный
 - `AdminStatsPage` (стр. 60)
-- `filtered` (стр. 64) — локальный
-- `start` (стр. 65) — локальный
-- `parsed` (стр. 68) — локальный
-- `completedAll` (стр. 73) — локальный
-- `todayLabel` (стр. 74) — локальный
-- `todayBookings` (стр. 75) — локальный
-- `totalRevenue` (стр. 79) — локальный
-- `avgCheck` (стр. 80) — локальный
-- `conversionRate` (стр. 81) — локальный
-- `byService` (стр. 83) — локальный
-- `byStatus` (стр. 98) — локальный
-- `byPayment` (стр. 117) — локальный
-- `workerStats` (стр. 142) — локальный
-- `bw` (стр. 154) — локальный
-- `addTotal` (стр. 157) — локальный
-- `legacyTotal` (стр. 158) — локальный
-- `base` (стр. 159) — локальный
-- `revenueData` (стр. 167) — локальный
-- `days` (стр. 168) — локальный
-- `formatted` (стр. 170) — локальный
-- `hourData` (стр. 180) — локальный
-- `source` (стр. 181) — локальный
-- `referralStats` (стр. 190) — локальный
-- `map` (стр. 191) — локальный
-- `src` (стр. 193) — локальный
-- `cur` (стр. 194) — локальный
-- `glass` (стр. 202) — локальный
-- `sub` (стр. 203) — локальный
-- `tooltipStyle` (стр. 204) — локальный
-- `maxRevenue` (стр. 295) — локальный
-- `palette` (стр. 340) — локальный
-- `palette` (стр. 349) — локальный
-- `total` (стр. 350) — локальный
-- `pct` (стр. 351) — локальный
+- `todayLabel` (стр. 64) — локальный
+- `filtered` (стр. 65) — локальный
+- `todayCount` (стр. 66) — локальный
+- `hoursDate` (стр. 67) — локальный
+- `completed` (стр. 72) — локальный
+- `avgCheck` (стр. 73) — локальный
+- `conversionRate` (стр. 74) — локальный
+- `byStatus` (стр. 76) — локальный
+- `byPayment` (стр. 79) — локальный
+- `revenueData` (стр. 86) — локальный
+- `glass` (стр. 94) — локальный
+- `sub` (стр. 95) — локальный
+- `tooltipStyle` (стр. 96) — локальный
+- `maxRevenue` (стр. 187) — локальный
+- `palette` (стр. 232) — локальный
+- `palette` (стр. 241) — локальный
+- `total` (стр. 242) — локальный
+- `pct` (стр. 243) — локальный
 
 ### frontend/src/app/components/admin/screens/AdminStockPage.tsx (745 строк)
 
@@ -4758,7 +4814,7 @@ snapshot/
 - `Toaster` (стр. 59)
 - `Icon` (стр. 76) — локальный
 
-### frontend/src/app/components/client/ClientApp.tsx (512 строк)
+### frontend/src/app/components/client/ClientApp.tsx (531 строк)
 
 - `NOOP` (стр. 19) — локальный
 - `UPCOMING_STATUSES` (стр. 21) — локальный
@@ -4773,63 +4829,58 @@ snapshot/
 - `nextAvailableDate` (стр. 87) — локальный
 - `parsedDate` (стр. 88) — локальный
 - `availabilityRef` (стр. 103) — локальный
-- `parsedSelectedDate` (стр. 114) — локальный
-- `loadAvailability` (стр. 122) — локальный
-- `durationMinutes` (стр. 126) — локальный
-- `nextSlots` (стр. 129) — локальный
-- `clientBookings` (стр. 162) — локальный
-- `upcomingBookings` (стр. 163) — локальный
-- `completedBookings` (стр. 164) — локальный
-- `totalSpent` (стр. 165) — локальный
-- `myNotifications` (стр. 166) — локальный
-- `unreadCount` (стр. 167) — локальный
-- `compatibleBoxes` (стр. 168) — локальный
-- `defaultBoxName` (стр. 169) — локальный
-- `selectedServiceIsBoxRental` (стр. 171) — локальный
-- `selectedServiceIsDetailing` (стр. 172) — локальный
-- `selectedDuration` (стр. 173) — локальный
-- `selectedPrice` (стр. 178) — локальный
-- `selectedDayDate` (стр. 183) — локальный
-- `selectedDaySchedule` (стр. 184) — локальный
-- `selectedDayWorkingHours` (стр. 187) — локальный
-- `bookingVehicles` (стр. 193) — локальный
-- `selectedBookingVehicle` (стр. 196) — локальный
-- `glass` (стр. 198) — локальный
-- `bg` (стр. 202) — локальный
-- `text` (стр. 203) — локальный
-- `sub` (стр. 204) — локальный
-- `primary` (стр. 205) — локальный
-- `selectedRentalSlot` (стр. 206) — локальный
-- `quotedPrice` (стр. 209) — локальный
-- `slotCards` (стр. 210) — локальный
-- `availableSlotCards` (стр. 211) — локальный
-- `occupiedSlotCards` (стр. 212) — локальный
-- `handleConfirmBooking` (стр. 214) — локальный
-- `nextAvailableDate` (стр. 220) — локальный
-- `parsedDate` (стр. 221) — локальный
-- `primaryVehicle` (стр. 228) — локальный
-- `booking` (стр. 229) — локальный
-- `handleCancelBooking` (стр. 257) — локальный
-- `mainBtnState` (стр. 261) — локальный
-- `navRef` (стр. 277) — локальный
-- `handleBack` (стр. 280) — локальный
+- `slotsOpen` (стр. 104) — локальный
+- `parsedSelectedDate` (стр. 116) — локальный
+- `controller` (стр. 123) — локальный
+- `loadAvailability` (стр. 127) — локальный
+- `durationMinutes` (стр. 129) — локальный
+- `nextSlots` (стр. 132) — локальный
+- `clientBookings` (стр. 172) — локальный
+- `completedBookings` (стр. 173) — локальный
+- `unreadCount` (стр. 181) — локальный
+- `compatibleBoxes` (стр. 184) — локальный
+- `defaultBoxName` (стр. 185) — локальный
+- `selectedServiceIsBoxRental` (стр. 187) — локальный
+- `selectedServiceIsDetailing` (стр. 188) — локальный
+- `selectedDuration` (стр. 189) — локальный
+- `selectedPrice` (стр. 194) — локальный
+- `selectedDayDate` (стр. 199) — локальный
+- `selectedDaySchedule` (стр. 200) — локальный
+- `selectedDayWorkingHours` (стр. 203) — локальный
+- `bookingVehicles` (стр. 209) — локальный
+- `selectedBookingVehicle` (стр. 212) — локальный
+- `glass` (стр. 214) — локальный
+- `bg` (стр. 218) — локальный
+- `text` (стр. 219) — локальный
+- `sub` (стр. 220) — локальный
+- `primary` (стр. 221) — локальный
+- `selectedRentalSlot` (стр. 222) — локальный
+- `quotedPrice` (стр. 225) — локальный
+- `slotCards` (стр. 226) — локальный
+- `availableSlotCards` (стр. 227) — локальный
+- `handleConfirmBooking` (стр. 229) — локальный
+- `nextAvailableDate` (стр. 235) — локальный
+- `parsedDate` (стр. 236) — локальный
+- `primaryVehicle` (стр. 243) — локальный
+- `booking` (стр. 245) — локальный
+- `handleCancelBooking` (стр. 273) — локальный
+- `mainBtnState` (стр. 277) — локальный
+- `navRef` (стр. 293) — локальный
+- `handleBack` (стр. 296) — локальный
 
-### frontend/src/app/components/client/screens/BookingsScreen.tsx (136 строк)
+### frontend/src/app/components/client/screens/BookingsScreen.tsx (137 строк)
 
 - `UPCOMING_STATUSES` (стр. 10) — локальный
 - `HISTORY_STATUSES` (стр. 11) — локальный
 - `CANCELLABLE_STATUSES` (стр. 12) — локальный
 - `isManualSchedulingBooking` (стр. 14) — локальный
-- `BookingsScreen` (стр. 29)
-- `clientBookings` (стр. 33) — локальный
-- `visibleBookings` (стр. 34) — локальный
-- `upcomingBookings` (стр. 35) — локальный
-- `pastBookings` (стр. 36) — локальный
-- `completedBookings` (стр. 37) — локальный
-- `totalSpent` (стр. 38) — локальный
-- `favoriteService` (стр. 39) — локальный
-- `BookingCard` (стр. 102) — локальный
-- `manualScheduling` (стр. 103) — локальный
+- `BookingsScreen` (стр. 32)
+- `visibleBookings` (стр. 37) — локальный
+- `upcomingBookings` (стр. 38) — локальный
+- `pastBookings` (стр. 39) — локальный
+- `favoriteService` (стр. 40) — локальный
+- `BookingCard` (стр. 103) — локальный
+- `manualScheduling` (стр. 104) — локальный
 
 ### frontend/src/app/components/client/screens/CatalogScreen.tsx (114 строк)
 
@@ -4871,13 +4922,12 @@ snapshot/
 - `nextCar` (стр. 261) — локальный
 - `nextPlate` (стр. 276) — локальный
 
-### frontend/src/app/components/client/screens/SlotsScreen.tsx (210 строк)
+### frontend/src/app/components/client/screens/SlotsScreen.tsx (208 строк)
 
 - `SlotsScreen` (стр. 34)
-- `slotCards` (стр. 55) — локальный
-- `active` (стр. 69) — локальный
-- `selected` (стр. 136) — локальный
-- `busy` (стр. 137) — локальный
+- `active` (стр. 67) — локальный
+- `selected` (стр. 134) — локальный
+- `busy` (стр. 135) — локальный
 
 ### frontend/src/app/components/client/shared/BoxRentPicker.tsx (48 строк)
 
@@ -4984,6 +5034,35 @@ snapshot/
 - `missing` (стр. 25) — локальный
 - `revenueDay` (стр. 30)
 - `completed` (стр. 31) — локальный
+
+### frontend/src/app/components/owner/bookingMetrics.test.ts (64 строк)
+
+- `start` (стр. 5) — локальный
+- `end` (стр. 6) — локальный
+- `from` (стр. 7) — локальный
+- `bookings` (стр. 11) — локальный
+- `result` (стр. 20) — локальный
+- `visit` (стр. 30) — локальный
+- `friday` (стр. 32) — локальный
+- `bookings` (стр. 33) — локальный
+- `result` (стр. 36) — локальный
+- `bookings` (стр. 44) — локальный
+- `report` (стр. 49) — локальный
+
+### frontend/src/app/components/owner/bookingMetrics.ts (77 строк)
+
+- `summarizeBookings` (стр. 5)
+- `dates` (стр. 15) — локальный
+- `addVisit` (стр. 44) — локальный
+- `total` (стр. 45) — локальный
+- `buildWeeklyReport` (стр. 52)
+- `byBox` (стр. 57) — локальный
+- `byWorker` (стр. 58) — локальный
+- `byReferral` (стр. 59) — локальный
+- `ids` (стр. 64) — локальный
+- `reportBoxLoadData` (стр. 67) — локальный
+- `reportWorkerEfficiencyData` (стр. 70) — локальный
+- `reportReferralData` (стр. 74) — локальный
 
 ### frontend/src/app/components/owner/DepositPanel.tsx (1192 строк)
 
@@ -5096,208 +5175,215 @@ snapshot/
 - `totals` (стр. 145) — локальный
 - `isRealCard` (стр. 154) — локальный
 
-### frontend/src/app/components/owner/OwnerApp.tsx (14140 строк)
+### frontend/src/app/components/owner/OwnerApp.tsx (14085 строк)
 
-- `ContentEditor` (стр. 52) — локальный
-- `DepositPanel` (стр. 53) — локальный
-- `OwnerCleanupSection` (стр. 54) — локальный
-- `OwnerStockPage` (стр. 55) — локальный
-- `OwnerClientsScreen` (стр. 56) — локальный
-- `OwnerWalletScreen` (стр. 57) — локальный
-- `OwnerPiggyBankScreen` (стр. 58) — локальный
-- `OutsourcersPage` (стр. 59) — локальный
-- `MoneyRecalcCard` (стр. 60) — локальный
-- `stockCategoryIdsWithDescendants` (стр. 63) — локальный
-- `map` (стр. 64) — локальный
-- `queue` (стр. 67) — локальный
-- `visited` (стр. 68) — локальный
-- `BookingHistoryNotice` (стр. 83) — локальный
-- `sumDayRevenue` (стр. 114) — локальный
-- `amounts` (стр. 115) — локальный
-- `RevenuePaymentBreakdown` (стр. 126) — локальный
-- `mainServicePay` (стр. 240) — локальный
-- `extra` (стр. 241) — локальный
-- `piggyDepositDraft` (стр. 246) — локальный
-- `editableOwnerShares` (стр. 253) — локальный
-- `paid` (стр. 256) — локальный
-- `pending` (стр. 257) — локальный
-- `previous` (стр. 260) — локальный
-- `EXPENSE_CATEGORIES` (стр. 449) — локальный
-- `STOCK_UNITS` (стр. 460) — локальный
-- `SERVICE_TYPE_OPTIONS` (стр. 461) — локальный
-- `ownerBookingStatusRequiresScheduledSlot` (стр. 472) — локальный
-- `employeeRoleLabel` (стр. 475) — локальный
-- `ownerServiceResourceGroup` (стр. 481) — локальный
-- `ownerBookingBoxes` (стр. 485) — локальный
-- `ownerLocationLabel` (стр. 493) — локальный
-- `parseOwnerBookingMinutes` (стр. 497) — локальный
-- `match` (стр. 498) — локальный
-- `hours` (стр. 500) — локальный
-- `minutes` (стр. 501) — локальный
-- `formatSlotMinutesLabel` (стр. 506) — локальный
-- `safe` (стр. 507) — локальный
-- `dayShift` (стр. 508) — локальный
-- `minutesOfDay` (стр. 509) — локальный
-- `label` (стр. 510) — локальный
-- `OWNER_CALENDAR_WEEKDAYS` (стр. 514) — локальный
-- `OWNER_CALENDAR_MONTHS` (стр. 515) — локальный
-- `OWNER_CALENDAR_DEFAULT_OPEN` (стр. 519) — локальный
-- `OWNER_CALENDAR_DEFAULT_CLOSE` (стр. 520) — локальный
-- `ownerScheduleTimeToMinutes` (стр. 522) — локальный
-- `ownerMonthTitle` (стр. 526) — локальный
-- `ownerBuildMonthCells` (стр. 530) — локальный
-- `year` (стр. 531) — локальный
-- `month` (стр. 532) — локальный
-- `first` (стр. 533) — локальный
-- `offset` (стр. 534) — локальный
-- `daysInMonth` (стр. 535) — локальный
-- `date` (стр. 541) — локальный
-- `ownerCalendarDayHours` (стр. 550) — локальный
-- `parsedDate` (стр. 551) — локальный
-- `daySchedule` (стр. 555) — локальный
-- `open` (стр. 559) — локальный
-- `close` (стр. 560) — локальный
-- `OWNER_CALENDAR_LOAD_COLORS` (стр. 564) — локальный
-- `ownerCalendarLoadTone` (стр. 570) — локальный
-- `ratio` (стр. 572) — локальный
-- `ownerGroupBookingsByHour` (стр. 582) — локальный
-- `timed` (стр. 587) — локальный
-- `hourLabel` (стр. 590) — локальный
-- `slotEnd` (стр. 591) — локальный
-- `slotBookings` (стр. 592) — локальный
-- `start` (стр. 594) — локальный
-- `ownerOpenBookingDetail` (стр. 606) — локальный
-- `ownerBookingBlocksBox` (стр. 615) — локальный
-- `nextStart` (стр. 618) — локальный
-- `existingStart` (стр. 619) — локальный
-- `nextEnd` (стр. 621) — локальный
-- `existingEnd` (стр. 622) — локальный
-- `ownerPickDefaultBookingBox` (стр. 626) — локальный
-- `resourceGroup` (стр. 635) — локальный
-- `preferred` (стр. 636) — локальный
-- `fallback` (стр. 637) — локальный
-- `candidates` (стр. 638) — локальный
-- `serviceResourceGroupForCategory` (стр. 643) — локальный
-- `numberInputValue` (стр. 647) — локальный
-- `defaultPiggyGroup` (стр. 663) — локальный
-- `rg` (стр. 664) — локальный
-- `ORDER_STEPS` (стр. 669) — локальный
-- `serviceMoneySummary` (стр. 691) — локальный
-- `piggyTargetLabel` (стр. 692) — локальный
-- `master` (стр. 696) — локальный
-- `piggy` (стр. 701) — локальный
-- `owners` (стр. 712) — локальный
-- `previewServiceSplit` (стр. 720) — локальный
-- `materials` (стр. 725) — локальный
-- `net` (стр. 726) — локальный
-- `order` (стр. 727) — локальный
-- `pipeline` (стр. 728) — локальный
-- `piggyType` (стр. 729) — локальный
-- `computeMaster` (стр. 736) — локальный
-- `cap` (стр. 738) — локальный
-- `computePiggy` (стр. 747) — локальный
-- `grp` (стр. 752) — локальный
-- `m` (стр. 760) — локальный
-- `p` (стр. 762) — локальный
-- `afterMasterPiggy` (стр. 767) — локальный
-- `m` (стр. 786) — локальный
-- `p` (стр. 790) — локальный
-- `claimed` (стр. 795) — локальный
-- `numberFromInput` (стр. 821) — локальный
-- `parseDecimalInput` (стр. 826) — локальный
-- `normalized` (стр. 827) — локальный
-- `parsed` (стр. 828) — локальный
-- `isValidAmountInput` (стр. 832) — локальный
-- `n` (стр. 833) — локальный
-- `toISODate` (стр. 837) — локальный
-- `parsed` (стр. 838) — локальный
-- `y` (стр. 840) — локальный
-- `m` (стр. 841) — локальный
-- `d` (стр. 842) — локальный
-- `TIME_SLOTS` (стр. 846) — локальный
-- `h` (стр. 847) — локальный
-- `m` (стр. 848) — локальный
-- `OwnerPayoutSection` (стр. 857) — локальный
-- `confirmed` (стр. 870) — локальный
-- `selected` (стр. 872) — локальный
-- `recipients` (стр. 873) — локальный
-- `others` (стр. 874) — локальный
-- `showOthers` (стр. 875) — локальный
-- `weights` (стр. 876) — локальный
-- `total` (стр. 882) — локальный
-- `save` (стр. 883) — локальный
-- `body` (стр. 887) — локальный
-- `result` (стр. 892) — локальный
-- `w` (стр. 920) — локальный
-- `share` (стр. 921) — локальный
-- `OwnerApp` (стр. 971)
-- `isAccountant` (стр. 1042) — локальный
-- `modalMaxHeight` (стр. 1043) — локальный
-- `financeRoleTitle` (стр. 1044) — локальный
-- `financeNotificationRole` (стр. 1045) — локальный
-- `piggyAdjustDateValid` (стр. 1109) — локальный
-- `piggyAdjustBalance` (стр. 1110) — локальный
-- `piggyAdjustBalanceLabel` (стр. 1111) — локальный
-- `piggyAdjustNewBalance` (стр. 1112) — локальный
-- `piggyAdjustPurpose` (стр. 1113) — локальный
-- `now` (стр. 1120) — локальный
-- `dayOfWeek` (стр. 1121) — локальный
-- `diffToSaturday` (стр. 1122) — локальный
-- `weekSaturday` (стр. 1123) — локальный
-- `weekFriday` (стр. 1126) — локальный
-- `weekStart` (стр. 1129) — локальный
-- `weekEnd` (стр. 1130) — локальный
-- `reportDateFrom` (стр. 1131) — локальный
-- `reportDateTo` (стр. 1132) — локальный
-- `newPayRequestId` (стр. 1145) — локальный
-- `piggyWithdrawRequestIdRef` (стр. 1154) — локальный
-- `piggyAdjustRequestIdRef` (стр. 1156) — локальный
-- `piggyDepositRequestIdRef` (стр. 1157) — локальный
-- `expenseRequestId` (стр. 1163) — локальный
-- `incomeRequestId` (стр. 1164) — локальный
-- `bonusRequestId` (стр. 1210) — локальный
-- `fineRequestId` (стр. 1211) — локальный
-- `deductionRequestId` (стр. 1212) — локальный
-- `repayRequestId` (стр. 1213) — локальный
-- `salaryBookingsRef` (стр. 1229) — локальный
-- `salaryPayoutRef` (стр. 1230) — локальный
-- `salaryHistoryRef` (стр. 1231) — локальный
-- `flashSalaryForm` (стр. 1233) — локальный
-- `el` (стр. 1236) — локальный
-- `input` (стр. 1239) — локальный
-- `outsourcersApi` (стр. 1249) — локальный
-- `payrollPath` (стр. 1255) — локальный
-- `ownerSalaryLoading` (стр. 1266) — локальный
-- `salaryLoading` (стр. 1271) — локальный
-- `visibleSalaryBookings` (стр. 1272) — локальный
-- `historyRequestId` (стр. 1307) — локальный
-- `today` (стр. 1404) — локальный
-- `previewDraftRef` (стр. 1433) — локальный
-- `simDraftRef` (стр. 1434) — локальный
-- `addSimDop` (стр. 1447) — локальный
-- `patchSimDop` (стр. 1452) — локальный
-- `removeSimDop` (стр. 1454) — локальный
-- `pd` (стр. 1457) — локальный
-- `sd` (стр. 1462) — локальный
-- `t` (стр. 1468) — локальный
-- `clearOwnerResetFlow` (стр. 1583) — локальный
-- `nextBoxes` (стр. 1606) — локальный
-- `handlePayOwnerSalary` (стр. 1644) — локальный
-- `amount` (стр. 1645) — локальный
-- `handleToggleOwnerMasterRole` (стр. 1678) — локальный
-- `piggyVisible` (стр. 1693) — локальный
-- `piggyFrom` (стр. 1696) — локальный
-- `piggyTo` (стр. 1697) — локальный
-- `piggyBankBalance` (стр. 1700) — локальный
-- `piggyBankTxs` (стр. 1701) — локальный
-- `walletOpen` (стр. 1705) — локальный
-- `reloadFinance` (стр. 1710) — локальный
-- `reloadBudgetAfterTransaction` (стр. 1716) — локальный
-- `handlePiggyWithdraw` (стр. 1724) — локальный
-- `f` (стр. 1725) — локальный
-- `amount` (стр. 1728) — локальный
-- `buyerLabel` (стр. 1759) — локальный
-- `segmentLabel` (стр. 1762) — локальный
+- `ContentEditor` (стр. 51) — локальный
+- `DepositPanel` (стр. 52) — локальный
+- `OwnerCleanupSection` (стр. 53) — локальный
+- `OwnerStockPage` (стр. 54) — локальный
+- `OwnerClientsScreen` (стр. 55) — локальный
+- `OwnerWalletScreen` (стр. 56) — локальный
+- `OwnerPiggyBankScreen` (стр. 57) — локальный
+- `OutsourcersPage` (стр. 58) — локальный
+- `MoneyRecalcCard` (стр. 59) — локальный
+- `OwnerChart` (стр. 60) — локальный
+- `referralPalette` (стр. 64) — локальный
+- `DeferredOwnerChart` (стр. 67) — локальный
+- `ref` (стр. 68) — локальный
+- `observer` (стр. 72) — локальный
+- `height` (стр. 78) — локальный
+- `BookingHistoryNotice` (стр. 96) — локальный
+- `sumDayRevenue` (стр. 127) — локальный
+- `amounts` (стр. 128) — локальный
+- `RevenuePaymentBreakdown` (стр. 139) — локальный
+- `mainServicePay` (стр. 253) — локальный
+- `extra` (стр. 254) — локальный
+- `piggyDepositDraft` (стр. 259) — локальный
+- `editableOwnerShares` (стр. 266) — локальный
+- `paid` (стр. 269) — локальный
+- `pending` (стр. 270) — локальный
+- `previous` (стр. 273) — локальный
+- `EXPENSE_CATEGORIES` (стр. 462) — локальный
+- `STOCK_UNITS` (стр. 473) — локальный
+- `SERVICE_TYPE_OPTIONS` (стр. 474) — локальный
+- `ownerBookingStatusRequiresScheduledSlot` (стр. 485) — локальный
+- `employeeRoleLabel` (стр. 488) — локальный
+- `ownerServiceResourceGroup` (стр. 494) — локальный
+- `ownerBookingBoxes` (стр. 498) — локальный
+- `ownerLocationLabel` (стр. 506) — локальный
+- `parseOwnerBookingMinutes` (стр. 510) — локальный
+- `match` (стр. 511) — локальный
+- `hours` (стр. 513) — локальный
+- `minutes` (стр. 514) — локальный
+- `formatSlotMinutesLabel` (стр. 519) — локальный
+- `safe` (стр. 520) — локальный
+- `dayShift` (стр. 521) — локальный
+- `minutesOfDay` (стр. 522) — локальный
+- `label` (стр. 523) — локальный
+- `OWNER_CALENDAR_WEEKDAYS` (стр. 527) — локальный
+- `OWNER_CALENDAR_MONTHS` (стр. 528) — локальный
+- `OWNER_CALENDAR_DEFAULT_OPEN` (стр. 532) — локальный
+- `OWNER_CALENDAR_DEFAULT_CLOSE` (стр. 533) — локальный
+- `ownerScheduleTimeToMinutes` (стр. 535) — локальный
+- `ownerMonthTitle` (стр. 539) — локальный
+- `ownerBuildMonthCells` (стр. 543) — локальный
+- `year` (стр. 544) — локальный
+- `month` (стр. 545) — локальный
+- `first` (стр. 546) — локальный
+- `offset` (стр. 547) — локальный
+- `daysInMonth` (стр. 548) — локальный
+- `date` (стр. 554) — локальный
+- `ownerCalendarDayHours` (стр. 563) — локальный
+- `parsedDate` (стр. 564) — локальный
+- `daySchedule` (стр. 568) — локальный
+- `open` (стр. 572) — локальный
+- `close` (стр. 573) — локальный
+- `OWNER_CALENDAR_LOAD_COLORS` (стр. 577) — локальный
+- `ownerCalendarLoadTone` (стр. 583) — локальный
+- `ratio` (стр. 585) — локальный
+- `ownerGroupBookingsByHour` (стр. 595) — локальный
+- `bySlot` (стр. 598) — локальный
+- `start` (стр. 600) — локальный
+- `slot` (стр. 605) — локальный
+- `entries` (стр. 607) — локальный
+- `entries` (стр. 612) — локальный
+- `hourLabel` (стр. 614) — локальный
+- `ownerOpenBookingDetail` (стр. 621) — локальный
+- `ownerBookingBlocksBox` (стр. 630) — локальный
+- `nextStart` (стр. 633) — локальный
+- `existingStart` (стр. 634) — локальный
+- `nextEnd` (стр. 636) — локальный
+- `existingEnd` (стр. 637) — локальный
+- `ownerPickDefaultBookingBox` (стр. 641) — локальный
+- `resourceGroup` (стр. 650) — локальный
+- `preferred` (стр. 651) — локальный
+- `fallback` (стр. 652) — локальный
+- `candidates` (стр. 653) — локальный
+- `serviceResourceGroupForCategory` (стр. 658) — локальный
+- `numberInputValue` (стр. 662) — локальный
+- `defaultPiggyGroup` (стр. 678) — локальный
+- `rg` (стр. 679) — локальный
+- `ORDER_STEPS` (стр. 684) — локальный
+- `serviceMoneySummary` (стр. 706) — локальный
+- `piggyTargetLabel` (стр. 707) — локальный
+- `master` (стр. 711) — локальный
+- `piggy` (стр. 716) — локальный
+- `owners` (стр. 727) — локальный
+- `previewServiceSplit` (стр. 735) — локальный
+- `materials` (стр. 740) — локальный
+- `net` (стр. 741) — локальный
+- `order` (стр. 742) — локальный
+- `pipeline` (стр. 743) — локальный
+- `piggyType` (стр. 744) — локальный
+- `computeMaster` (стр. 751) — локальный
+- `cap` (стр. 753) — локальный
+- `computePiggy` (стр. 762) — локальный
+- `grp` (стр. 767) — локальный
+- `m` (стр. 775) — локальный
+- `p` (стр. 777) — локальный
+- `afterMasterPiggy` (стр. 782) — локальный
+- `m` (стр. 801) — локальный
+- `p` (стр. 805) — локальный
+- `claimed` (стр. 810) — локальный
+- `numberFromInput` (стр. 836) — локальный
+- `parseDecimalInput` (стр. 841) — локальный
+- `normalized` (стр. 842) — локальный
+- `parsed` (стр. 843) — локальный
+- `isValidAmountInput` (стр. 847) — локальный
+- `n` (стр. 848) — локальный
+- `toISODate` (стр. 852) — локальный
+- `parsed` (стр. 853) — локальный
+- `y` (стр. 855) — локальный
+- `m` (стр. 856) — локальный
+- `d` (стр. 857) — локальный
+- `TIME_SLOTS` (стр. 861) — локальный
+- `h` (стр. 862) — локальный
+- `m` (стр. 863) — локальный
+- `OwnerPayoutSection` (стр. 872) — локальный
+- `confirmed` (стр. 885) — локальный
+- `selected` (стр. 887) — локальный
+- `recipients` (стр. 888) — локальный
+- `others` (стр. 889) — локальный
+- `showOthers` (стр. 890) — локальный
+- `weights` (стр. 891) — локальный
+- `total` (стр. 897) — локальный
+- `save` (стр. 898) — локальный
+- `body` (стр. 902) — локальный
+- `result` (стр. 907) — локальный
+- `w` (стр. 935) — локальный
+- `share` (стр. 936) — локальный
+- `OwnerApp` (стр. 986)
+- `isAccountant` (стр. 1057) — локальный
+- `modalMaxHeight` (стр. 1058) — локальный
+- `financeRoleTitle` (стр. 1059) — локальный
+- `financeNotificationRole` (стр. 1060) — локальный
+- `piggyAdjustDateValid` (стр. 1124) — локальный
+- `piggyAdjustBalance` (стр. 1125) — локальный
+- `piggyAdjustBalanceLabel` (стр. 1126) — локальный
+- `piggyAdjustNewBalance` (стр. 1127) — локальный
+- `piggyAdjustPurpose` (стр. 1128) — локальный
+- `now` (стр. 1135) — локальный
+- `dayOfWeek` (стр. 1136) — локальный
+- `diffToSaturday` (стр. 1137) — локальный
+- `weekSaturday` (стр. 1138) — локальный
+- `weekFriday` (стр. 1141) — локальный
+- `weekStart` (стр. 1144) — локальный
+- `weekEnd` (стр. 1145) — локальный
+- `reportDateFrom` (стр. 1146) — локальный
+- `reportDateTo` (стр. 1147) — локальный
+- `newPayRequestId` (стр. 1160) — локальный
+- `piggyWithdrawRequestIdRef` (стр. 1169) — локальный
+- `piggyAdjustRequestIdRef` (стр. 1171) — локальный
+- `piggyDepositRequestIdRef` (стр. 1172) — локальный
+- `expenseRequestId` (стр. 1178) — локальный
+- `incomeRequestId` (стр. 1179) — локальный
+- `bonusRequestId` (стр. 1225) — локальный
+- `fineRequestId` (стр. 1226) — локальный
+- `deductionRequestId` (стр. 1227) — локальный
+- `repayRequestId` (стр. 1228) — локальный
+- `salaryBookingsRef` (стр. 1244) — локальный
+- `salaryPayoutRef` (стр. 1245) — локальный
+- `salaryHistoryRef` (стр. 1246) — локальный
+- `flashSalaryForm` (стр. 1248) — локальный
+- `el` (стр. 1251) — локальный
+- `input` (стр. 1254) — локальный
+- `outsourcersApi` (стр. 1264) — локальный
+- `payrollPath` (стр. 1270) — локальный
+- `ownerSalaryLoading` (стр. 1281) — локальный
+- `salaryLoading` (стр. 1286) — локальный
+- `visibleSalaryBookings` (стр. 1287) — локальный
+- `historyRequestId` (стр. 1322) — локальный
+- `today` (стр. 1419) — локальный
+- `previewDraftRef` (стр. 1448) — локальный
+- `simDraftRef` (стр. 1449) — локальный
+- `addSimDop` (стр. 1462) — локальный
+- `patchSimDop` (стр. 1467) — локальный
+- `removeSimDop` (стр. 1469) — локальный
+- `pd` (стр. 1472) — локальный
+- `sd` (стр. 1477) — локальный
+- `t` (стр. 1483) — локальный
+- `ownerMaterials` (стр. 1553) — локальный
+- `ownerEditMaterials` (стр. 1556) — локальный
+- `serviceMaterials` (стр. 1559) — локальный
+- `clearOwnerResetFlow` (стр. 1607) — локальный
+- `nextBoxes` (стр. 1630) — локальный
+- `handlePayOwnerSalary` (стр. 1668) — локальный
+- `amount` (стр. 1669) — локальный
+- `handleToggleOwnerMasterRole` (стр. 1702) — локальный
+- `piggyVisible` (стр. 1717) — локальный
+- `piggyFrom` (стр. 1720) — локальный
+- `piggyTo` (стр. 1721) — локальный
+- `piggyBankBalance` (стр. 1724) — локальный
+- `piggyBankTxs` (стр. 1725) — локальный
+- `archivePiggyOpen` (стр. 1728) — локальный
+- `piggyHistoryById` (стр. 1729) — локальный
+
+### frontend/src/app/components/owner/OwnerChart.tsx (58 строк)
+
+- `OwnerChart` (стр. 19)
+- `weekly` (стр. 43) — локальный
+- `tickColor` (стр. 44) — локальный
+- `radius` (стр. 45) — локальный
 
 ### frontend/src/app/components/owner/OwnerCleanupSection.tsx (498 строк)
 
@@ -5361,7 +5447,7 @@ snapshot/
 - `current` (стр. 676) — локальный
 - `ownerPaymentLabel` (стр. 774) — локальный
 
-### frontend/src/app/components/owner/screens/OwnerPiggyBankScreen.tsx (881 строк)
+### frontend/src/app/components/owner/screens/OwnerPiggyBankScreen.tsx (891 строк)
 
 - `weekOpening` (стр. 71) — локальный
 - `amounts` (стр. 72) — локальный
@@ -5373,26 +5459,28 @@ snapshot/
 - `OwnerPiggyBankScreen` (стр. 205)
 - `byPeriod` (стр. 271) — локальный
 - `filteredTxs` (стр. 272) — локальный
-- `selectedDebt` (стр. 273) — локальный
-- `repayValue` (стр. 276) — локальный
-- `validRepayment` (стр. 277) — локальный
-- `ownerStatusBadge` (стр. 280) — локальный
-- `tabBalance` (стр. 332) — локальный
-- `tabLabel` (стр. 336) — локальный
-- `weeklyNow` (стр. 340) — локальный
-- `opening` (стр. 346) — локальный
-- `friday` (стр. 347) — локальный
-- `change` (стр. 349) — локальный
-- `otherWd` (стр. 556) — локальный
-- `legacyById` (стр. 739) — локальный
-- `isDeposit` (стр. 747) — локальный
-- `txLabel` (стр. 748) — локальный
-- `booking` (стр. 749) — локальный
-- `handleClick` (стр. 750) — локальный
-- `Wrapper` (стр. 757) — локальный
-- `txRunningBalance` (стр. 760) — локальный
-- `canDelete` (стр. 763) — локальный
-- `deleteLabel` (стр. 764) — локальный
+- `bookingsById` (стр. 274) — локальный
+- `byId` (стр. 275) — локальный
+- `selectedDebt` (стр. 283) — локальный
+- `repayValue` (стр. 286) — локальный
+- `validRepayment` (стр. 287) — локальный
+- `ownerStatusBadge` (стр. 290) — локальный
+- `tabBalance` (стр. 342) — локальный
+- `tabLabel` (стр. 346) — локальный
+- `weeklyNow` (стр. 350) — локальный
+- `opening` (стр. 356) — локальный
+- `friday` (стр. 357) — локальный
+- `change` (стр. 359) — локальный
+- `otherWd` (стр. 566) — локальный
+- `legacyById` (стр. 749) — локальный
+- `isDeposit` (стр. 757) — локальный
+- `txLabel` (стр. 758) — локальный
+- `booking` (стр. 759) — локальный
+- `handleClick` (стр. 760) — локальный
+- `Wrapper` (стр. 767) — локальный
+- `txRunningBalance` (стр. 770) — локальный
+- `canDelete` (стр. 773) — локальный
+- `deleteLabel` (стр. 774) — локальный
 
 ### frontend/src/app/components/owner/screens/OwnerStockPage.tsx (376 строк)
 
@@ -5669,7 +5757,7 @@ snapshot/
 - `SourceBadge` (стр. 11)
 - `badge` (стр. 12) — локальный
 
-### frontend/src/app/components/worker/screens/WorkerEarningsScreen.tsx (499 строк)
+### frontend/src/app/components/worker/screens/WorkerEarningsScreen.tsx (502 строк)
 
 - `isWriteOffNote` (стр. 13) — локальный
 - `getPayrollKindLabel` (стр. 15) — локальный
@@ -5679,73 +5767,70 @@ snapshot/
 - `groupBookingsByDate` (стр. 27) — локальный
 - `WorkerEarningsScreen` (стр. 49)
 - `searching` (стр. 63) — локальный
-- `visibleBookings` (стр. 64) — локальный
-- `breakdownBookings` (стр. 68) — локальный
-- `compositionRef` (стр. 72) — локальный
-- `bookingsRef` (стр. 73) — локальный
-- `opsRef` (стр. 74) — локальный
-- `myPenalties` (стр. 77) — локальный
-- `complaintState` (стр. 78) — локальный
-- `glass` (стр. 82) — локальный
-- `sub` (стр. 83) — локальный
-- `shiftPay` (стр. 181) — локальный
-- `bonuses` (стр. 182) — локальный
-- `advances` (стр. 183) — локальный
-- `isLegacyFine` (стр. 184) — локальный
-- `deductions` (стр. 185) — локальный
-- `fines` (стр. 186) — локальный
-- `adjustments` (стр. 187) — локальный
-- `totalAccrued` (стр. 188) — локальный
-- `totalDeducted` (стр. 189) — локальный
-- `visible` (стр. 362) — локальный
-- `payouts` (стр. 441) — локальный
-- `shiftPay` (стр. 469) — локальный
-- `bonuses` (стр. 470) — локальный
-- `advances` (стр. 471) — локальный
-- `isLegacyFine` (стр. 472) — локальный
-- `deductions` (стр. 473) — локальный
-- `fines` (стр. 474) — локальный
-- `adjustments` (стр. 475) — локальный
+- `visibleGroups` (стр. 64) — локальный
+- `breakdownBookings` (стр. 71) — локальный
+- `compositionRef` (стр. 75) — локальный
+- `bookingsRef` (стр. 76) — локальный
+- `opsRef` (стр. 77) — локальный
+- `myPenalties` (стр. 80) — локальный
+- `complaintState` (стр. 81) — локальный
+- `glass` (стр. 85) — локальный
+- `sub` (стр. 86) — локальный
+- `shiftPay` (стр. 184) — локальный
+- `bonuses` (стр. 185) — локальный
+- `advances` (стр. 186) — локальный
+- `isLegacyFine` (стр. 187) — локальный
+- `deductions` (стр. 188) — локальный
+- `fines` (стр. 189) — локальный
+- `adjustments` (стр. 190) — локальный
+- `totalAccrued` (стр. 191) — локальный
+- `totalDeducted` (стр. 192) — локальный
+- `visible` (стр. 365) — локальный
+- `payouts` (стр. 444) — локальный
+- `shiftPay` (стр. 472) — локальный
+- `bonuses` (стр. 473) — локальный
+- `advances` (стр. 474) — локальный
+- `isLegacyFine` (стр. 475) — локальный
+- `deductions` (стр. 476) — локальный
+- `fines` (стр. 477) — локальный
+- `adjustments` (стр. 478) — локальный
 
-### frontend/src/app/components/worker/screens/WorkerProfileScreen.tsx (619 строк)
+### frontend/src/app/components/worker/screens/WorkerProfileScreen.tsx (617 строк)
 
-- `WorkerProfileScreen` (стр. 38)
-- `isMyTask` (стр. 105) — локальный
-- `allMyTasks` (стр. 109) — локальный
-- `payrollSummary` (стр. 124) — локальный
-- `earnedForDisplay` (стр. 125) — локальный
-- `completedCount` (стр. 126) — локальный
-- `myPenalties` (стр. 127) — локальный
-- `complaintState` (стр. 128) — локальный
-- `chemistryItems` (стр. 129) — локальный
-- `handleSaveProfile` (стр. 132) — локальный
-- `handleSubmitShiftChecklist` (стр. 138) — локальный
-- `saved` (стр. 141) — локальный
-- `handleSavePass` (стр. 156) — локальный
-- `handleGenerateTelegramCode` (стр. 183) — локальный
-- `handleSaveNotifications` (стр. 187) — локальный
-- `glass` (стр. 194) — локальный
-- `sub` (стр. 195) — локальный
-- `primaryColor` (стр. 198) — локальный
-- `accentColor` (стр. 199) — локальный
-- `enabled` (стр. 450) — локальный
-- `visibleTasks` (стр. 484) — локальный
-- `w` (стр. 501) — локальный
-- `earned` (стр. 502) — локальный
+- `WorkerProfileScreen` (стр. 39)
+- `allMyTasks` (стр. 106) — локальный
+- `visibleTasks` (стр. 107) — локальный
+- `payrollSummary` (стр. 123) — локальный
+- `earnedForDisplay` (стр. 124) — локальный
+- `completedCount` (стр. 125) — локальный
+- `myPenalties` (стр. 126) — локальный
+- `complaintState` (стр. 127) — локальный
+- `chemistryItems` (стр. 128) — локальный
+- `handleSaveProfile` (стр. 131) — локальный
+- `handleSubmitShiftChecklist` (стр. 137) — локальный
+- `saved` (стр. 140) — локальный
+- `handleSavePass` (стр. 155) — локальный
+- `handleGenerateTelegramCode` (стр. 182) — локальный
+- `handleSaveNotifications` (стр. 186) — локальный
+- `glass` (стр. 193) — локальный
+- `sub` (стр. 194) — локальный
+- `primaryColor` (стр. 197) — локальный
+- `accentColor` (стр. 198) — локальный
+- `enabled` (стр. 449) — локальный
+- `w` (стр. 499) — локальный
+- `earned` (стр. 500) — локальный
 
-### frontend/src/app/components/worker/screens/WorkerScheduleScreen.tsx (192 строк)
+### frontend/src/app/components/worker/screens/WorkerScheduleScreen.tsx (193 строк)
 
-- `WorkerScheduleScreen` (стр. 30)
-- `loadCalendar` (стр. 43) — локальный
-- `isMyTask` (стр. 62) — локальный
+- `WorkerScheduleScreen` (стр. 32)
+- `calendarItems` (стр. 47) — локальный
+- `calendarError` (стр. 48) — локальный
+- `loading` (стр. 49) — локальный
 - `searching` (стр. 66) — локальный
-- `matchingTasks` (стр. 67) — локальный
-- `calendarBookings` (стр. 68) — локальный
-- `matchingIds` (стр. 69) — локальный
-- `matchingCalendar` (стр. 73) — локальный
-- `dates` (стр. 74) — локальный
-- `dayTasks` (стр. 105) — локальный
-- `completed` (стр. 115) — локальный
+- `days` (стр. 68) — локальный
+- `visibleDays` (стр. 71) — локальный
+- `matchingCalendar` (стр. 76) — локальный
+- `completed` (стр. 116) — локальный
 
 ### frontend/src/app/components/worker/screens/WorkerTodayScreen.tsx (214 строк)
 
@@ -5795,126 +5880,173 @@ snapshot/
 - `isSelected` (стр. 86) — локальный
 - `isToday` (стр. 87) — локальный
 
-### frontend/src/app/components/worker/WorkerApp.tsx (791 строк)
+### frontend/src/app/components/worker/WorkerApp.tsx (809 строк)
 
-- `workerStatusLabel` (стр. 23) — локальный
-- `workerStatusBadge` (стр. 46) — локальный
-- `workerPaymentLabel` (стр. 67) — локальный
-- `bookingBasePrice` (стр. 73) — локальный
-- `additionalTotal` (стр. 74) — локальный
-- `servicesTotal` (стр. 75) — локальный
-- `base` (стр. 76) — локальный
-- `bookingBaseWorkerEarned` (стр. 85) — локальный
-- `svc` (стр. 86) — локальный
-- `legacyFixedAmount` (стр. 87) — локальный
-- `formatBookingInstant` (стр. 91) — локальный
-- `date` (стр. 93) — локальный
-- `WorkerApp` (стр. 99)
-- `workerId` (стр. 119) — локальный
-- `myNotifications` (стр. 148) — локальный
-- `unreadCount` (стр. 149) — локальный
-- `isBroadcast` (стр. 155) — локальный
-- `refreshRef` (стр. 159) — локальный
-- `tick` (стр. 164) — локальный
-- `timerId` (стр. 169) — локальный
-- `onVisible` (стр. 170) — локальный
-- `isMyTask` (стр. 175) — локальный
-- `allTasks` (стр. 179) — локальный
-- `todayTasks` (стр. 182) — локальный
-- `formatTimer` (стр. 190) — локальный
-- `glass` (стр. 192) — локальный
-- `bg` (стр. 193) — локальный
-- `text` (стр. 194) — локальный
-- `sub` (стр. 195) — локальный
-- `primary` (стр. 196) — локальный
-- `accent` (стр. 197) — локальный
-- `surface` (стр. 198) — локальный
-- `handleStartTask` (стр. 200) — локальный
-- `openFinishModal` (стр. 208) — локальный
-- `handleFinish` (стр. 217) — локальный
-- `nextNote` (стр. 223) — локальный
-- `headerTitle` (стр. 263) — локальный
-- `isMyService` (стр. 343) — локальный
-- `isOutsource` (стр. 344) — локальный
-- `myBaseLink` (стр. 383) — локальный
-- `myAdditionalServices` (стр. 384) — локальный
-- `baseEarned` (стр. 386) — локальный
-- `additionalEarned` (стр. 387) — локальный
-- `total` (стр. 388) — локальный
-- `earned` (стр. 399) — локальный
-- `created` (стр. 451) — локальный
-- `started` (стр. 452) — локальный
-- `completed` (стр. 453) — локальный
-- `isActive` (стр. 531) — локальный
-- `isOwnerMsg` (стр. 667) — локальный
+- `WorkerScheduleScreen` (стр. 17) — локальный
+- `WorkerEarningsScreen` (стр. 18) — локальный
+- `WorkerProfileScreen` (стр. 19) — локальный
+- `loadingScreen` (стр. 20) — локальный
+- `workerStatusLabel` (стр. 27) — локальный
+- `workerStatusBadge` (стр. 50) — локальный
+- `workerPaymentLabel` (стр. 71) — локальный
+- `bookingBasePrice` (стр. 77) — локальный
+- `additionalTotal` (стр. 78) — локальный
+- `servicesTotal` (стр. 79) — локальный
+- `base` (стр. 80) — локальный
+- `bookingBaseWorkerEarned` (стр. 89) — локальный
+- `svc` (стр. 90) — локальный
+- `legacyFixedAmount` (стр. 91) — локальный
+- `formatBookingInstant` (стр. 95) — локальный
+- `date` (стр. 97) — локальный
+- `TaskTimer` (стр. 103) — локальный
+- `WorkerApp` (стр. 112)
+- `workerId` (стр. 132) — локальный
+- `myNotifications` (стр. 162) — локальный
+- `unreadCount` (стр. 164) — локальный
+- `isBroadcast` (стр. 170) — локальный
+- `refreshRef` (стр. 174) — локальный
+- `tick` (стр. 178) — локальный
+- `todayTasks` (стр. 186) — локальный
+- `glass` (стр. 190) — локальный
+- `bg` (стр. 191) — локальный
+- `text` (стр. 192) — локальный
+- `sub` (стр. 193) — локальный
+- `primary` (стр. 194) — локальный
+- `accent` (стр. 195) — локальный
+- `surface` (стр. 196) — локальный
+- `closeStart` (стр. 198) — локальный
+- `handleStartTask` (стр. 204) — локальный
+- `updated` (стр. 210) — локальный
+- `openFinishModal` (стр. 220) — локальный
+- `handleFinish` (стр. 229) — локальный
+- `nextNote` (стр. 235) — локальный
+- `updated` (стр. 239) — локальный
+- `headerTitle` (стр. 272) — локальный
+- `isMyService` (стр. 352) — локальный
+- `isOutsource` (стр. 353) — локальный
+- `myBaseLink` (стр. 392) — локальный
+- `myAdditionalServices` (стр. 393) — локальный
+- `baseEarned` (стр. 395) — локальный
+- `additionalEarned` (стр. 396) — локальный
+- `total` (стр. 397) — локальный
+- `earned` (стр. 408) — локальный
+- `created` (стр. 460) — локальный
+- `started` (стр. 461) — локальный
+- `completed` (стр. 462) — локальный
+- `isActive` (стр. 548) — локальный
+- `isOwnerMsg` (стр. 685) — локальный
 
-### frontend/src/app/components/worker/WorkerCalendar.tsx (552 строк)
+### frontend/src/app/components/worker/WorkerCalendar.tsx (540 строк)
 
-- `WORKER_CALENDAR_WEEKDAYS` (стр. 32) — локальный
-- `WORKER_CALENDAR_MONTHS` (стр. 33) — локальный
-- `WORKER_CALENDAR_DEFAULT_OPEN` (стр. 37) — локальный
-- `WORKER_CALENDAR_DEFAULT_CLOSE` (стр. 38) — локальный
-- `WORKER_CALENDAR_LOAD_COLORS` (стр. 40) — локальный
-- `workerParseBookingMinutes` (стр. 46) — локальный
-- `match` (стр. 47) — локальный
-- `hours` (стр. 49) — локальный
-- `minutes` (стр. 50) — локальный
-- `workerScheduleTimeToMinutes` (стр. 55) — локальный
-- `workerMonthTitle` (стр. 59) — локальный
-- `workerBuildMonthCells` (стр. 63) — локальный
-- `year` (стр. 64) — локальный
-- `month` (стр. 65) — локальный
-- `first` (стр. 66) — локальный
-- `offset` (стр. 68) — локальный
-- `daysInMonth` (стр. 69) — локальный
-- `date` (стр. 75) — локальный
-- `workerCalendarDayHours` (стр. 84) — локальный
-- `parsedDate` (стр. 85) — локальный
-- `daySchedule` (стр. 89) — локальный
-- `open` (стр. 93) — локальный
-- `close` (стр. 94) — локальный
-- `workerCalendarLoadTone` (стр. 98) — локальный
-- `ratio` (стр. 100) — локальный
-- `workerGroupBookingsByHour` (стр. 110) — локальный
-- `timed` (стр. 115) — локальный
-- `hourLabel` (стр. 118) — локальный
-- `slotEnd` (стр. 119) — локальный
-- `slotBookings` (стр. 120) — локальный
-- `start` (стр. 122) — локальный
-- `workerCalendarStatusLabel` (стр. 134) — локальный
-- `workerCalendarStatusBadge` (стр. 155) — локальный
-- `WorkerCalendar` (стр. 189)
-- `now` (стр. 204) — локальный
-- `isMineBooking` (стр. 209) — локальный
-- `myExtras` (стр. 213) — локальный
-- `isMainParticipant` (стр. 216) — локальный
-- `relevantBookings` (стр. 221) — локальный
-- `bookingsByDate` (стр. 224) — локальный
-- `dateLabel` (стр. 225) — локальный
-- `monthCells` (стр. 233) — локальный
-- `monthLabel` (стр. 234) — локальный
-- `monthLoads` (стр. 235) — локальный
-- `monthMaxLoad` (стр. 238) — локальный
-- `dayBookings` (стр. 240) — локальный
-- `dayHours` (стр. 241) — локальный
-- `hourSlots` (стр. 242) — локальный
-- `untimedBookings` (стр. 243) — локальный
-- `dayTitle` (стр. 244) — локальный
-- `carTitle` (стр. 250) — локальный
-- `car` (стр. 251) — локальный
-- `plate` (стр. 252) — локальный
-- `statusLine` (стр. 261) — локальный
-- `extras` (стр. 262) — локальный
-- `today` (стр. 312) — локальный
-- `dayItems` (стр. 332) — локальный
-- `loadTone` (стр. 333) — локальный
-- `loadWidth` (стр. 334) — локальный
-- `isToday` (стр. 337) — локальный
-- `today` (стр. 412) — локальный
-- `extras` (стр. 463) — локальный
-- `isMain` (стр. 464) — локальный
-- `extras` (стр. 515) — локальный
-- `isMain` (стр. 516) — локальный
+- `WORKER_CALENDAR_WEEKDAYS` (стр. 33) — локальный
+- `WORKER_CALENDAR_MONTHS` (стр. 34) — локальный
+- `WORKER_CALENDAR_DEFAULT_OPEN` (стр. 38) — локальный
+- `WORKER_CALENDAR_DEFAULT_CLOSE` (стр. 39) — локальный
+- `WORKER_CALENDAR_LOAD_COLORS` (стр. 41) — локальный
+- `workerParseBookingMinutes` (стр. 47) — локальный
+- `match` (стр. 48) — локальный
+- `hours` (стр. 50) — локальный
+- `minutes` (стр. 51) — локальный
+- `workerScheduleTimeToMinutes` (стр. 56) — локальный
+- `workerMonthTitle` (стр. 60) — локальный
+- `workerBuildMonthCells` (стр. 64) — локальный
+- `year` (стр. 65) — локальный
+- `month` (стр. 66) — локальный
+- `first` (стр. 67) — локальный
+- `offset` (стр. 69) — локальный
+- `daysInMonth` (стр. 70) — локальный
+- `date` (стр. 76) — локальный
+- `workerCalendarDayHours` (стр. 85) — локальный
+- `parsedDate` (стр. 86) — локальный
+- `daySchedule` (стр. 90) — локальный
+- `open` (стр. 94) — локальный
+- `close` (стр. 95) — локальный
+- `workerCalendarLoadTone` (стр. 99) — локальный
+- `ratio` (стр. 101) — локальный
+- `workerGroupBookingsByHour` (стр. 111) — локальный
+- `timed` (стр. 116) — локальный
+- `hourLabel` (стр. 119) — локальный
+- `slotEnd` (стр. 120) — локальный
+- `slotBookings` (стр. 121) — локальный
+- `start` (стр. 123) — локальный
+- `workerCalendarStatusLabel` (стр. 135) — локальный
+- `workerCalendarStatusBadge` (стр. 156) — локальный
+- `WorkerCalendar` (стр. 190)
+- `now` (стр. 205) — локальный
+- `myExtras` (стр. 210) — локальный
+- `isMainParticipant` (стр. 213) — локальный
+- `bookingsByDate` (стр. 218) — локальный
+- `monthCells` (стр. 219) — локальный
+- `monthLabel` (стр. 220) — локальный
+- `monthLoads` (стр. 221) — локальный
+- `monthMaxLoad` (стр. 224) — локальный
+- `dayBookings` (стр. 226) — локальный
+- `dayHours` (стр. 227) — локальный
+- `hourSlots` (стр. 228) — локальный
+- `untimedBookings` (стр. 229) — локальный
+- `dayTitle` (стр. 230) — локальный
+- `carTitle` (стр. 236) — локальный
+- `car` (стр. 237) — локальный
+- `plate` (стр. 238) — локальный
+- `statusLine` (стр. 247) — локальный
+- `extras` (стр. 248) — локальный
+- `today` (стр. 299) — локальный
+- `dayItems` (стр. 319) — локальный
+- `loadTone` (стр. 320) — локальный
+- `loadWidth` (стр. 321) — локальный
+- `isToday` (стр. 324) — локальный
+- `today` (стр. 399) — локальный
+- `extras` (стр. 451) — локальный
+- `isMain` (стр. 452) — локальный
+- `extras` (стр. 503) — локальный
+- `isMain` (стр. 504) — локальный
+
+### frontend/src/app/components/worker/workerTasks.test.ts (47 строк)
+
+- `worker` (стр. 6) — локальный
+- `other` (стр. 7) — локальный
+- `today` (стр. 8) — локальный
+- `tomorrow` (стр. 9) — локальный
+- `task` (стр. 10) — локальный
+- `extra` (стр. 14) — локальный
+- `foreign` (стр. 18) — локальный
+- `records` (стр. 22) — локальный
+- `records` (стр. 40) — локальный
+- `calendar` (стр. 41) — локальный
+
+### frontend/src/app/components/worker/workerTasks.ts (41 строк)
+
+- `isWorkerTask` (стр. 5)
+- `upcomingWorkerDays` (стр. 10)
+- `days` (стр. 11) — локальный
+- `tasks` (стр. 13) — локальный
+- `searchWorkerCalendar` (стр. 19)
+- `matches` (стр. 22) — локальный
+- `missing` (стр. 23) — локальный
+- `candidates` (стр. 25) — локальный
+- `groupWorkerCalendar` (стр. 30)
+- `date` (стр. 33) — локальный
+
+### frontend/src/app/components/worker/workerTimers.test.ts (55 строк)
+
+- `request` (стр. 11) — локальный
+- `pending` (стр. 14) — локальный
+- `page` (стр. 24) — локальный
+- `tick` (стр. 26) — локальный
+- `stop` (стр. 27) — локальный
+- `start` (стр. 47) — локальный
+
+### frontend/src/app/components/worker/workerTimers.ts (45 строк)
+
+- `withWorkerTimeout` (стр. 2)
+- `controller` (стр. 3) — локальный
+- `timer` (стр. 4) — локальный
+- `runWhileVisible` (стр. 18)
+- `onVisibilityChange` (стр. 20) — локальный
+- `bookingStartTime` (стр. 34)
+- `time` (стр. 37) — локальный
+- `elapsedTime` (стр. 41)
+- `seconds` (стр. 42) — локальный
 
 ### frontend/src/app/constants/cancelReasons.ts (26 строк)
 
@@ -5927,208 +6059,221 @@ snapshot/
 
 - `REFERRAL_SOURCES` (стр. 1)
 
-### frontend/src/app/context/AppContext.tsx (2237 строк)
+### frontend/src/app/context/AppContext.tsx (2268 строк)
 
-- `newClientRequestId` (стр. 279)
-- `g` (стр. 280) — локальный
-- `EMPTY_CONTENT` (стр. 1017)
-- `timeToMinutes` (стр. 1039) — локальный
-- `minutesToTime` (стр. 1046) — локальный
-- `hours` (стр. 1047) — локальный
-- `minutes` (стр. 1048) — локальный
-- `buildTimeSlots` (стр. 1052) — локальный
-- `timeRangesOverlap` (стр. 1060) — локальный
-- `AppContext` (стр. 1064) — локальный
-- `normalizeWorker` (стр. 1066) — локальный
-- `normalizeBooking` (стр. 1082) — локальный
-- `mergeBookingHistory` (стр. 1093) — локальный
-- `ids` (стр. 1094) — локальный
-- `merged` (стр. 1096) — локальный
-- `normalizeBootstrap` (стр. 1101) — локальный
-- `checkConsent` (стр. 1118) — локальный
-- `response` (стр. 1119) — локальный
-- `AppProvider` (стр. 1123)
-- `THEME_OVERRIDE_KEY` (стр. 1132) — локальный
-- `readThemeOverride` (стр. 1133) — локальный
-- `raw` (стр. 1135) — локальный
-- `writeThemeOverride` (стр. 1141) — локальный
-- `override` (стр. 1150) — локальный
-- `upcomingDates` (стр. 1172) — локальный
-- `todayLabel` (стр. 1173) — локальный
-- `tomorrowLabel` (стр. 1174) — локальный
-- `applyBootstrap` (стр. 1176) — локальный
-- `normalized` (стр. 1177) — локальный
-- `params` (стр. 1211) — локальный
-- `startRolePreview` (стр. 1223) — локальный
-- `bootstrap` (стр. 1227) — локальный
-- `stopRolePreview` (стр. 1240) — локальный
-- `bootstrap` (стр. 1244) — локальный
-- `handleError` (стр. 1257) — локальный
-- `message` (стр. 1258) — локальный
-- `restoreSession` (стр. 1263) — локальный
-- `refreshActiveSessions` (стр. 1273) — локальный
-- `applyTelegramTheme` (стр. 1277) — локальный
-- `root` (стр. 1281) — локальный
-- `theme` (стр. 1282) — локальный
-- `cssVar` (стр. 1285) — локальный
-- `tg` (стр. 1292) — локальный
-- `logout` (стр. 1309) — локальный
-- `loginClient` (стр. 1337) — локальный
-- `bootstrap` (стр. 1341) — локальный
-- `linkStaff` (стр. 1355) — локальный
-- `bootstrap` (стр. 1359) — локальный
-- `switchRole` (стр. 1373) — локальный
-- `bootstrap` (стр. 1377) — локальный
-- `updateClientProfile` (стр. 1391) — локальный
-- `payload` (стр. 1392) — локальный
-- `saved` (стр. 1393) — локальный
-- `remindAdminAboutInactiveClients` (стр. 1397) — локальный
-- `response` (стр. 1398) — локальный
-- `addClient` (стр. 1402) — локальный
-- `created` (стр. 1403) — локальный
-- `normalized` (стр. 1404) — локальный
-- `updateClientCard` (стр. 1409) — локальный
-- `saved` (стр. 1410) — локальный
-- `normalized` (стр. 1411) — локальный
-- `deleteClient` (стр. 1415) — локальный
-- `listDepositClients` (стр. 1420) — локальный
-- `items` (стр. 1421) — локальный
-- `getDepositOverview` (стр. 1425) — локальный
-- `overview` (стр. 1426) — локальный
-- `updateDepositSubscription` (стр. 1434) — локальный
-- `overview` (стр. 1435) — локальный
-- `depositTopUp` (стр. 1443) — локальный
-- `txn` (стр. 1444) — локальный
-- `depositAdjust` (стр. 1448) — локальный
-- `overview` (стр. 1449) — локальный
-- `depositRecordWash` (стр. 1457) — локальный
-- `overview` (стр. 1458) — локальный
-- `depositSettleMonth` (стр. 1466) — локальный
-- `overview` (стр. 1467) — локальный
-- `resolveOwnerExportDelivery` (стр. 1481) — локальный
-- `failedCount` (стр. 1483) — локальный
-- `downloadDepositExport` (стр. 1498) — локальный
-- `downloadDepositExportAll` (стр. 1502) — локальный
-- `sendDepositExport` (стр. 1506) — локальный
-- `sendDepositExportAll` (стр. 1510) — локальный
-- `addBooking` (стр. 1514) — локальный
-- `keyed` (стр. 1516) — локальный
-- `saved` (стр. 1517) — локальный
-- `created` (стр. 1518) — локальный
-- `existingClient` (стр. 1523) — локальный
-- `nextClient` (стр. 1524) — локальный
-- `updateBooking` (стр. 1548) — локальный
-- `saved` (стр. 1549) — локальный
-- `updated` (стр. 1550) — локальный
-- `deleteBooking` (стр. 1563) — локальный
-- `saved` (стр. 1564) — локальный
-- `addBookingService` (стр. 1570) — локальный
-- `saved` (стр. 1571) — локальный
-- `updated` (стр. 1572) — локальный
-- `addBookingAdditionalService` (стр. 1578) — локальный
-- `saved` (стр. 1579) — локальный
-- `updated` (стр. 1580) — локальный
-- `updateBookingAdditionalService` (стр. 1586) — локальный
-- `saved` (стр. 1587) — локальный
-- `updated` (стр. 1588) — локальный
-- `removeBookingAdditionalService` (стр. 1594) — локальный
-- `saved` (стр. 1595) — локальный
-- `updated` (стр. 1596) — локальный
-- `addNotification` (стр. 1602) — локальный
-- `created` (стр. 1603) — локальный
-- `markNotificationRead` (стр. 1623) — локальный
-- `markAllNotificationsRead` (стр. 1628) — локальный
-- `refreshNotifications` (стр. 1642) — локальный
-- `list` (стр. 1643) — локальный
-- `sendWorkerBroadcast` (стр. 1647) — локальный
-- `body` (стр. 1648) — локальный
-- `result` (стр. 1649) — локальный
-- `takeNotificationToWork` (стр. 1654) — локальный
-- `updated` (стр. 1655) — локальный
-- `completeNotificationTask` (стр. 1659) — локальный
-- `updated` (стр. 1660) — локальный
-- `addStockItem` (стр. 1664) — локальный
-- `created` (стр. 1665) — локальный
-- `updateStockItem` (стр. 1669) — локальный
-- `updated` (стр. 1670) — локальный
-- `writeOffStock` (стр. 1674) — локальный
-- `updated` (стр. 1675) — локальный
-- `getWriteOffHistory` (стр. 1679) — локальный
-- `deleteStockItem` (стр. 1683) — локальный
-- `addStockCategory` (стр. 1688) — локальный
-- `created` (стр. 1689) — локальный
-- `updateStockCategory` (стр. 1693) — локальный
-- `updated` (стр. 1694) — локальный
-- `deleteStockCategory` (стр. 1698) — локальный
-- `addExpense` (стр. 1707) — локальный
-- `created` (стр. 1708) — локальный
-- `addIncome` (стр. 1712) — локальный
-- `created` (стр. 1713) — локальный
-- `updateExpense` (стр. 1717) — локальный
-- `updated` (стр. 1718) — локальный
-- `updateIncome` (стр. 1722) — локальный
+- `newClientRequestId` (стр. 287)
+- `g` (стр. 288) — локальный
+- `EMPTY_CONTENT` (стр. 1025)
+- `timeToMinutes` (стр. 1047) — локальный
+- `minutesToTime` (стр. 1054) — локальный
+- `hours` (стр. 1055) — локальный
+- `minutes` (стр. 1056) — локальный
+- `buildTimeSlots` (стр. 1060) — локальный
+- `timeRangesOverlap` (стр. 1068) — локальный
+- `AppContext` (стр. 1072) — локальный
+- `normalizeWorker` (стр. 1074) — локальный
+- `normalizeBooking` (стр. 1090) — локальный
+- `mergeBookingHistory` (стр. 1101) — локальный
+- `ids` (стр. 1102) — локальный
+- `merged` (стр. 1104) — локальный
+- `normalizeBootstrap` (стр. 1109) — локальный
+- `checkConsent` (стр. 1126) — локальный
+- `response` (стр. 1127) — локальный
+- `AppProvider` (стр. 1131)
+- `THEME_OVERRIDE_KEY` (стр. 1140) — локальный
+- `readThemeOverride` (стр. 1141) — локальный
+- `raw` (стр. 1143) — локальный
+- `writeThemeOverride` (стр. 1149) — локальный
+- `override` (стр. 1158) — локальный
+- `syncDates` (стр. 1184) — локальный
+- `now` (стр. 1186) — локальный
+- `nextDay` (стр. 1187) — локальный
+- `todayLabel` (стр. 1198) — локальный
+- `tomorrowLabel` (стр. 1199) — локальный
+- `applyBootstrap` (стр. 1201) — локальный
+- `normalized` (стр. 1202) — локальный
+- `params` (стр. 1236) — локальный
+- `startRolePreview` (стр. 1248) — локальный
+- `bootstrap` (стр. 1252) — локальный
+- `stopRolePreview` (стр. 1265) — локальный
+- `bootstrap` (стр. 1269) — локальный
+- `handleError` (стр. 1282) — локальный
+- `message` (стр. 1283) — локальный
+- `restoreSession` (стр. 1288) — локальный
+- `refreshActiveSessions` (стр. 1298) — локальный
+- `applyTelegramTheme` (стр. 1302) — локальный
+- `root` (стр. 1306) — локальный
+- `theme` (стр. 1307) — локальный
+- `cssVar` (стр. 1310) — локальный
+- `tg` (стр. 1317) — локальный
+- `logout` (стр. 1334) — локальный
+- `loginClient` (стр. 1362) — локальный
+- `bootstrap` (стр. 1366) — локальный
+- `linkStaff` (стр. 1380) — локальный
+- `bootstrap` (стр. 1384) — локальный
+- `switchRole` (стр. 1398) — локальный
+- `bootstrap` (стр. 1402) — локальный
+- `updateClientProfile` (стр. 1416) — локальный
+- `payload` (стр. 1417) — локальный
+- `saved` (стр. 1418) — локальный
+- `remindAdminAboutInactiveClients` (стр. 1422) — локальный
+- `response` (стр. 1423) — локальный
+- `addClient` (стр. 1427) — локальный
+- `created` (стр. 1428) — локальный
+- `normalized` (стр. 1429) — локальный
+- `updateClientCard` (стр. 1434) — локальный
+- `saved` (стр. 1435) — локальный
+- `normalized` (стр. 1436) — локальный
+- `deleteClient` (стр. 1440) — локальный
+- `listDepositClients` (стр. 1445) — локальный
+- `items` (стр. 1446) — локальный
+- `getDepositOverview` (стр. 1450) — локальный
+- `overview` (стр. 1451) — локальный
+- `updateDepositSubscription` (стр. 1459) — локальный
+- `overview` (стр. 1460) — локальный
+- `depositTopUp` (стр. 1468) — локальный
+- `txn` (стр. 1469) — локальный
+- `depositAdjust` (стр. 1473) — локальный
+- `overview` (стр. 1474) — локальный
+- `depositRecordWash` (стр. 1482) — локальный
+- `overview` (стр. 1483) — локальный
+- `depositSettleMonth` (стр. 1491) — локальный
+- `overview` (стр. 1492) — локальный
+- `resolveOwnerExportDelivery` (стр. 1506) — локальный
+- `failedCount` (стр. 1508) — локальный
+- `downloadDepositExport` (стр. 1523) — локальный
+- `downloadDepositExportAll` (стр. 1527) — локальный
+- `sendDepositExport` (стр. 1531) — локальный
+- `sendDepositExportAll` (стр. 1535) — локальный
+- `addBooking` (стр. 1539) — локальный
+- `keyed` (стр. 1541) — локальный
+- `saved` (стр. 1542) — локальный
+- `created` (стр. 1543) — локальный
+- `existingClient` (стр. 1548) — локальный
+- `nextClient` (стр. 1549) — локальный
+- `updateBooking` (стр. 1573) — локальный
+- `saved` (стр. 1574) — локальный
+- `updated` (стр. 1575) — локальный
+- `deleteBooking` (стр. 1588) — локальный
+- `saved` (стр. 1589) — локальный
+- `addBookingService` (стр. 1595) — локальный
+- `saved` (стр. 1596) — локальный
+- `updated` (стр. 1597) — локальный
+- `addBookingAdditionalService` (стр. 1603) — локальный
+- `saved` (стр. 1604) — локальный
+- `updated` (стр. 1605) — локальный
+- `updateBookingAdditionalService` (стр. 1611) — локальный
+- `saved` (стр. 1612) — локальный
+- `updated` (стр. 1613) — локальный
+- `removeBookingAdditionalService` (стр. 1619) — локальный
+- `saved` (стр. 1620) — локальный
+- `updated` (стр. 1621) — локальный
+- `addNotification` (стр. 1627) — локальный
+- `created` (стр. 1628) — локальный
+- `markNotificationRead` (стр. 1648) — локальный
+- `markAllNotificationsRead` (стр. 1653) — локальный
+- `refreshNotifications` (стр. 1667) — локальный
+- `list` (стр. 1668) — локальный
+- `sendWorkerBroadcast` (стр. 1676) — локальный
+- `body` (стр. 1677) — локальный
+- `result` (стр. 1678) — локальный
+- `takeNotificationToWork` (стр. 1683) — локальный
+- `updated` (стр. 1684) — локальный
+- `completeNotificationTask` (стр. 1688) — локальный
+- `updated` (стр. 1689) — локальный
+- `addStockItem` (стр. 1693) — локальный
+- `created` (стр. 1694) — локальный
+- `updateStockItem` (стр. 1698) — локальный
+- `updated` (стр. 1699) — локальный
+- `writeOffStock` (стр. 1703) — локальный
+- `updated` (стр. 1704) — локальный
+- `getWriteOffHistory` (стр. 1708) — локальный
+- `deleteStockItem` (стр. 1712) — локальный
+- `addStockCategory` (стр. 1717) — локальный
+- `created` (стр. 1718) — локальный
+- `updateStockCategory` (стр. 1722) — локальный
 - `updated` (стр. 1723) — локальный
-- `addPenalty` (стр. 1727) — локальный
-- `revokePenalty` (стр. 1732) — локальный
-- `revokeAllPenalties` (стр. 1737) — локальный
-- `createTelegramLinkCode` (стр. 1742) — локальный
-- `created` (стр. 1743) — локальный
-- `downloadOwnerExport` (стр. 1747) — локальный
-- `fallback` (стр. 1748) — локальный
-- `qs` (стр. 1751) — локальный
-- `qstr` (стр. 1756) — локальный
-- `sendOwnerExportToTelegram` (стр. 1762) — локальный
-- `fallback` (стр. 1763) — локальный
-- `qs` (стр. 1766) — локальный
-- `qstr` (стр. 1771) — локальный
-- `sendOwnerSummaryReport` (стр. 1777) — локальный
-- `response` (стр. 1778) — локальный
-- `failedCount` (стр. 1782) — локальный
-- `dispatchOwnerReminders` (стр. 1788) — локальный
-- `saveServices` (стр. 1798) — локальный
-- `saveBoxes` (стр. 1803) — локальный
-- `saveSchedule` (стр. 1807) — локальный
-- `saveAdminProfile` (стр. 1811) — локальный
-- `saved` (стр. 1812) — локальный
-- `saveAdminNotificationSettings` (стр. 1816) — локальный
-- `saved` (стр. 1817) — локальный
-- `saveWorkerProfile` (стр. 1821) — локальный
-- `saved` (стр. 1822) — локальный
-- `normalized` (стр. 1823) — локальный
-- `saveWorkerNotificationSettings` (стр. 1830) — локальный
-- `saved` (стр. 1831) — локальный
-- `saveOwnerCompany` (стр. 1838) — локальный
-- `saved` (стр. 1839) — локальный
-- `saveOwnerNotificationSettings` (стр. 1843) — локальный
-- `saved` (стр. 1844) — локальный
-- `saveOwnerIntegrations` (стр. 1848) — локальный
-- `saved` (стр. 1849) — локальный
-- `saveOwnerSecurity` (стр. 1853) — локальный
-- `saved` (стр. 1854) — локальный
-- `saveWorkerSettings` (стр. 1858) — локальный
-- `saved` (стр. 1859) — локальный
-- `saveAdminWorkerPayroll` (стр. 1863) — локальный
-- `params` (стр. 1866) — локальный
-- `saved` (стр. 1871) — локальный
-- `normalized` (стр. 1872) — локальный
-- `nextWorker` (стр. 1874) — локальный
-- `setOwnerMasterRole` (стр. 1879) — локальный
-- `saved` (стр. 1880) — локальный
-- `normalized` (стр. 1881) — локальный
-- `exists` (стр. 1883) — локальный
-- `saveContent` (стр. 1890) — локальный
-- `saved` (стр. 1891) — локальный
-- `createPayrollEntry` (стр. 1895) — локальный
-- `submitConsent` (стр. 1900) — локальный
-- `listShiftChecklists` (стр. 1904) — локальный
-- `entries` (стр. 1905) — локальный
-- `submitShiftChecklist` (стр. 1909) — локальный
-- `entry` (стр. 1910) — локальный
-- `listAdminShiftInspections` (стр. 1917) — локальный
-- `entries` (стр. 1918) — локальный
-- `submitAdminShiftInspection` (стр. 1926) — локальный
-- `entry` (стр. 1933) — локальный
-- `openShiftForMasters` (стр. 1944) — локальный
+- `deleteStockCategory` (стр. 1727) — локальный
+- `addExpense` (стр. 1736) — локальный
+- `created` (стр. 1737) — локальный
+- `addIncome` (стр. 1741) — локальный
+- `created` (стр. 1742) — локальный
+- `updateExpense` (стр. 1746) — локальный
+- `updated` (стр. 1747) — локальный
+- `updateIncome` (стр. 1751) — локальный
+- `updated` (стр. 1752) — локальный
+- `addPenalty` (стр. 1756) — локальный
+- `revokePenalty` (стр. 1761) — локальный
+- `revokeAllPenalties` (стр. 1766) — локальный
+- `createTelegramLinkCode` (стр. 1771) — локальный
+- `created` (стр. 1772) — локальный
+- `downloadOwnerExport` (стр. 1776) — локальный
+- `fallback` (стр. 1777) — локальный
+- `qs` (стр. 1780) — локальный
+- `qstr` (стр. 1785) — локальный
+- `sendOwnerExportToTelegram` (стр. 1791) — локальный
+- `fallback` (стр. 1792) — локальный
+- `qs` (стр. 1795) — локальный
+- `qstr` (стр. 1800) — локальный
+- `sendOwnerSummaryReport` (стр. 1806) — локальный
+- `response` (стр. 1807) — локальный
+- `failedCount` (стр. 1811) — локальный
+- `dispatchOwnerReminders` (стр. 1817) — локальный
+- `saveServices` (стр. 1827) — локальный
+- `saveBoxes` (стр. 1832) — локальный
+- `saveSchedule` (стр. 1836) — локальный
+- `saveAdminProfile` (стр. 1840) — локальный
+- `saved` (стр. 1841) — локальный
+- `saveAdminNotificationSettings` (стр. 1845) — локальный
+- `saved` (стр. 1846) — локальный
+- `saveWorkerProfile` (стр. 1850) — локальный
+- `saved` (стр. 1851) — локальный
+- `normalized` (стр. 1852) — локальный
+- `saveWorkerNotificationSettings` (стр. 1859) — локальный
+- `saved` (стр. 1860) — локальный
+- `saveOwnerCompany` (стр. 1867) — локальный
+- `saved` (стр. 1868) — локальный
+- `saveOwnerNotificationSettings` (стр. 1872) — локальный
+- `saved` (стр. 1873) — локальный
+- `saveOwnerIntegrations` (стр. 1877) — локальный
+- `saved` (стр. 1878) — локальный
+- `saveOwnerSecurity` (стр. 1882) — локальный
+- `saved` (стр. 1883) — локальный
+- `saveWorkerSettings` (стр. 1887) — локальный
+- `saved` (стр. 1888) — локальный
+- `saveAdminWorkerPayroll` (стр. 1892) — локальный
+- `params` (стр. 1895) — локальный
+- `saved` (стр. 1900) — локальный
+- `normalized` (стр. 1901) — локальный
+- `nextWorker` (стр. 1903) — локальный
+- `setOwnerMasterRole` (стр. 1908) — локальный
+- `saved` (стр. 1909) — локальный
+- `normalized` (стр. 1910) — локальный
+- `exists` (стр. 1912) — локальный
+- `saveContent` (стр. 1919) — локальный
+- `saved` (стр. 1920) — локальный
+- `createPayrollEntry` (стр. 1924) — локальный
+- `submitConsent` (стр. 1929) — локальный
+- `listShiftChecklists` (стр. 1933) — локальный
+- `entries` (стр. 1934) — локальный
+- `submitShiftChecklist` (стр. 1938) — локальный
+- `entry` (стр. 1939) — локальный
+- `listAdminShiftInspections` (стр. 1946) — локальный
+- `entries` (стр. 1947) — локальный
+- `submitAdminShiftInspection` (стр. 1955) — локальный
+
+### frontend/src/app/context/notifications.test.ts (26 строк)
+
+- `row` (стр. 4) — локальный
+- `incoming` (стр. 8) — локальный
+- `current` (стр. 9) — локальный
+- `copy` (стр. 12) — локальный
+- `updated` (стр. 20) — локальный
+
+### frontend/src/app/context/notifications.ts (15 строк)
+
+- `reconcileNotifications` (стр. 7)
+- `prev` (стр. 9) — локальный
 
 ### frontend/src/app/context/sessionRequests.test.ts (83 строк)
 
@@ -6200,6 +6345,19 @@ snapshot/
 
 - `useTelegramSetup` (стр. 11)
 
+### frontend/src/app/utils/availableMaterials.test.ts (27 строк)
+
+- `categories` (стр. 5) — локальный
+- `items` (стр. 11) — локальный
+
+### frontend/src/app/utils/availableMaterials.ts (22 строк)
+
+- `availableMaterials` (стр. 3)
+- `children` (стр. 6) — локальный
+- `siblings` (стр. 9) — локальный
+- `ids` (стр. 14) — локальный
+- `categoryName` (стр. 18) — локальный
+
 ### frontend/src/app/utils/bookingClient.ts (40 строк)
 
 - `resolveBookingNote` (стр. 16)
@@ -6215,22 +6373,32 @@ snapshot/
 - `makeBooking` (стр. 25) — локальный
 - `history` (стр. 28) — локальный
 
-### frontend/src/app/utils/bookingSearch.ts (55 строк)
+### frontend/src/app/utils/bookingSearch.test.ts (26 строк)
+
+- `row` (стр. 5) — локальный
+- `bookings` (стр. 9) — локальный
+
+### frontend/src/app/utils/bookingSearch.ts (95 строк)
 
 - `normalizeText` (стр. 20) — локальный
 - `compactText` (стр. 21) — локальный
 - `normalizePlate` (стр. 22) — локальный
 - `phoneDigits` (стр. 25) — локальный
 - `digits` (стр. 26) — локальный
-- `searchBookings` (стр. 30)
-- `text` (стр. 31) — локальный
-- `terms` (стр. 34) — локальный
-- `plate` (стр. 35) — локальный
-- `phone` (стр. 36) — локальный
-- `compact` (стр. 37) — локальный
-- `storedPlate` (стр. 41) — локальный
-- `fields` (стр. 44) — локальный
-- `plateTerm` (стр. 51) — локальный
+- `searchIndex` (стр. 41) — локальный
+- `quickFields` (стр. 43) — локальный
+- `cached` (стр. 45) — локальный
+- `prepared` (стр. 49) — локальный
+- `searchableFields` (стр. 59) — локальный
+- `fields` (стр. 60) — локальный
+- `searchBookings` (стр. 76)
+- `text` (стр. 77) — локальный
+- `terms` (стр. 80) — локальный
+- `plate` (стр. 81) — локальный
+- `phone` (стр. 82) — локальный
+- `compact` (стр. 83) — локальный
+- `stored` (стр. 87) — локальный
+- `fields` (стр. 90) — локальный
 
 ### frontend/src/app/utils/clientHistory.ts (64 строк)
 
@@ -6586,18 +6754,18 @@ snapshot/
 
 ## Недавно изменённые файлы
 
-- `vercel.json` (2026-12-14 12:41)
-- `training/frontend/vite.config.ts` (2026-12-14 12:41)
-- `training/frontend/vercel.json` (2026-12-14 12:41)
-- `training/frontend/src/styles/tailwind.css` (2026-12-14 12:41)
-- `training/frontend/src/styles/theme.css` (2026-12-14 12:41)
-- `training/frontend/src/styles/fonts.css` (2026-12-14 12:41)
-- `training/frontend/src/styles/index.css` (2026-12-14 12:41)
-- `training/frontend/src/main.tsx` (2026-12-14 12:41)
-- `training/frontend/src/imports/pasted_text/telegram-webapp-design.txt` (2026-12-14 12:41)
-- `training/frontend/src/app/utils/validation.ts` (2026-12-14 12:41)
-- `training/frontend/src/app/utils/date.ts` (2026-12-14 12:41)
-- `training/frontend/src/app/utils/useVisualViewport.ts` (2026-12-14 12:41)
-- `training/frontend/src/app/utils/complaints.ts` (2026-12-14 12:41)
-- `training/frontend/src/app/mocks/trainingStubs.ts` (2026-12-14 12:41)
-- `training/frontend/src/app/hooks/useTelegramMainButton.ts` (2026-12-14 12:41)
+- `training/frontend/src/app/context/AppContext.tsx` (2026-12-14 13:05)
+- `training/frontend/src/app/hooks/useTelegramBackButton.ts` (2026-12-14 13:05)
+- `training/frontend/src/app/hooks/useTelegramMainButton.ts` (2026-12-14 13:05)
+- `training/frontend/src/app/mocks/trainingStubs.ts` (2026-12-14 13:05)
+- `training/frontend/src/app/utils/complaints.ts` (2026-12-14 13:05)
+- `training/frontend/src/app/utils/date.ts` (2026-12-14 13:05)
+- `training/frontend/src/app/utils/useVisualViewport.ts` (2026-12-14 13:05)
+- `training/frontend/src/app/utils/validation.ts` (2026-12-14 13:05)
+- `training/frontend/src/imports/pasted_text/telegram-webapp-design.txt` (2026-12-14 13:05)
+- `training/frontend/src/main.tsx` (2026-12-14 13:05)
+- `training/frontend/src/styles/fonts.css` (2026-12-14 13:05)
+- `training/frontend/src/styles/index.css` (2026-12-14 13:05)
+- `training/frontend/src/styles/tailwind.css` (2026-12-14 13:05)
+- `training/frontend/src/styles/theme.css` (2026-12-14 13:05)
+- `training/frontend/vercel.json` (2026-12-14 13:05)

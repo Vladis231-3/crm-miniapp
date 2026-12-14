@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { BookingSearchField } from '../../shared/BookingSearchField';
 import { searchBookings } from '../../../utils/bookingSearch';
 import { motion } from 'motion/react';
 import { CalendarDays, Trash2 } from 'lucide-react';
-import { useApp, Booking } from '../../../context/AppContext';
+import type { Booking } from '../../../context/AppContext';
 import { EmptyState } from '../../shared/EmptyState';
 import { Button, Money, StatTile, StatusBadge } from '../../atmosfera';
 
@@ -16,6 +16,9 @@ function isManualSchedulingBooking(booking: Booking) {
 }
 
 export interface BookingsScreenProps {
+  clientBookings: Booking[];
+  completedBookings: Booking[];
+  totalSpent: number;
   /** Открыть каталог (CTA пустого состояния). */
   onNavigateToCatalog: () => void;
   /** Запрос отмены записи — состояние живёт в ClientApp (TG MainButton/BackButton). */
@@ -26,22 +29,20 @@ export interface BookingsScreenProps {
  * BookingsScreen — вырезка из ClientApp (REDESIGN_PLAN.md §6.1, Фаза 2).
  * Карточки на DS: Money + StatusBadge (statusMap вместо локальных мап).
  */
-export function BookingsScreen({ onNavigateToCatalog, onRequestCancel }: BookingsScreenProps) {
-  const { bookings, session } = useApp();
+export function BookingsScreen({
+  clientBookings, completedBookings, totalSpent, onNavigateToCatalog, onRequestCancel,
+}: BookingsScreenProps) {
   const [bookingQuery, setBookingQuery] = useState('');
 
-  const clientBookings = bookings.filter((booking) => booking.clientId === session?.actorId);
-  const visibleBookings = searchBookings(clientBookings, bookingQuery);
+  const visibleBookings = useMemo(() => searchBookings(clientBookings, bookingQuery), [clientBookings, bookingQuery]);
   const upcomingBookings = visibleBookings.filter((booking) => UPCOMING_STATUSES.has(booking.status));
   const pastBookings = visibleBookings.filter((booking) => HISTORY_STATUSES.has(booking.status));
-  const completedBookings = clientBookings.filter((booking) => booking.status === 'completed');
-  const totalSpent = completedBookings.reduce((sum, booking) => sum + booking.price, 0);
-  const favoriteService = completedBookings.length > 0
+  const favoriteService = useMemo(() => completedBookings.length > 0
     ? Object.entries(completedBookings.reduce<Record<string, number>>((acc, booking) => {
         acc[booking.service] = (acc[booking.service] || 0) + 1;
         return acc;
       }, {})).sort((left, right) => right[1] - left[1])[0]?.[0] || 'Пока нет'
-    : 'Пока нет';
+    : 'Пока нет', [completedBookings]);
 
   return (
     <>
