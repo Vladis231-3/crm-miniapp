@@ -23,7 +23,7 @@ import {
 import { AdminCalendarDayScreen } from './screens/AdminCalendarDayScreen';
 import { availableMaterials } from '../../utils/availableMaterials';
 import { Sheet, StatusBadge } from '../atmosfera';
-import { AssignWorkersDialog, type AssignedWorkerDraft } from './shared/AssignWorkersDialog';
+import { AssignWorkersDialog } from './shared/AssignWorkersDialog';
 import { useApp, Booking, BookingStatus, type AdditionalService, type RegisteredClient, type Role } from '../../context/AppContext';
 import { AdminBookingHistory } from './shared/AdminBookingHistory';
 import { BookingOutsourceEditor, OutsourcerFields, useOutsourcers } from '../shared/OutsourcerFields';
@@ -37,10 +37,10 @@ import {
   validatePersonName,
   validatePhoneValue,
   validatePlateValue,
-  validateVehicleName,
-  type PlateType,
+  validateVehicleName, type PlateType,
 } from '../../utils/validation';
 import { formatFixedMasterAmount, isFixedMasterService } from '../ui/utils';
+import { editPercent, newAssignment, useWorkerAssignments } from '../../hooks/useWorkerAssignments';
 import { bookingMainOutsource, dopWorkerEarned, mainWorkerEarned } from '../../utils/moneySplit';
 import { REFERRAL_SOURCES } from '../../constants/referralSources';
 import { BookingReferralSourceSelect } from '../shared/BookingReferralSourceSelect';
@@ -230,8 +230,7 @@ export function AdminApp() {
   const [editModalMode, setEditModalMode] = useState<EditModalMode>('edit');
   const [saveSuccess, setSaveSuccess] = useState<'notify' | 'silent' | null>(null);
   const [bottomToast, setBottomToast] = useState<string | null>(null);
-  const [assignedWorkers, setAssignedWorkers] = useState<AssignedWorkerDraft[]>([]);
-  const [newBookingWorkers, setNewBookingWorkers] = useState<{ id: string; percent: number | ''; payType?: 'percent' | 'fixed'; fixedAmount?: number }[]>([]);
+  const [assignedWorkers, setAssignedWorkers] = useWorkerAssignments(liveServices, selectedBooking?.serviceId, 'main');
   const [newBookingMaterials, setNewBookingMaterials] = useState<{ stockItemId?: string; name: string; qty: number | string; unit: string; unitPrice: number }[]>([]);
   const [showMaterialPicker, setShowMaterialPicker] = useState(false);
   const [materialPickerCategory, setMaterialPickerCategory] = useState<string | null>(null);
@@ -250,16 +249,17 @@ export function AdminApp() {
     referralSource: undefined as string | undefined,
     isRepeatVisit: false,
   });
+  const [newBookingWorkers, setNewBookingWorkers] = useWorkerAssignments(liveServices, newBookingForm.serviceId, 'main');
   const [showAddServiceModal, setShowAddServiceModal] = useState(false);
   const [addServiceTargetBooking, setAddServiceTargetBooking] = useState<Booking | null>(null);
   const outsourcersApi = useOutsourcers();
   const [addServiceDraft, setAddServiceDraft] = useState({ serviceId: '', price: 0, duration: 30, priceMode: 'add' as 'add' | 'subtract', isOutsource: false, outsourceAmount: 0, outsourcerId: '' });
-  const [addServiceWorkers, setAddServiceWorkers] = useState<{ id: string; percent: number | ''; payType?: 'percent' | 'fixed'; fixedAmount?: number }[]>([]);
+  const [addServiceWorkers, setAddServiceWorkers] = useWorkerAssignments(liveServices, addServiceDraft.serviceId, 'additional');
   const [addServiceSaving, setAddServiceSaving] = useState(false);
   const [addServiceError, setAddServiceError] = useState<string | null>(null);
   const [editAsvcId, setEditAsvcId] = useState<string | null>(null);
   const [editAsvcDraft, setEditAsvcDraft] = useState({ price: 0, duration: 30, priceMode: 'add' as 'add' | 'subtract', isOutsource: false, outsourceAmount: 0, outsourcerId: '' });
-  const [editAsvcWorkers, setEditAsvcWorkers] = useState<{ id: string; percent: number | ''; payType?: 'percent' | 'fixed'; fixedAmount?: number }[]>([]);
+  const [editAsvcWorkers, setEditAsvcWorkers] = useWorkerAssignments(liveServices, selectedBooking?.additionalServices?.find(s => s.id === editAsvcId)?.serviceId, 'additional');
   const [editAsvcSaving, setEditAsvcSaving] = useState(false);
   const [editAsvcError, setEditAsvcError] = useState<string | null>(null);
   const [showCreateClient, setShowCreateClient] = useState(false);
@@ -1782,7 +1782,7 @@ export function AdminApp() {
                           <button
                             onClick={() => assigned
                               ? setAddServiceWorkers(current => current.filter(item => item.id !== worker.id))
-                              : setAddServiceWorkers(current => [...current, { id: worker.id, percent: worker.defaultPercent, payType: 'percent' }])}
+                              : setAddServiceWorkers(current => [...current, newAssignment(worker)])}
                             className="px-3 py-1 rounded-lg text-xs shrink-0"
                             style={assigned ? { background: primary, color: 'white' } : { background: `${primary}15`, color: primary }}
                           >
@@ -1791,9 +1791,9 @@ export function AdminApp() {
                         </div>
                         {assigned && (
                           <div className="flex items-center gap-2 mt-2">
-                            <button onClick={() => setAddServiceWorkers(current => current.map(item => item.id === worker.id ? { ...item, payType: item.payType === 'fixed' ? 'percent' : 'fixed', percent: item.payType === 'fixed' ? item.percent : 0, fixedAmount: item.payType === 'fixed' ? item.fixedAmount : 0 } : item))}
+                            <button onClick={() => setAddServiceWorkers(current => current.map(item => item.id === worker.id ? { ...item, payType: 'fixed', fixedAmount: item.fixedAmount ?? 0 } : item))}
                               className={`text-xs px-2 py-1 rounded ${assigned.payType === 'fixed' ? 'bg-indigo-600 text-white' : glass}`}>₽</button>
-                            <button onClick={() => setAddServiceWorkers(current => current.map(item => item.id === worker.id ? { ...item, payType: item.payType === 'percent' ? 'fixed' : 'percent', percent: item.payType === 'percent' ? item.percent : 0, fixedAmount: item.payType === 'percent' ? item.fixedAmount : 0 } : item))}
+                            <button onClick={() => setAddServiceWorkers(current => current.map(item => item.id === worker.id ? { ...item, payType: 'percent', fixedAmount: undefined } : item))}
                               className={`text-xs px-2 py-1 rounded ${assigned.payType === 'percent' ? 'bg-indigo-600 text-white' : glass}`}>%</button>
                             {assigned.payType === 'fixed' ? (
                               <input type="number" min={0} value={assigned.fixedAmount ?? ''}
@@ -1803,7 +1803,7 @@ export function AdminApp() {
                               <>
                                 <span className={`text-xs ${sub}`}>%</span>
                                 <input type="number" step="0.00001" min={0} max={100} value={assigned.percent === '' ? '' : assigned.percent}
-                                  onChange={e => { const r = e.target.value; if (r === '') { setAddServiceWorkers(current => current.map(item => item.id === worker.id ? { ...item, percent: '' } : item)); return; } const n = parseFloat(r); if (!isNaN(n)) { setAddServiceWorkers(current => current.map(item => item.id === worker.id ? { ...item, percent: Math.min(100, Math.max(0, n)) } : item)); } }}
+                                  onChange={e => { const value = e.target.value; setAddServiceWorkers(current => editPercent(current, worker.id, value)); }}
                                   onBlur={() => setAddServiceWorkers(current => current.map(item => item.id === worker.id ? { ...item, percent: item.percent === '' ? 0 : item.percent } : item))}
                                   className={`flex-1 ${inputCls} py-1.5`} />
                               </>
@@ -1969,7 +1969,7 @@ export function AdminApp() {
                           <button
                             onClick={() => assigned
                               ? setEditAsvcWorkers(current => current.filter(item => item.id !== worker.id))
-                              : setEditAsvcWorkers(current => [...current, { id: worker.id, percent: worker.defaultPercent, payType: 'percent' }])}
+                              : setEditAsvcWorkers(current => [...current, newAssignment(worker)])}
                             className="px-3 py-1 rounded-lg text-xs shrink-0"
                             style={assigned ? { background: primary, color: 'white' } : { background: `${primary}15`, color: primary }}
                           >
@@ -1990,7 +1990,7 @@ export function AdminApp() {
                               <>
                                 <span className={`text-xs ${sub}`}>%</span>
                                 <input type="number" step="0.00001" min={0} max={100} value={assigned.percent === '' ? '' : assigned.percent}
-                                  onChange={e => { const r = e.target.value; if (r === '') { setEditAsvcWorkers(current => current.map(item => item.id === worker.id ? { ...item, percent: '' } : item)); return; } const n = parseFloat(r); if (!isNaN(n)) { setEditAsvcWorkers(current => current.map(item => item.id === worker.id ? { ...item, percent: Math.min(100, Math.max(0, n)) } : item)); } }}
+                                  onChange={e => { const value = e.target.value; setEditAsvcWorkers(current => editPercent(current, worker.id, value)); }}
                                   onBlur={() => setEditAsvcWorkers(current => current.map(item => item.id === worker.id ? { ...item, percent: item.percent === '' ? 0 : item.percent } : item))}
                                   className={`flex-1 ${inputCls} py-1.5`} />
                               </>
@@ -2786,7 +2786,7 @@ export function AdminApp() {
                               <button
                                 onClick={() => assigned
                                   ? setNewBookingWorkers(current => current.filter(item => item.id !== worker.id))
-                                  : setNewBookingWorkers(current => [...current, { id: worker.id, percent: worker.defaultPercent, payType: 'percent' }])}
+                                  : setNewBookingWorkers(current => [...current, newAssignment(worker)])}
                                 className="px-3 py-1 rounded-lg text-xs transition-all shrink-0"
                                 style={assigned ? { background: primary, color: 'white' } : { background: `${primary}15`, color: primary }}
                               >
@@ -2816,7 +2816,7 @@ export function AdminApp() {
                                           min={0}
                                           max={100}
                                           value={assigned.percent === '' ? '' : assigned.percent}
-                                          onChange={e => { const r = e.target.value; if (r === '') { setNewBookingWorkers(current => current.map(item => item.id === worker.id ? { ...item, percent: '' } : item)); return; } const n = parseFloat(r); if (!isNaN(n)) { setNewBookingWorkers(current => current.map(item => item.id === worker.id ? { ...item, percent: Math.min(100, Math.max(0, n)) } : item)); } }}
+                                          onChange={e => { const value = e.target.value; setNewBookingWorkers(current => editPercent(current, worker.id, value)); }}
                                           onBlur={() => setNewBookingWorkers(current => current.map(item => item.id === worker.id ? { ...item, percent: item.percent === '' ? 0 : item.percent } : item))}
                                           className={`flex-1 ${inputCls} py-1.5`}
                                         />

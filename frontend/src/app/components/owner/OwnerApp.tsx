@@ -1,6 +1,5 @@
-﻿import React, { lazy, Suspense, useCallback, useMemo, useEffect, useState } from 'react';
+﻿import React, { lazy, Suspense, useCallback, useMemo, useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { useRef } from 'react';
 import {
   Bell, Plus, X, Check, TrendingUp, Users, Box,
   Settings, BarChart3, ChevronRight, Download, DollarSign, Package,
@@ -37,6 +36,7 @@ import {
   type PlateType,
 } from '../../utils/validation';
 import { useVisualViewport } from '../../utils/useVisualViewport';
+import { editPercent, newAssignment, useWorkerAssignments } from '../../hooks/useWorkerAssignments';
 import { bookingMainOutsource, dopWorkerEarned, formulaTailError, mainWorkerEarned } from '../../utils/moneySplit';
 import { BookingOutsourceEditor, OutsourcerFields, useOutsourcers } from '../shared/OutsourcerFields';
 import { formatFixedMasterAmount, isFixedMasterService } from '../ui/utils';
@@ -1204,7 +1204,7 @@ export function OwnerApp() {
     outsourcerId: '',
   });
   const [notifyBookingWorkers, setNotifyBookingWorkers] = useState(true);
-  const [bookingWorkers, setBookingWorkers] = useState<{ id: string; percent: number | ''; payType?: 'percent' | 'fixed'; fixedAmount?: number }[]>([]);
+  const [bookingWorkers, setBookingWorkers] = useWorkerAssignments(liveServices, bookingForm.service, 'main');
   const [createClientSaving, setCreateClientSaving] = useState(false);
   const [createClientErrors, setCreateClientErrors] = useState<{ name?: string; phone?: string; car?: string; plate?: string; general?: string }>({});
   const [createClientForm, setCreateClientForm] = useState({ name: '', phone: '', car: '', plate: '', plateType: 'russian' as PlateType, notes: '', referralSource: '' });
@@ -1532,7 +1532,7 @@ export function OwnerApp() {
       referralSource: undefined as string | undefined,
       isRepeatVisit: false,
     });
-  const [ownerNewBookingWorkers, setOwnerNewBookingWorkers] = useState<{ id: string; percent: number | ''; payType?: 'percent' | 'fixed'; fixedAmount?: number }[]>([]);
+  const [ownerNewBookingWorkers, setOwnerNewBookingWorkers] = useWorkerAssignments(liveServices, ownerNewBookingForm.serviceId, 'main');
   const [ownerNewBookingMaterials, setOwnerNewBookingMaterials] = useState<{ stockItemId?: string; name: string; qty: number | string; unit: string; unitPrice: number }[]>([]);
   const [showOwnerMaterialPicker, setShowOwnerMaterialPicker] = useState(false);
   const [ownerMaterialPickerCategory, setOwnerMaterialPickerCategory] = useState<string | null>(null);
@@ -1546,7 +1546,7 @@ export function OwnerApp() {
   const [ownerBookingEditPrice, setOwnerBookingEditPrice] = useState('');
   const [ownerBookingEditDate, setOwnerBookingEditDate] = useState('');
   const [ownerBookingEditTime, setOwnerBookingEditTime] = useState('');
-  const [ownerBookingEditWorkers, setOwnerBookingEditWorkers] = useState<{ id: string; percent: number | ''; payType?: 'percent' | 'fixed'; fixedAmount?: number }[]>([]);
+  const [ownerBookingEditWorkers, setOwnerBookingEditWorkers] = useWorkerAssignments(liveServices, selectedBooking?.serviceId, 'main');
   const [ownerBookingEditMaterials, setOwnerBookingEditMaterials] = useState<{ stockItemId?: string; name: string; qty: number | string; unit: string; unitPrice: number }[]>([]);
   const [showOwnerEditMaterialPicker, setShowOwnerEditMaterialPicker] = useState(false);
   const [ownerEditMaterialPickerCategory, setOwnerEditMaterialPickerCategory] = useState<string | null>(null);
@@ -1583,14 +1583,14 @@ export function OwnerApp() {
   // Add additional service state
   const [showOwnerAddService, setShowOwnerAddService] = useState(false);
   const [ownerAddServiceDraft, setOwnerAddServiceDraft] = useState({ serviceId: '', price: 0, duration: 30, priceMode: 'add' as 'add' | 'subtract', isOutsource: false, outsourceAmount: 0, outsourcerId: '' });
-  const [ownerAddServiceWorkers, setOwnerAddServiceWorkers] = useState<{ id: string; percent: number | ''; payType?: 'percent' | 'fixed'; fixedAmount?: number }[]>([]);
+  const [ownerAddServiceWorkers, setOwnerAddServiceWorkers] = useWorkerAssignments(liveServices, ownerAddServiceDraft.serviceId, 'additional');
   const [ownerAddServiceSaving, setOwnerAddServiceSaving] = useState(false);
   const [ownerAddServiceError, setOwnerAddServiceError] = useState<string | null>(null);
 
   // Edit additional service state
   const [ownerEditAsvcId, setOwnerEditAsvcId] = useState<string | null>(null);
   const [ownerEditAsvcDraft, setOwnerEditAsvcDraft] = useState({ price: 0, duration: 30, priceMode: 'add' as 'add' | 'subtract', isOutsource: false, outsourceAmount: 0, outsourcerId: '' });
-  const [ownerEditAsvcWorkers, setOwnerEditAsvcWorkers] = useState<{ id: string; percent: number | ''; payType?: 'percent' | 'fixed'; fixedAmount?: number }[]>([]);
+  const [ownerEditAsvcWorkers, setOwnerEditAsvcWorkers] = useWorkerAssignments(liveServices, selectedBooking?.additionalServices?.find(s => s.id === ownerEditAsvcId)?.serviceId, 'additional');
   const [ownerEditAsvcSaving, setOwnerEditAsvcSaving] = useState(false);
   const [ownerEditAsvcError, setOwnerEditAsvcError] = useState<string | null>(null);
 
@@ -10708,7 +10708,7 @@ paymentSettled: false,
                             <button
                               onClick={() => assigned
                                 ? setBookingWorkers(current => current.filter(item => item.id !== worker.id))
-                                : setBookingWorkers(current => [...current, { id: worker.id, percent: worker.defaultPercent, payType: 'percent' }])}
+                                : setBookingWorkers(current => [...current, newAssignment(worker)])}
                               className="px-3 py-1 rounded-lg text-xs transition-all shrink-0"
                               style={assigned ? { background: primary, color: 'white' } : { background: `${primary}15`, color: primary }}
                             >
@@ -10738,7 +10738,7 @@ paymentSettled: false,
                                         min={0}
                                         max={100}
                                         value={assigned.percent === '' ? '' : assigned.percent}
-                                        onChange={e => { const r = e.target.value; if (r === '') { setBookingWorkers(current => current.map(item => item.id === worker.id ? { ...item, percent: '' } : item)); return; } const n = parseFloat(r); if (!isNaN(n)) { setBookingWorkers(current => current.map(item => item.id === worker.id ? { ...item, percent: Math.min(100, Math.max(0, n)) } : item)); } }}
+                                        onChange={e => { const value = e.target.value; setBookingWorkers(current => editPercent(current, worker.id, value)); }}
                                         onBlur={() => setBookingWorkers(current => current.map(item => item.id === worker.id ? { ...item, percent: item.percent === '' ? 0 : item.percent } : item))}
                                         className={`flex-1 ${inputCls} py-1.5`}
                                       />
@@ -11223,7 +11223,7 @@ paymentSettled: false,
                               <button
                                 onClick={() => assigned
                                   ? setOwnerBookingEditWorkers(current => current.filter(item => item.id !== worker.id))
-                                  : setOwnerBookingEditWorkers(current => [...current, { id: worker.id, percent: worker.defaultPercent, payType: 'percent' }])}
+                                  : setOwnerBookingEditWorkers(current => [...current, newAssignment(worker)])}
                                 className="px-3 py-1 rounded-lg text-xs shrink-0"
                                 style={assigned ? { background: primary, color: 'white' } : { background: `${primary}15`, color: primary }}
                               >
@@ -11248,7 +11248,7 @@ paymentSettled: false,
                                       <>
                                         <span className={`text-xs ${sub}`}>%</span>
                                         <input type="number" step="0.00001" min={0} max={100} value={assigned.percent === '' ? '' : assigned.percent}
-                                          onChange={e => { const r = e.target.value; if (r === '') { setOwnerBookingEditWorkers(current => current.map(item => item.id === worker.id ? { ...item, percent: '' } : item)); return; } const n = parseFloat(r); if (!isNaN(n)) { setOwnerBookingEditWorkers(current => current.map(item => item.id === worker.id ? { ...item, percent: Math.min(100, Math.max(0, n)) } : item)); } }}
+                                          onChange={e => { const value = e.target.value; setOwnerBookingEditWorkers(current => editPercent(current, worker.id, value)); }}
                                           onBlur={() => setOwnerBookingEditWorkers(current => current.map(item => item.id === worker.id ? { ...item, percent: item.percent === '' ? 0 : item.percent } : item))}
                                           className={`flex-1 ${inputCls} py-1.5`} />
                                       </>
@@ -12000,7 +12000,7 @@ paymentSettled: false,
                           <button
                             onClick={() => assigned
                               ? setOwnerAddServiceWorkers(current => current.filter(item => item.id !== worker.id))
-                              : setOwnerAddServiceWorkers(current => [...current, { id: worker.id, percent: worker.defaultPercent, payType: 'percent' }])}
+                              : setOwnerAddServiceWorkers(current => [...current, newAssignment(worker)])}
                             className="px-3 py-1 rounded-lg text-xs shrink-0"
                             style={assigned ? { background: primary, color: 'white' } : { background: `${primary}15`, color: primary }}
                           >
@@ -12021,7 +12021,7 @@ paymentSettled: false,
                               <>
                                 <span className={`text-xs ${sub}`}>%</span>
                                 <input type="number" step="0.00001" min={0} max={100} value={assigned.percent === '' ? '' : assigned.percent}
-                                  onChange={e => { const r = e.target.value; if (r === '') { setOwnerAddServiceWorkers(current => current.map(item => item.id === worker.id ? { ...item, percent: '' } : item)); return; } const n = parseFloat(r); if (!isNaN(n)) { setOwnerAddServiceWorkers(current => current.map(item => item.id === worker.id ? { ...item, percent: Math.min(100, Math.max(0, n)) } : item)); } }}
+                                  onChange={e => { const value = e.target.value; setOwnerAddServiceWorkers(current => editPercent(current, worker.id, value)); }}
                                   onBlur={() => setOwnerAddServiceWorkers(current => current.map(item => item.id === worker.id ? { ...item, percent: item.percent === '' ? 0 : item.percent } : item))}
                                   className={`flex-1 ${inputCls} py-1.5`} />
                               </>
@@ -12196,7 +12196,7 @@ paymentSettled: false,
                           <button
                             onClick={() => assigned
                               ? setOwnerEditAsvcWorkers(current => current.filter(item => item.id !== worker.id))
-                              : setOwnerEditAsvcWorkers(current => [...current, { id: worker.id, percent: worker.defaultPercent, payType: 'percent' }])}
+                              : setOwnerEditAsvcWorkers(current => [...current, newAssignment(worker)])}
                             className="px-3 py-1 rounded-lg text-xs shrink-0"
                             style={assigned ? { background: primary, color: 'white' } : { background: `${primary}15`, color: primary }}
                           >
@@ -12217,7 +12217,7 @@ paymentSettled: false,
                               <>
                                 <span className={`text-xs ${sub}`}>%</span>
                                 <input type="number" step="0.00001" min={0} max={100} value={assigned.percent === '' ? '' : assigned.percent}
-                                  onChange={e => { const r = e.target.value; if (r === '') { setOwnerEditAsvcWorkers(current => current.map(item => item.id === worker.id ? { ...item, percent: '' } : item)); return; } const n = parseFloat(r); if (!isNaN(n)) { setOwnerEditAsvcWorkers(current => current.map(item => item.id === worker.id ? { ...item, percent: Math.min(100, Math.max(0, n)) } : item)); } }}
+                                  onChange={e => { const value = e.target.value; setOwnerEditAsvcWorkers(current => editPercent(current, worker.id, value)); }}
                                   onBlur={() => setOwnerEditAsvcWorkers(current => current.map(item => item.id === worker.id ? { ...item, percent: item.percent === '' ? 0 : item.percent } : item))}
                                   className={`flex-1 ${inputCls} py-1.5`} />
                               </>
@@ -12532,7 +12532,7 @@ paymentSettled: false,
                             <button
                               onClick={() => assigned
                                 ? setOwnerNewBookingWorkers(current => current.filter(item => item.id !== worker.id))
-                                : setOwnerNewBookingWorkers(current => [...current, { id: worker.id, percent: worker.defaultPercent, payType: 'percent' }])}
+                                : setOwnerNewBookingWorkers(current => [...current, newAssignment(worker)])}
                               className="px-3 py-1 rounded-lg text-xs transition-all shrink-0"
                               style={assigned ? { background: primary, color: 'white' } : { background: `${primary}15`, color: primary }}
                             >
@@ -12562,7 +12562,7 @@ paymentSettled: false,
                                         min={0}
                                         max={100}
                                         value={assigned.percent === '' ? '' : assigned.percent}
-                                        onChange={e => { const r = e.target.value; if (r === '') { setOwnerNewBookingWorkers(current => current.map(item => item.id === worker.id ? { ...item, percent: '' } : item)); return; } const n = parseFloat(r); if (!isNaN(n)) { setOwnerNewBookingWorkers(current => current.map(item => item.id === worker.id ? { ...item, percent: Math.min(100, Math.max(0, n)) } : item)); } }}
+                                        onChange={e => { const value = e.target.value; setOwnerNewBookingWorkers(current => editPercent(current, worker.id, value)); }}
                                         onBlur={() => setOwnerNewBookingWorkers(current => current.map(item => item.id === worker.id ? { ...item, percent: item.percent === '' ? 0 : item.percent } : item))}
                                         className={`flex-1 ${inputCls} py-1.5`}
                                       />

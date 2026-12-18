@@ -1,13 +1,7 @@
+import { editPercent, newAssignment, type AssignedWorkerDraft } from '../../../hooks/useWorkerAssignments';
 import { AlertCircle } from 'lucide-react';
 import type { Worker } from '../../../context/AppContext';
 import { Button, Dialog } from '../../atmosfera';
-
-export interface AssignedWorkerDraft {
-  id: string;
-  percent: number | '';
-  payType: 'percent' | 'fixed';
-  fixedAmount?: number;
-}
 
 export interface AssignWorkersDialogProps {
   open: boolean;
@@ -58,7 +52,7 @@ export function AssignWorkersDialog({
                   onClick={() =>
                     assigned
                       ? onAssignedChange(assignedWorkers.filter((aw) => aw.id !== worker.id))
-                      : onAssignedChange([...assignedWorkers, { id: worker.id, percent: worker.defaultPercent, payType: 'percent' }])
+                      : onAssignedChange([...assignedWorkers, newAssignment(worker)])
                   }
                   className={`rounded-lg px-3 py-1 text-xs transition-colors ${assigned ? 'text-white' : 'text-[var(--primary-600)]'}`}
                   style={{ background: assigned ? 'var(--primary-600)' : 'var(--primary-50)' }}
@@ -108,21 +102,7 @@ export function AssignWorkersDialog({
                         min={0}
                         max={100}
                         value={assigned.percent === '' ? '' : assigned.percent}
-                        onChange={(e) => {
-                          const r = e.target.value;
-                          if (r === '') {
-                            onAssignedChange(assignedWorkers.map((aw) => (aw.id === worker.id ? { ...aw, percent: '' } : aw)));
-                            return;
-                          }
-                          const n = parseFloat(r);
-                          if (!isNaN(n)) {
-                            onAssignedChange(
-                              assignedWorkers.map((aw) =>
-                                aw.id === worker.id ? { ...aw, percent: Math.min(100, Math.max(0, n)) } : aw,
-                              ),
-                            );
-                          }
-                        }}
+                        onChange={e => onAssignedChange(editPercent(assignedWorkers, worker.id, e.target.value))}
                         onBlur={() =>
                           onAssignedChange(
                             assignedWorkers.map((aw) => (aw.id === worker.id ? { ...aw, percent: aw.percent === '' ? 0 : aw.percent } : aw)),

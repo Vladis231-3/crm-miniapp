@@ -231,6 +231,49 @@ class StaffSessionTests(CrmBrowserCase):
         self.assertEqual(advance.value.json()["id"], self.worker_id)
 
 
+class RentalAssignmentTests(CrmBrowserCase):
+    def prepare_session(self):
+        from app.database import SessionLocal
+        from app.models import Booking, Service, StaffUser
+
+        with SessionLocal.begin() as db:
+            admin = db.scalar(select(StaffUser).where(StaffUser.role == "admin"))
+            admin.telegram_chat_id = "334456"
+            db.get(StaffUser, self.worker_id).default_percent = 40
+            rental = db.get(Service, "s4")
+            rental.master_pay_type = "percent"
+            rental.master_pay_value = 10
+            booking = db.get(Booking, "finance-test")
+            booking.service_id = rental.id
+            booking.service = rental.name
+            booking.worker_links = []
+            booking.status = "scheduled"
+            booking.is_outsource = False
+            booking.box = "Бокс 1"
+            booking.time = "12:30"
+        self.api.post("/api/auth/consent").raise_for_status()
+
+    def check_assignment(self, uid, assign, save):
+        self.open_crm(uid)
+        self.page.get_by_text("Аренда бокса", exact=True).first.click()
+        self.button(assign).click()
+        row = self.page.locator("div").filter(
+            has=self.page.get_by_text("Тестер", exact=True),
+        ).filter(has=self.button("Выбрать")).last
+        row.get_by_role("button", name="Выбрать", exact=True).click()
+        expect(self.page.locator('input[step="0.00001"]:visible')).to_have_value("10")
+        with self.page.expect_response("**/api/bookings/finance-test") as response:
+            self.button(save).click()
+        self.assertEqual(response.value.status, 200, response.value.text())
+        self.assertEqual(response.value.json()["workers"][0]["percent"], 10)
+
+    def test_admin_assigns_rental_rate(self):
+        self.check_assignment("334456", "Назначить", "Назначить без уведомления")
+
+    def test_owner_assigns_rental_rate(self):
+        self.check_assignment("662244", "Мастера", "Сохранить")
+
+
 class OwnerFinanceTests(CrmBrowserCase):
     def setUp(self):
         self.open_crm()
