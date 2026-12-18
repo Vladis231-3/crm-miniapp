@@ -270,6 +270,26 @@ class RentalAssignmentTests(CrmBrowserCase):
     def test_admin_assigns_rental_rate(self):
         self.check_assignment("334456", "Назначить", "Назначить без уведомления")
 
+    def test_new_booking_rental_listed_under_wash(self):
+        self.open_crm("334456")
+        services = self.api.get("/api/auth/session?compact=true").raise_for_status().json()["services"]
+        rental = next(service for service in services if service["id"] == "s4")
+        rental.update(category="Мойка", name="Аренда бокса на 1 час", masterPayType="percent", masterPayValue=10)
+        self.api.put("/api/settings/services", json=services).raise_for_status()
+        self.page.reload()
+        self.button("Новая запись").first.click()
+        self.page.get_by_placeholder("Выберите услугу").fill("Аренда")
+        self.button(rental["name"]).click()
+        row = self.page.locator("div").filter(
+            has=self.page.get_by_text("Тестер", exact=True),
+        ).filter(has=self.button("Выбрать")).last
+        row.get_by_role("button", name="Выбрать", exact=True).click()
+        percent = self.page.locator('input[step="0.00001"]:visible')
+        expect(percent).to_have_value("10")
+        percent.fill("12")
+        percent.blur()
+        expect(percent).to_have_value("12")
+
     def test_owner_assigns_rental_rate(self):
         self.check_assignment("662244", "Мастера", "Сохранить")
 

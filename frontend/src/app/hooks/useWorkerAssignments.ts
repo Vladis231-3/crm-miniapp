@@ -20,15 +20,22 @@ export function editPercent(drafts: AssignedWorkerDraft[], id: string, value: st
   return drafts.map(draft => draft.id === id ? { ...draft, percent, profilePercent: undefined } : draft);
 }
 
+type AssignmentService = Pick<Service, 'name' | 'category' | 'washType' | 'masterPayType' | 'masterPayValue' | 'isFixedMaster'>;
+
+// В прайсе аренда бывает отдельной категорией или услугой в разделе «Мойка».
+function isRental(service: AssignmentService): boolean {
+  const boxRental = /(?:^|[^а-яё])аренд[аы]\s+бокса(?![а-яё])/i;
+  return service.washType === 'self_service' || boxRental.test(service.category) || boxRental.test(service.name);
+}
+
 export function assignmentPercents(
   drafts: AssignedWorkerDraft[],
-  service: Pick<Service, 'category' | 'masterPayType' | 'masterPayValue' | 'isFixedMaster'> | undefined,
+  service: AssignmentService | undefined,
   kind: 'main' | 'additional',
 ): AssignedWorkerDraft[] {
   // У основной услуги процент задаёт общий фонд. Для нескольких мастеров
   // сервер делит его по весам из профилей. У допуслуг процент индивидуальный.
-  const useRentalRate = service?.category.trim().toLowerCase() === 'аренда бокса'
-    && !service.isFixedMaster && service.masterPayType === 'percent'
+  const useRentalRate = service?.masterPayType === 'percent' && !service.isFixedMaster && isRental(service)
     && (kind === 'additional' || drafts.filter(d => d.payType === 'percent').length === 1);
   return drafts.map(draft => {
     if (draft.profilePercent === undefined || draft.payType === 'fixed') return draft;

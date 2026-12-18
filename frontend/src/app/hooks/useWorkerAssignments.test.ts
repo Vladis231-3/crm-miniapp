@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { assignmentPercents, editPercent, newAssignment } from './useWorkerAssignments';
 
-const rental = { category: 'Аренда бокса', masterPayType: 'percent', masterPayValue: 10, isFixedMaster: false };
+const rental = { name: 'На час', washType: '', category: 'Аренда бокса', masterPayType: 'percent', masterPayValue: 10, isFixedMaster: false };
 const worker = { id: 'w1', defaultPercent: 40 };
 
 describe('box rental worker assignments', () => {
@@ -9,6 +9,18 @@ describe('box rental worker assignments', () => {
     const drafts = [newAssignment(worker)];
     expect(assignmentPercents(drafts, rental, kind)[0].percent).toBe(10);
     expect(assignmentPercents(drafts, { ...rental, masterPayValue: 0 }, kind)[0].percent).toBe(0);
+  });
+
+  it.each([
+    { category: 'Мойка', name: 'Аренда бокса на 1 час' },
+    { category: 'Мойка', name: '2 часа аренды бокса' },
+    { category: 'АРЕНДА  БОКСА', name: 'На полчаса' },
+    { category: 'Мойка', name: 'Самообслуживание', washType: 'self_service' },
+  ])('uses the rate from the selected rental card for $name', settings => {
+    const service = { ...rental, ...settings, masterPayValue: 15 };
+    for (const kind of ['main', 'additional'] as const) {
+      expect(assignmentPercents([newAssignment(worker)], service, kind)[0].percent).toBe(15);
+    }
   });
 
   it('updates automatic rates when the service changes, keeping manual and saved values', () => {
@@ -26,6 +38,7 @@ describe('box rental worker assignments', () => {
     const chosen = assignmentPercents([newAssignment(worker)], rental, 'main');
     for (const service of [
       { ...rental, category: 'Мойка' },
+      { ...rental, category: 'Мойка', name: 'Аренда оборудования' },
       { ...rental, masterPayType: 'fixed' },
       { ...rental, masterPayType: '' },
       { ...rental, isFixedMaster: true },
