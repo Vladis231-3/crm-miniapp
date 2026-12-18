@@ -1,4 +1,4 @@
-"""T4: transactional outbox доставки в Google Calendar.
+"""Очередь доставки уведомлений в Telegram и синхронизации с Google Calendar.
 
 Проблема: ``_google_sync_booking`` вызывался ПОСЛЕ commit (сеть после фиксации —
 рассинхрон при отказе Google) и делал ``db.flush()`` без следующего commit
@@ -19,8 +19,8 @@
   И строка outbox (ретраи/аудит), И прямой best-effort вызов (мгновенно как
   раньше); добирает cron-памп ``GET /api/cron/outbox`` (тот же CRON_SECRET).
 
-TG-уведомления оставлены как есть (синхронные best-effort) — их outbox
-отдельной задачей: там десятки точек отправки с разным текстом.
+После коммита брони сразу обрабатываем только её TG-сообщения. Воркер и
+cron подбирают пропущенные задания и повторы через тот же механизм блокировки.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ import logging
 import os
 import time
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import UTC, timedelta, timezone
 from uuid import uuid4
 
 logger = logging.getLogger(__name__)
@@ -77,6 +77,8 @@ MAX_ATTEMPTS = 25
 BACKOFF_SECONDS = (30, 300, 1800, 7200)
 CLAIM_TTL_SECONDS = 300
 BATCH_LIMIT = 20
+TG_DELAY_NOTICE_AFTER = timedelta(minutes=5)
+MOSCOW = timezone(timedelta(hours=3))
 
 
 def google_op_key(booking_id: str, action: str) -> str:
@@ -138,39 +140,67 @@ def _backoff_seconds(attempts: int) -> int:
     return BACKOFF_SECONDS[-1]
 
 
-def _claim_batch(db, *, limit: int, worker_id: str):
+def _claim_batch(
+    db, settings, *, limit: int, worker_id: str, tg_ids: tuple[str, ...] | None,
+    tg_backlog: bool,
+):
     """Забрать пачку due-строк под свой lease (at-least-once, без RETURNING)."""
-    from sqlalchemy import or_, select, update
+    from sqlalchemy import case, or_, select, update
 
+    from .google_calendar import is_configured
     from .models import Outbox, utc_now
 
     now = utc_now()
+    due = (
+        Outbox.status == STATUS_PENDING,
+        or_(Outbox.next_retry_at.is_(None), Outbox.next_retry_at <= now),
+        or_(Outbox.locked_until.is_(None), Outbox.locked_until < now),
+    )
+    # Отключённые интеграции не должны занимать всю пачку или расходовать
+    # попытки отправки на экземпляре без токена.
+    filters = []
+    if not settings.telegram_bot_token:
+        filters.append(Outbox.kind != KIND_TG_MESSAGE)
+    if tg_ids is not None:
+        filters.extend((Outbox.kind == KIND_TG_MESSAGE, Outbox.id.in_(tg_ids)))
+    elif tg_backlog:
+        # Не перехватываем первую отправку параллельного запроса.
+        filters.extend((
+            Outbox.kind == KIND_TG_MESSAGE,
+            Outbox.created_at <= now - timedelta(seconds=BACKOFF_SECONDS[0]),
+        ))
+    elif not is_configured(settings, db):
+        filters.append(Outbox.kind.not_in((KIND_GOOGLE_UPSERT, KIND_GOOGLE_DELETE)))
+    priority = case(
+        ((Outbox.kind == KIND_TG_MESSAGE) & (Outbox.attempts == 0), 0),
+        (Outbox.kind == KIND_TG_MESSAGE, 1),
+        else_=2,
+    )
+    # PostgreSQL пропускает занятые строки до LIMIT и удерживает выбранные
+    # до commit ниже. В SQLite SQLAlchemy опускает FOR UPDATE.
     ids = db.scalars(
         select(Outbox.id)
-        .where(
-            Outbox.status == STATUS_PENDING,
-            or_(Outbox.next_retry_at.is_(None), Outbox.next_retry_at <= now),
-            or_(Outbox.locked_until.is_(None), Outbox.locked_until < now),
-        )
-        .order_by(Outbox.created_at)
+        .where(*due, *filters)
+        .order_by(priority, Outbox.created_at, Outbox.id)
         .limit(limit)
+        .with_for_update(skip_locked=True)
     ).all()
     if not ids:
         return []
     db.execute(
         update(Outbox)
-        .where(
-            Outbox.id.in_(ids),
-            Outbox.status == STATUS_PENDING,
-            or_(Outbox.locked_until.is_(None), Outbox.locked_until < now),
-        )
+        .where(Outbox.id.in_(ids), *due)
         .values(
             locked_by=worker_id,
             locked_until=now + timedelta(seconds=CLAIM_TTL_SECONDS),
         )
     )
     db.commit()
-    return db.scalars(select(Outbox).where(Outbox.locked_by == worker_id)).all()
+    return db.scalars(
+        select(Outbox)
+        .where(Outbox.id.in_(ids), Outbox.locked_by == worker_id)
+        .order_by(priority, Outbox.created_at, Outbox.id)
+    ).all()
 
 
 def deliver_google_row(db, settings, row) -> bool:
@@ -219,10 +249,12 @@ def enqueue_tg_message(db, chat_id: str | None, text: str):
 
 def deliver_tg_row(db, settings, row) -> bool | str:
     """Доставить TG-строку. Возвращает True / "gone" для отравленных."""
+    from .models import utc_now
+
     try:
-        from backend.bot import send_telegram_message
+        from backend.bot import TelegramAPIError, send_outbox_message
     except ImportError:  # pragma: no cover - запуск из backend/
-        from bot import send_telegram_message
+        from bot import TelegramAPIError, send_outbox_message
 
     payload = row.payload or {}
     chat_id = str(payload.get("chat_id") or "").strip()
@@ -231,7 +263,18 @@ def deliver_tg_row(db, settings, row) -> bool | str:
         row.status = STATUS_GONE
         row.last_error = "empty recipient/text"
         return "gone"
-    send_telegram_message(chat_id, text)
+    created = row.created_at
+    if created.tzinfo is None:  # SQLite возвращает UTC без часового пояса.
+        created = created.replace(tzinfo=UTC)
+    if utc_now() - created >= TG_DELAY_NOTICE_AFTER:
+        local = created.astimezone(MOSCOW)
+        text = f"⚠️ Уведомление с задержкой\nСоздано {local:%d.%m.%Y в %H:%M} МСК\n\n{text}"
+    try:
+        send_outbox_message(chat_id, text)
+    except TelegramAPIError as exc:
+        if exc.permanent:
+            row.status = STATUS_FAILED
+        raise
     return True
 
 
@@ -240,6 +283,8 @@ def process_outbox_batch(
     limit: int = BATCH_LIMIT,
     worker_id: str | None = None,
     deliver: Callable | None = None,
+    tg_ids: tuple[str, ...] | None = None,
+    tg_backlog: bool = False,
 ) -> dict:
     """Одна итерация воркера: claim + доставка + статусы. Возвращает статистику."""
     from .config import get_settings
@@ -251,36 +296,25 @@ def process_outbox_batch(
     stats = {"claimed": 0, "sent": 0, "retried": 0, "gone": 0, "failed": 0}
     db = SessionLocal()
     try:
-        rows = _claim_batch(db, limit=limit, worker_id=wid)
-    except Exception:  # noqa: BLE001
+        rows = _claim_batch(
+            db, settings, limit=limit, worker_id=wid, tg_ids=tg_ids, tg_backlog=tg_backlog,
+        )
+    except Exception:
         logger.exception("outbox claim failed")
-        db.close()
         return stats
+    finally:
+        db.close()
     stats["claimed"] = len(rows)
-    db.close()
-
-    from .google_calendar import is_configured
-
-    google_configured: bool | None = None
 
     for row in rows:
         db = SessionLocal()
         try:
             current = db.get(row.__class__, row.id)
-            if current is None or current.status != STATUS_PENDING:
+            if current is None or current.status != STATUS_PENDING or current.locked_by != wid:
                 continue
             if current.kind == KIND_TG_MESSAGE:
                 dispatcher = deliver_tg_row
             elif current.kind in (KIND_GOOGLE_UPSERT, KIND_GOOGLE_DELETE):
-                if google_configured is None:
-                    google_configured = bool(is_configured(settings, db))
-                if not google_configured:
-                    # Интеграция не настроена (или отвалилась): отпускаем lease,
-                    # строка останется pending для поздней привязки OAuth.
-                    current.locked_by = None
-                    current.locked_until = None
-                    db.commit()
-                    continue
                 dispatcher = deliver_google_row
             else:
                 current.status = STATUS_FAILED
@@ -290,6 +324,7 @@ def process_outbox_batch(
                 db.commit()
                 stats["failed"] += 1
                 continue
+            retry_after = 0
             try:
                 ok = (
                     deliver(db, settings, current)
@@ -298,6 +333,7 @@ def process_outbox_batch(
                 )
             except Exception as exc:  # noqa: BLE001
                 ok = False
+                retry_after = getattr(exc, "retry_after", None) or 0
                 current.last_error = str(exc)[:500]
                 logger.warning(
                     "outbox delivery raised (op=%s attempt=%s): %s",
@@ -315,21 +351,21 @@ def process_outbox_batch(
                 current.status = STATUS_SENT
                 current.last_error = ""
                 stats["sent"] += 1
-            elif current.attempts >= MAX_ATTEMPTS:
+            elif current.status == STATUS_FAILED or current.attempts >= MAX_ATTEMPTS:
                 current.status = STATUS_FAILED
                 stats["failed"] += 1
             else:
                 current.next_retry_at = utc_now() + timedelta(
-                    seconds=_backoff_seconds(current.attempts)
+                    seconds=max(retry_after, _backoff_seconds(current.attempts))
                 )
                 stats["retried"] += 1
             db.commit()
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception("outbox item failed (op=%s)", getattr(row, "op_key", "?"))
             try:
                 db.rollback()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception:
+                logger.exception("outbox rollback failed")
         finally:
             db.close()
     return stats
@@ -344,7 +380,7 @@ def run_outbox_worker(
     while stop_event is None or not stop_event.is_set():
         try:
             process_outbox_batch()
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception("outbox worker iteration failed")
         if stop_event is not None and stop_event.is_set():
             break
@@ -355,30 +391,28 @@ def run_outbox_worker(
 
 
 def start_outbox_worker_if_configured() -> bool:
-    """Стартовать outbox-поток только при настроенном Google (как pull-loop).
-
-    Возвращает True, если поток запущен. В тестах/без OAuth — False.
-    """
+    """Запустить обработку очереди, если доступен хотя бы один канал."""
     from .config import get_settings
     from .database import SessionLocal
     from .google_calendar import is_configured
 
     global outbox_thread
 
+    if os.getenv("VERCEL"):
+        return False
     try:
         settings = get_settings()
-        db = SessionLocal()
-        try:
-            configured = bool(is_configured(settings, db))
-        finally:
-            db.close()
-    except Exception:  # noqa: BLE001
-        return False
-    if not configured:
+        if not (settings.outbox_tg_enabled and settings.telegram_bot_token):
+            with SessionLocal() as db:
+                if not is_configured(settings, db):
+                    return False
+    except Exception:
+        logger.exception("outbox configuration check failed")
         return False
     import threading
 
     if outbox_thread is None:
+        _get_stop_event().clear()
         outbox_thread = threading.Thread(
             target=run_outbox_worker,
             kwargs={"stop_event": _get_stop_event(), "interval_s": 30},

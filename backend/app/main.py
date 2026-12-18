@@ -40,7 +40,7 @@ from contextlib import asynccontextmanager
 from pydantic import ValidationError
 
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, UploadFile, status
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request, UploadFile, status
 from fastapi.exceptions import RequestValidationError
 
 from fastapi.middleware.cors import CORSMiddleware
@@ -118,7 +118,9 @@ from .google_calendar import (
 
 from .database import Base, engine, get_db, session_scope
 
-from .outbox import enqueue_google_sync, enqueue_tg_message, start_outbox_worker_if_configured
+from .outbox import (
+    enqueue_google_sync, enqueue_tg_message, process_outbox_batch, start_outbox_worker_if_configured,
+)
 
 from .runtime_migrations import run_startup_migrations
 
@@ -7081,7 +7083,33 @@ def tg_notify(db: Session, chat_id: str | None, text: str) -> None:
     if not settings.outbox_tg_enabled:
         _send_telegram_safe(chat_id, text)
         return
-    enqueue_tg_message(db, chat_id, text)
+    row = enqueue_tg_message(db, chat_id, text)
+    if row is not None:
+        db.info.setdefault("booking_tg_ids", []).append(row.id)
+
+
+def _deliver_booking_messages(ids: tuple[str, ...]) -> None:
+    try:
+        process_outbox_batch(tg_ids=ids, limit=len(ids))
+    except Exception:
+        # Бронь уже сохранена. Повтор остаётся за воркером или cron.
+        logger.exception("Не удалось запустить отправку уведомлений о записи")
+
+
+def _commit_booking_notifications(db: Session, background_tasks: BackgroundTasks) -> None:
+    ids = tuple(db.info.pop("booking_tg_ids", ()))
+    db.commit()
+    if not settings.outbox_tg_enabled or not settings.telegram_bot_token:
+        return
+    if IS_SERVERLESS:
+        # После ответа выполнение функции может прерваться.
+        if ids:
+            _deliver_booking_messages(ids)
+        # На Vercel cron запускается раз в день. В рабочее время при каждом
+        # сохранении подбираем ещё до трёх просроченных заданий после ответа.
+        background_tasks.add_task(process_outbox_batch, tg_backlog=True, limit=3)
+    elif ids:
+        background_tasks.add_task(_deliver_booking_messages, ids)
 
 
 
@@ -12792,6 +12820,8 @@ def create_booking(
 
     payload: BookingCreateRequest,
 
+    background_tasks: BackgroundTasks,
+
     session_data: dict = Depends(_require_session),
 
     db: Session = Depends(get_db),
@@ -13354,7 +13384,7 @@ def create_booking(
             _process_owner_profit_share(db, booking)
         _freeze_booking_split(db, booking)
 
-    db.commit()
+    _commit_booking_notifications(db, background_tasks)
 
     db.refresh(booking)
 
@@ -14523,6 +14553,8 @@ def update_booking(
 
     payload: BookingUpdateRequest,
 
+    background_tasks: BackgroundTasks,
+
     session_data: dict = Depends(_require_session),
 
     db: Session = Depends(get_db),
@@ -15259,15 +15291,12 @@ def update_booking(
 
     current_worker_ids = _booking_all_worker_ids(booking)
 
+    wrote_worker_notifications = False
     if payload.workers is not None and session_data["role"] in {"admin", "owner"}:
-
-        if payload.notifyWorkers:
-
-            _notify_workers_about_assignment(
-
-                db, booking, current_worker_ids - previous_worker_ids
-
-            )
+        assigned = current_worker_ids - previous_worker_ids
+        if payload.notifyWorkers and assigned:
+            _notify_workers_about_assignment(db, booking, assigned)
+            wrote_worker_notifications = True
 
     rescheduled = (
 
@@ -15278,8 +15307,6 @@ def update_booking(
         or booking.box != previous_box
 
     )
-
-    wrote_worker_notifications = False
 
     if session_data["role"] in {"admin", "owner"} and rescheduled:
 
@@ -15351,7 +15378,7 @@ def update_booking(
 
     if wrote_worker_notifications:
 
-        db.commit()
+        _commit_booking_notifications(db, background_tasks)
 
     if not settings.outbox_google_enabled or IS_SERVERLESS:
 
@@ -15582,6 +15609,8 @@ def add_booking_additional_service(
 
     payload: AddAdditionalServiceRequest,
 
+    background_tasks: BackgroundTasks,
+
     session_data: dict = Depends(_require_session),
 
     db: Session = Depends(get_db),
@@ -15703,7 +15732,7 @@ def add_booking_additional_service(
     # Доп к уже завершённой записи: вклады копилки/доли — по новому сплиту.
     _resync_completed_booking_money(db, booking)
 
-    db.commit()
+    _commit_booking_notifications(db, background_tasks)
 
     db.refresh(booking)
 

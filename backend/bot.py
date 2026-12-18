@@ -42,15 +42,15 @@ ADMIN_SHIFT_OWNER_BOT_STATE_KEY = "admin_shift_owner_bot_state"
 CLIENT_PHONE_VERIFICATIONS_KEY = "client_phone_verifications"
 
 
-def _build_runtime() -> BotRuntime:
+def _build_runtime(*, require_webapp: bool = True) -> BotRuntime:
     settings = get_settings()
     if not settings.telegram_bot_token:
         raise RuntimeError("TELEGRAM_BOT_TOKEN is not configured")
-    if not settings.webapp_url:
+    if require_webapp and not settings.webapp_url:
         raise RuntimeError("WEBAPP_URL is not configured")
     return BotRuntime(
         token=settings.telegram_bot_token,
-        webapp_url=settings.webapp_url,
+        webapp_url=settings.webapp_url or "",
         api_base=f"https://api.telegram.org/bot{settings.telegram_bot_token}",
         training_webapp_url=settings.training_webapp_url,
     )
@@ -85,12 +85,20 @@ def _parse_retry_after(details: str) -> int | None:
     return None
 
 
+class TelegramAPIError(RuntimeError):
+    def __init__(self, message: str, *, retry_after: int | None, permanent: bool):
+        super().__init__(message)
+        self.retry_after = retry_after
+        self.permanent = permanent
+
+
 def _telegram_call(
     runtime: BotRuntime,
     method: str,
     payload: dict[str, Any] | None = None,
     *,
     max_attempts: int = 3,
+    timeout: int = 15,
 ) -> dict[str, Any]:
     body = json.dumps(payload or {}).encode("utf-8")
     req = request.Request(
@@ -103,7 +111,7 @@ def _telegram_call(
     while True:
         attempt += 1
         try:
-            with request.urlopen(req, timeout=15) as response:
+            with request.urlopen(req, timeout=timeout) as response:
                 result = json.loads(response.read().decode("utf-8"))
         except error.HTTPError as exc:
             details = exc.read().decode("utf-8", errors="ignore")
@@ -111,7 +119,14 @@ def _telegram_call(
             if exc.code == 429 and retry_after is not None and attempt < max_attempts:
                 time.sleep(retry_after)
                 continue
-            raise RuntimeError(f"Telegram API HTTP error in {method}: {details or exc}") from exc
+            raise TelegramAPIError(
+                f"Telegram API HTTP error in {method}: {details or exc}",
+                retry_after=retry_after,
+                permanent=(
+                    (exc.code == 400 and "chat not found" in details.lower())
+                    or (exc.code == 403 and "bot was blocked" in details.lower())
+                ),
+            ) from exc
         if not result.get("ok"):
             raise RuntimeError(f"Telegram API error in {method}: {result}")
         return result["result"]
@@ -374,8 +389,17 @@ def _send_works_message(runtime: BotRuntime, chat_id: int) -> None:
 def send_telegram_message(
     chat_id: str | int, text: str, *, parse_mode: str | None = None
 ) -> None:
-    runtime = _build_runtime()
+    runtime = _build_runtime(require_webapp=False)
     _send_text_message(runtime, int(chat_id), text, parse_mode=parse_mode)
+
+
+def send_outbox_message(chat_id: str, text: str) -> None:
+    """Одна короткая попытка. Повтор и ожидание при 429 берёт на себя очередь."""
+    runtime = _build_runtime(require_webapp=False)
+    _telegram_call(
+        runtime, "sendMessage", {"chat_id": int(chat_id), "text": text},
+        max_attempts=1, timeout=5,
+    )
 
 
 def send_telegram_document(
