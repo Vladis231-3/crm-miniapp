@@ -1,6 +1,6 @@
 # PROJECT_MAP — карта проекта
 
-> Автосгенерировано 2026-12-18 08:06 UTC. **НЕ РЕДАКТИРОВАТЬ ВРУЧНУЮ.**
+> Автосгенерировано 2026-12-18 11:02 UTC. **НЕ РЕДАКТИРОВАТЬ ВРУЧНУЮ.**
 
 **Обновление:**
 
@@ -13,7 +13,7 @@ python scripts/generate_project_map.py --install-hook  # git pre-commit хук (
 ## Статистика
 
 - Файлов кода: **558**
-- Строк кода: **186 510**
+- Строк кода: **186 536**
 - По расширениям: `.js`: 3, `.mjs`: 5, `.py`: 156, `.ts`: 70, `.tsx`: 324
 
 ## Архитектура
@@ -5232,7 +5232,7 @@ crm-miniapp/
 - `totals` (стр. 145) — локальный
 - `isRealCard` (стр. 154) — локальный
 
-### frontend/src/app/components/owner/OwnerApp.tsx (14085 строк)
+### frontend/src/app/components/owner/OwnerApp.tsx (14083 строк)
 
 - `ContentEditor` (стр. 51) — локальный
 - `DepositPanel` (стр. 52) — локальный
@@ -6872,18 +6872,18 @@ crm-miniapp/
 
 ## Недавно изменённые файлы
 
-- `frontend/src/app/hooks/useWorkerAssignments.test.ts` (2026-12-18 08:05)
-- `frontend/src/app/hooks/useWorkerAssignments.ts` (2026-12-18 08:05)
-- `frontend/tests/owner_finance_browser.py` (2026-12-18 08:05)
-- `frontend/src/app/components/owner/OwnerApp.tsx` (2026-12-18 07:48)
-- `frontend/src/app/components/admin/AdminApp.tsx` (2026-12-18 07:48)
-- `frontend/src/app/components/admin/shared/AssignWorkersDialog.tsx` (2026-12-18 07:48)
-- `training/frontend/src/styles/index.css` (2026-12-18 07:37)
-- `training/frontend/src/styles/tailwind.css` (2026-12-18 07:37)
-- `training/frontend/src/styles/theme.css` (2026-12-18 07:37)
-- `training/frontend/vercel.json` (2026-12-18 07:37)
-- `training/frontend/vite.config.ts` (2026-12-18 07:37)
-- `vercel.json` (2026-12-18 07:37)
-- `training/frontend/src/imports/pasted_text/telegram-webapp-design.txt` (2026-12-18 07:37)
-- `training/frontend/src/main.tsx` (2026-12-18 07:37)
-- `training/frontend/src/styles/fonts.css` (2026-12-18 07:37)
+- `frontend/tests/owner_finance_browser.py` (2026-12-18 14:01)
+- `frontend/src/app/components/owner/OwnerApp.tsx` (2026-12-18 14:01)
+- `frontend/src/app/hooks/useWorkerAssignments.ts` (2026-12-18 14:01)
+- `frontend/src/app/hooks/useWorkerAssignments.test.ts` (2026-12-18 14:01)
+- `frontend/src/app/components/admin/shared/AssignWorkersDialog.tsx` (2026-12-18 14:01)
+- `frontend/src/app/components/admin/AdminApp.tsx` (2026-12-18 14:01)
+- `training/frontend/vite.config.ts` (2026-12-14 13:53)
+- `backend/requirements.txt` (2026-12-14 13:50)
+- `requirements.txt` (2026-12-14 13:50)
+- `frontend/src/app/context/sessionRequests.test.ts` (2026-12-14 13:48)
+- `frontend/src/app/context/AppContext.tsx` (2026-12-14 13:48)
+- `frontend/src/app/context/sessionRequests.ts` (2026-12-14 13:48)
+- `backend/tests/test_session_read_only.py` (2026-12-14 13:46)
+- `backend/app/main.py` (2026-12-14 13:45)
+- `frontend/src/app/components/admin/screens/AdminPayrollPage.tsx` (2026-12-14 13:41)

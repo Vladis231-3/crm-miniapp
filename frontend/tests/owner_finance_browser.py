@@ -247,21 +247,26 @@ class RentalAssignmentTests(CrmBrowserCase):
             booking.service_id = rental.id
             booking.service = rental.name
             booking.worker_links = []
+            booking.additional_services = []
+            booking.price = 1000
             booking.status = "scheduled"
             booking.is_outsource = False
             booking.box = "Бокс 1"
             booking.time = "12:30"
         self.api.post("/api/auth/consent").raise_for_status()
 
-    def check_assignment(self, uid, assign, save):
-        self.open_crm(uid)
-        self.page.get_by_text("Аренда бокса", exact=True).first.click()
-        self.button(assign).click()
+    def pick_worker(self):
         row = self.page.locator("div").filter(
             has=self.page.get_by_text("Тестер", exact=True),
         ).filter(has=self.button("Выбрать")).last
         row.get_by_role("button", name="Выбрать", exact=True).click()
-        expect(self.page.locator('input[step="0.00001"]:visible')).to_have_value("10")
+        return self.page.locator('input[step="0.00001"]:visible')
+
+    def check_assignment(self, uid, assign, save):
+        self.open_crm(uid)
+        self.page.get_by_text("Аренда бокса", exact=True).first.click()
+        self.button(assign).click()
+        expect(self.pick_worker()).to_have_value("10")
         with self.page.expect_response("**/api/bookings/finance-test") as response:
             self.button(save).click()
         self.assertEqual(response.value.status, 200, response.value.text())
@@ -280,18 +285,41 @@ class RentalAssignmentTests(CrmBrowserCase):
         self.button("Новая запись").first.click()
         self.page.get_by_placeholder("Выберите услугу").fill("Аренда")
         self.button(rental["name"]).click()
-        row = self.page.locator("div").filter(
-            has=self.page.get_by_text("Тестер", exact=True),
-        ).filter(has=self.button("Выбрать")).last
-        row.get_by_role("button", name="Выбрать", exact=True).click()
-        percent = self.page.locator('input[step="0.00001"]:visible')
+        percent = self.pick_worker()
         expect(percent).to_have_value("10")
         percent.fill("12")
         percent.blur()
         expect(percent).to_have_value("12")
+        with self.page.expect_response("**/api/bookings") as saved:
+            self.button("Сохранить без уведомления").click()
+        self.assertTrue(saved.value.ok, saved.value.text())
+        self.assertEqual(saved.value.json()["workers"][0]["percent"], 12)
+
+    def test_admin_selects_worker_before_service(self):
+        self.open_crm("334456")
+        self.button("Новая запись").click()
+        percent = self.pick_worker()
+        expect(percent).to_have_value("40")
+        self.page.get_by_placeholder("Выберите услугу").fill("Аренда")
+        self.button("Аренда бокса").click()
+        expect(percent).to_have_value("10")
+        with self.page.expect_response("**/api/bookings") as saved:
+            self.button("Сохранить без уведомления").click()
+        self.assertTrue(saved.value.ok, saved.value.text())
+        self.assertEqual(saved.value.json()["workers"][0]["percent"], 10)
+
+    def test_owner_selects_rental_in_new_booking(self):
+        self.open_crm()
+        self.page.locator(".work-header button").last.click()
+        self.page.get_by_placeholder("Выберите услугу").fill("Аренда")
+        self.button("Аренда бокса").click()
+        expect(self.pick_worker()).to_have_value("10")
 
     def test_owner_assigns_rental_rate(self):
         self.check_assignment("662244", "Мастера", "Сохранить")
+        split = self.api.get("/api/owner/bookings/finance-test/money-split")
+        split.raise_for_status()
+        self.assertEqual(split.json()["masterTotal"], 100)
 
 
 class OwnerFinanceTests(CrmBrowserCase):
