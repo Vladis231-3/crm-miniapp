@@ -122,6 +122,13 @@ class PiggySelfServiceBoxTests(unittest.TestCase):
         self.assertFalse(_is_self_service_wash(detailing))
         self.assertFalse(_is_self_service_wash(None))
 
+        for name in ("Аренда бокса на 1 час", "2 часа аренды бокса", "АРЕНДА   БОКСА"):
+            with self.subTest(name=name):
+                self.assertTrue(_is_self_service_wash(Service(name=name, category="Мойка", wash_type="")))
+        for name in ("Аренда оборудования", "Субаренда бокса", "Аренда боксара"):
+            with self.subTest(name=name):
+                self.assertFalse(_is_self_service_wash(Service(name=name, category="Мойка", wash_type="")))
+
     def test_box_rental_revenue_in_self_service_bucket(self) -> None:
         from app.database import SessionLocal
         from app.models import Booking, Client, Service
@@ -197,6 +204,45 @@ class PiggySelfServiceBoxTests(unittest.TestCase):
         wash = data["wash"]
         self.assertEqual(wash["selfServicePiggy"], 480)
         self.assertEqual(wash["classicPiggy"], 0)
+
+    def test_rental_in_wash_catalog_keeps_its_posting_and_wages_together(self) -> None:
+        from app.database import SessionLocal
+        from app.models import (
+            Booking,
+            BookingWorker,
+            Client,
+            PiggyBankTransaction,
+            Service,
+        )
+
+        with SessionLocal.begin() as db:
+            service = Service(
+                id="rent-hour", name="Аренда бокса на 1 час", category="Мойка",
+                price=1000, duration=60, resource_group="wash", wash_type="",
+                master_pay_type="percent", master_pay_value=10, piggy_pay_type="rest",
+            )
+            client = Client(id="rent-client", name="Тест", phone="")
+            db.add_all([service, client])
+            db.flush()
+            booking = Booking(
+                id="rent-booking", client_id=client.id, client_name=client.name, client_phone=client.phone,
+                service_id=service.id, service=service.name, date="09.03.2026", time="11:00",
+                duration=60, price=1200, status="completed", box="Бокс 1", payment_type="transfer",
+                payment_settled=True, worker_links=[BookingWorker(worker_id="w1", worker_name="Тест", percent=10)],
+            )
+            db.add(booking)
+            db.flush()
+            db.add(PiggyBankTransaction(
+                id="rent-deposit", booking_id=booking.id, transaction_type="deposit_24percent",
+                amount=1080, purpose="Остаток", resource_group="wash", date=booking.date,
+            ))
+
+        result = self._piggy_bank()
+        wash = result["wash"]
+        self.assertEqual([wash[f"selfService{k}"] for k in ("Revenue", "Master", "Piggy")], [1200, 120, 1080])
+        self.assertEqual([wash[f"classic{k}"] for k in ("Revenue", "Master", "Piggy")], [0, 0, 0])
+        self.assertEqual(wash["totalPiggy"], 1080)
+        self.assertEqual(result["remainingInPiggyBank"], 1080)
 
 
 if __name__ == "__main__":

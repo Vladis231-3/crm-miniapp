@@ -132,7 +132,7 @@ def run_reports_cron(
     if not recipients:
         return {"owners": 0, "reportsSent": 0, "reportsFailed": 0}
     try:
-        batch = _load_owner_summary_batch(db, "daily")
+        batch = _load_owner_summary_batch(db, "daily", last_closed_day=True)
     except Exception:
         logger.exception("Daily report data loading failed")
         db.rollback()
@@ -152,7 +152,7 @@ def run_reports_cron(
         for recipient in recipients:
             try:
                 export_file = batch.export(db, recipient, segment)
-                _send_summary_document(recipient, export_file)
+                _send_summary_document(recipient, export_file, report)
                 sent += 1
             except Exception:
                 logger.exception(

@@ -16,6 +16,7 @@ from openpyxl.utils import get_column_letter
 from reportlab.lib import colors
 
 from .finance import money as _dec_money, money_int, salary_base_for_period
+from .piggy_reporting import in_piggy_period, period_balances, piggy_day
 
 
 def _money2(value: object) -> float:
@@ -225,6 +226,7 @@ class OwnerSummaryReport:
     title: str
 
     message: str
+    piggy_summary: str = ""
 
 
 
@@ -362,41 +364,16 @@ def build_owner_summary_report(
 
 
 
-    def _parse_ddmmyyyy(value: str) -> datetime | None:
-
-        try:
-
-            return datetime.strptime(value.strip(), "%d.%m.%Y")
-
-        except ValueError:
-
-            return None
-
-
+    start = period_start.date()
+    end = period_end.date() - timedelta(days=1)
 
     def _in_period(date_str: str) -> bool:
-
-        dt = _parse_ddmmyyyy(date_str)
-
-        if dt is None:
-
-            return False
-
-        # Сравниваем без timezone (period_start/end могут быть aware)
-
-        ps = period_start.replace(tzinfo=None) if period_start.tzinfo else period_start
-
-        pe = period_end.replace(tzinfo=None) if period_end.tzinfo else period_end
-
-        return ps <= dt < pe
-
-
+        return in_piggy_period(date_str, start, end)
 
     period_expenses = [e for e in (expenses or []) if e.resource_group == segment and _in_period(e.date)]
     period_incomes = [i for i in (incomes or []) if i.resource_group == segment and _in_period(i.date)]
-    piggy_transactions = [t for t in (piggy_transactions or []) if t.resource_group == segment]
-    period_piggy = [t for t in piggy_transactions if t.date and _in_period(t.date)]
-    if not (filtered or period_expenses or period_incomes or period_piggy):
+    piggy = period_balances(piggy_transactions or [], (segment,), start, end)[segment]
+    if not (filtered or period_expenses or period_incomes or piggy.by_type):
         return OwnerSummaryReport(title=context.title, message=f"{header}\nЗаписей за выбранный период нет.")
 
     service_rollup: dict[str, dict[str, int | str]] = {}
@@ -464,8 +441,9 @@ def build_owner_summary_report(
 
 
 
-    if period_piggy:
-        lines.extend(["", "Копилка"])
+    piggy_lines = []
+    if piggy.by_type:
+        piggy_lines = ["Копилка", f"  На начало периода: {_format_money(piggy.opening)}"]
         labels = [
             (("deposit_24percent",), "Начислено за услуги"),
             (("manual_deposit",), "Внесено в копилку"),
@@ -474,16 +452,19 @@ def build_owner_summary_report(
             (("other_withdrawal",), "Снято на прочие расходы"),
             (("material_repayment",), "Возврат материалов"),
             (("debt_repayment",), "Возврат долга копилки"),
-            (("adjust",), "Корректировки"),
             (("expense", "budget_expense"), "Расходы бюджета"),
             (("income",), "Доходы бюджета"),
         ]
         for kinds, label in labels:
-            total = sum(_dec_money(t.amount) for t in period_piggy if t.transaction_type in kinds)
+            total = sum(piggy.by_type.get(kind, Decimal(0)) for kind in kinds)
             if total:
-                lines.append(f"  {label}: {'+' if total > 0 else ''}{_format_money(total)}")
-        total_balance = sum(_dec_money(t.amount) for t in piggy_transactions)
-        lines.append(f"  Баланс: {_format_money(total_balance)}")
+                piggy_lines.append(f"  {label}: {'+' if total > 0 else ''}{_format_money(total)}")
+        if "adjust" in piggy.by_type:
+            adjustment = piggy.by_type["adjust"]
+            piggy_lines.append(f"  Без корректировок периода: {_format_money(piggy.closing - adjustment)}")
+            piggy_lines.append(f"  Корректировки: {'+' if adjustment > 0 else ''}{_format_money(adjustment)}")
+        piggy_lines.append(f"  Баланс: {_format_money(piggy.closing)}")
+        lines.extend(["", *piggy_lines])
 
     # откуда узнали — сводка по referral_source
     referral_rollup: dict[str, dict[str, int]] = {}
@@ -536,7 +517,7 @@ def build_owner_summary_report(
 
 
 
-    return OwnerSummaryReport(title=context.title, message="\n".join(lines))
+    return OwnerSummaryReport(title=context.title, message="\n".join(lines), piggy_summary="\n".join(piggy_lines))
 
 
 
@@ -1700,6 +1681,7 @@ def build_owner_export(
     shift_pay_by_worker: dict[str, int] | None = None,
 
     piggy_transactions: list[PiggyBankTransaction] | None = None,
+    piggy_opening: Decimal = Decimal(0),
 
     db: Session | None = None,
 
@@ -1735,6 +1717,7 @@ def build_owner_export(
         shift_pay_by_worker=shift_pay_by_worker or {},
 
         piggy_transactions=piggy_transactions or [],
+        piggy_opening=piggy_opening,
 
         db=db,
 
@@ -1805,41 +1788,24 @@ def build_piggy_bank_export(
         f"Отчёт по копилке · {bucket_label}" if bucket_label else "Отчёт по копилке"
     )
 
-    def _to_dt(value: str | None) -> datetime | None:
-        if not value:
-            return None
-        parsed = _parse_date_for_sort(value)
-        return None if parsed == datetime.max else parsed
+    start_day, end_day = piggy_day(date_from), piggy_day(date_to)
 
-    from_dt = _to_dt(date_from)
-    to_dt = _to_dt(date_to)
-
-    def _in_range(tx: PiggyBankTransaction) -> bool:
-        d = _to_dt(tx.date)
-        if d is None:
-            return False
-        if from_dt and d < from_dt:
-            return False
-        return not (to_dt and d > to_dt.replace(hour=23, minute=59, second=59))
-
-    def _sort_key(tx: PiggyBankTransaction) -> tuple[datetime, datetime]:
+    def _sort_key(tx: PiggyBankTransaction) -> tuple[date, datetime]:
         min_aware = datetime.min.replace(tzinfo=generated.tzinfo)
         tx_created = (
             _as_local_datetime(tx.created_at, generated)
             if tx.created_at is not None
             else min_aware
         )
-        return _parse_date_for_sort(tx.date or ""), tx_created
+        return piggy_day(tx.date) or date.max, tx_created
 
     ordered = sorted(piggy_transactions, key=_sort_key)
 
-    # Балансы копилок — за всё время (не зависят от периода отчёта)
-    wash_balance = sum(_dec_money(t.amount) for t in ordered if t.resource_group == "wash")
-    detailing_balance = sum(_dec_money(t.amount) for t in ordered if t.resource_group == "detailing")
-    general_balance = sum(_dec_money(t.amount) for t in ordered if t.resource_group == "general")
-    total_balance = wash_balance + detailing_balance + general_balance
+    periods = period_balances(ordered, PIGGY_GROUP_LABELS, start_day, end_day)
+    opening = sum((p.opening for p in periods.values()), Decimal(0))
+    total_balance = sum((p.closing for p in periods.values()), Decimal(0))
 
-    period_txs = [t for t in ordered if _in_range(t)]
+    period_txs = [t for t in ordered if in_piggy_period(t.date, start_day, end_day)]
 
     def _period_sum(predicate: Any) -> Decimal:
         return sum((_dec_money(t.amount) for t in period_txs if predicate(t)), Decimal(0))
@@ -1869,10 +1835,7 @@ def build_piggy_bank_export(
     manual_deposits = _period_sum(
         lambda t: t.transaction_type == "manual_deposit" and t.amount > 0
     )
-    period_delta = _period_sum(lambda t: True)
-    wash_delta = _period_sum(lambda t: t.resource_group == "wash")
-    detailing_delta = _period_sum(lambda t: t.resource_group == "detailing")
-    general_delta = _period_sum(lambda t: t.resource_group == "general")
+    period_delta = total_balance - opening
 
     def money(value: Decimal | float) -> str:
         return _money_text(value) + " ₽"
@@ -1880,23 +1843,17 @@ def build_piggy_bank_export(
     def signed(value: Decimal | float) -> str:
         return ("+" if value >= 0 else "") + money(value)
 
-    period_label = (
-        f"{date_from} — {date_to}"
-        if date_from or date_to
-        else "весь период"
-    )
+    period_label = "весь период"
+    if date_from and date_to:
+        period_label = f"{date_from} — {date_to}"
+    elif date_from:
+        period_label = f"с {date_from}"
+    elif date_to:
+        period_label = f"по {date_to}"
 
     # ── Разбиение по календарным периодам (для сравнительных таблиц) ──
-    dated_txs: list[tuple[date, PiggyBankTransaction]] = []
-    for tx in ordered:
-        parsed = _to_dt(tx.date)
-        if parsed is not None:
-            dated_txs.append((parsed.date(), tx))
-
-    period_dated = [(d, t) for d, t in dated_txs if _in_range(t)]
-
-    range_start: date | None = from_dt.date() if from_dt else None
-    range_end: date | None = to_dt.date() if to_dt else None
+    period_dated = [(day, t) for t in period_txs if (day := piggy_day(t.date)) is not None]
+    range_start, range_end = start_day, end_day
     if period_dated:
         if range_start is None:
             range_start = min(d for d, _ in period_dated)
@@ -1925,10 +1882,6 @@ def build_piggy_bank_export(
             week_start = week_end + timedelta(days=1)
             index += 1
         return buckets
-
-    def _balance_at(end_day: date) -> float:
-        # Нарастающий итог по всей истории (не только период отчёта)
-        return sum(float(t.amount) for d, t in dated_txs if d <= end_day)
 
     def _bucket_metrics(txs: list[PiggyBankTransaction]) -> dict[str, float]:
         metrics: dict[str, float] = {
@@ -1986,8 +1939,12 @@ def build_piggy_bank_export(
     ) -> list[list[Any]]:
         rows: list[list[Any]] = []
         previous_net: float | None = None
+        # У последнего календарного месяца или недели конец может быть позже
+        # выбранной даты. Остаток растёт только по видимым операциям.
+        running = opening
         for label, b_start, b_end in buckets:
             bucket_txs = [t for d, t in period_dated if b_start <= d <= b_end]
+            running += sum((_dec_money(t.amount) for t in bucket_txs), Decimal(0))
             m = _bucket_metrics(bucket_txs)
             delta: Any = "" if previous_net is None else _money2(m["net"] - previous_net)
             if previous_net in (None, 0):
@@ -2013,10 +1970,11 @@ def build_piggy_bank_export(
                 _money2(m["net"]),
                 delta,
                 delta_pct,
-                _money2(_balance_at(b_end)),
+                _money2(running),
                 _money2(m["wash"]),
                 _money2(m["detailing"]),
                 _money2(m["rest"]),
+                (min(b_end, end_day) if end_day else b_end).strftime("%d.%m.%Y"),
             ])
             previous_net = m["net"]
         if buckets:
@@ -2038,10 +1996,11 @@ def build_piggy_bank_export(
                 _money2(grand["net"]),
                 "",
                 "—",
-                _money2(_balance_at(buckets[-1][2])),
+                _money2(total_balance),
                 _money2(grand["wash"]),
                 _money2(grand["detailing"]),
                 _money2(grand["rest"]),
+                (end_day or buckets[-1][2]).strftime("%d.%m.%Y"),
             ])
         return rows
 
@@ -2072,15 +2031,16 @@ def build_piggy_bank_export(
             [[f"Баланс · {bucket_label}", money(total_balance)]]
             if bucket_label
             else [
-                ["Баланс · Мойка", money(wash_balance)],
-                ["Баланс · Детейлинг", money(detailing_balance)],
-                ["Баланс · Общая", money(general_balance)],
+                ["Баланс · Мойка", money(periods["wash"].closing)],
+                ["Баланс · Детейлинг", money(periods["detailing"].closing)],
+                ["Баланс · Общая", money(periods["general"].closing)],
                 ["Общий баланс копилки", money(total_balance)],
             ]
         ),
         [],
         ["— За период —", ""],
         ["Период отчёта", period_label],
+        ["На начало периода", money(opening)],
         ["Операций за период", str(len(period_txs))],
         ["Начисления за услуги", f"+{money(deposits)}"],
         ["Снято на материалы", f"-{money(material_withdrawals)}"],
@@ -2090,14 +2050,16 @@ def build_piggy_bank_export(
         ["Возврат долга человеку", signed(-debt_repays)],
         ["Возврат материалов", f"+{money(repayments)}"],
         ["Возврат депозита", f"+{money(deposit_returns)}"],
-        ["Корректировки", signed(adjustments)],
         ["Внесения в копилку вручную", signed(manual_deposits)],
+        ["Без корректировок периода", money(total_balance - adjustments)],
+        ["Корректировки", signed(adjustments)],
+        ["На конец периода", money(total_balance)],
         ["Сальдо периода", signed(period_delta)],
         [],
         ["— Динамика за период —", ""],
-        ["Изменение · Мойка", signed(wash_delta)],
-        ["Изменение · Детейлинг", signed(detailing_delta)],
-        ["Изменение · Общая и прочие", signed(general_delta)],
+        ["Изменение · Мойка", signed(periods["wash"].net)],
+        ["Изменение · Детейлинг", signed(periods["detailing"].net)],
+        ["Изменение · Общая и прочие", signed(periods["general"].net)],
         [
             "Среднемесячное сальдо",
             money(period_delta / len(month_buckets)) if month_buckets else "—",
@@ -2167,6 +2129,7 @@ def build_piggy_bank_export(
             "Сальдо · Мойка",
             "Сальдо · Детейлинг",
             "Сальдо · Общая и прочие",
+            "Баланс рассчитан по",
         ]
 
     comparison_currency_cols = {5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18, 19, 20}
@@ -2192,11 +2155,9 @@ def build_piggy_bank_export(
     )
 
     operation_rows: list[list[Any]] = []
-    running = Decimal(0)
-    for tx in ordered:
+    running = opening
+    for tx in period_txs:
         running += _dec_money(tx.amount)
-        if not _in_range(tx):
-            continue
         operation_rows.append([
             tx.date,
             PIGGY_TYPE_LABELS.get(tx.transaction_type, tx.transaction_type),
@@ -2205,12 +2166,14 @@ def build_piggy_bank_export(
             tx.material_name or "",
             float(tx.amount),
             _money2(running),
+            _as_local_datetime(tx.created_at, generated).strftime("%d.%m.%Y") if tx.created_at else "",
         ])
 
     _append_sheet(
         workbook,
         "Операции",
-        ["Дата", "Операция", "Копилка", "Назначение", "Материал / статья", "Сумма", "Баланс после"],
+        ["Дата учёта", "Операция", "Копилка", "Назначение", "Материал / статья", "Сумма",
+         "Баланс после", "Дата внесения"],
         operation_rows,
         currency_cols={6, 7},
     )
@@ -2257,6 +2220,7 @@ def _build_export_data(
     shift_pay_by_worker: dict[str, int] | None = None,
 
     piggy_transactions: list[PiggyBankTransaction] | None = None,
+    piggy_opening: Decimal = Decimal(0),
 
     db: Session | None = None,
 
@@ -2813,7 +2777,7 @@ def _build_export_data(
 
 
 
-    # Копилка: все транзакции, от старых к новым
+    # Копилка за период, от старых операций к новым
     def _piggy_sort_key(tx: PiggyBankTransaction) -> tuple[datetime, datetime]:
         min_aware = datetime.min.replace(tzinfo=generated_at.tzinfo)
         tx_created = _as_local_datetime(tx.created_at, generated_at) if tx.created_at is not None else min_aware
@@ -2843,7 +2807,7 @@ def _build_export_data(
             float(tx.amount),
             booking_label,
         ])
-    piggy_balance_total = sum(_dec_money(t.amount) for t in (piggy_transactions or []))
+    piggy_balance_total = sum((_dec_money(t.amount) for t in piggy_tx_sorted), piggy_opening)
 
 
 

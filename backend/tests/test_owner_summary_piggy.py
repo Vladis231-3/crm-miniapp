@@ -39,6 +39,32 @@ def test_cash_movement_without_bookings_is_visible_in_summary():
     assert "Баланс: 250 руб." in report.message
 
 
+def test_daily_report_reconciles_old_edits_and_stops_at_friday():
+    rows = []
+    for day, kind, value in [
+        ("07.03.2026", "deposit_24percent", 27500.32),
+        ("08.03.2026", "material_withdrawal", -1200),
+        ("13.03.2026", "deposit_24percent", 5000),
+        ("2026-03-13", "manual_deposit", 1000),
+        ("13.03.2026", "material_withdrawal", -11000.75),
+        ("13.03.2026", "adjust", -1250),
+        ("14.03.2026", "deposit_24percent", 3000),
+    ]:
+        tx = _tx(str(len(rows)), kind, value)
+        tx.date = day
+        rows.append(tx)
+    report = build_owner_summary_report(
+        company_name="CRM", bookings=[], services=[], piggy_transactions=rows,
+        period="daily", segment="wash", now=datetime(2026, 3, 13, 23).astimezone(),
+    )
+    assert "На начало периода: 26 300.32 руб." in report.message
+    assert "Внесено в копилку: +1 000 руб." in report.message
+    assert "Без корректировок периода: 21 299.57 руб." in report.message
+    assert "Корректировки: -1 250 руб." in report.message
+    assert "Баланс: 20 049.57 руб." in report.message
+    assert "23 049.57" not in report.message
+
+
 def _booking_today() -> Booking:
     today = datetime.now().astimezone().strftime("%d.%m.%Y")
     return Booking(

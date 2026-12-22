@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useFinanceQuery } from '../../../hooks/useFinanceQuery';
 import { CalendarCheck, Check, ChevronDown, Trash2, X } from 'lucide-react';
 import { apiRequest } from '../../../api';
+import { formatDate, parseFlexibleDate } from '../../../utils/date';
 import { toast } from '../../atmosfera';
 
 /**
@@ -52,14 +53,14 @@ const GROUPS: Record<string, { icon: string; label: string }> = {
 
 const PERIODS = [7, 14, 30] as const;
 
-const pad = (value: number) => String(value).padStart(2, '0');
-const dmy = (value: Date) => `${pad(value.getDate())}.${pad(value.getMonth() + 1)}.${value.getFullYear()}`;
 const rub = (value: number) => `${value.toLocaleString('ru')} ₽`;
 const signed = (value: number) => `${value > 0 ? '+' : value < 0 ? '−' : ''}${Math.abs(value).toLocaleString('ru')} ₽`;
 
 export function PiggyDailyReconciliation({
   piggyTab,
   ledger,
+  dateFrom,
+  dateTo,
   glass,
   sub,
   isDark,
@@ -67,6 +68,8 @@ export function PiggyDailyReconciliation({
 }: {
   piggyTab: 'all' | 'wash' | 'detailing' | 'general';
   ledger: object;
+  dateFrom: string;
+  dateTo: string;
   glass: string;
   sub: string;
   isDark: boolean;
@@ -79,10 +82,13 @@ export function PiggyDailyReconciliation({
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const to = new Date();
+  const to = parseFlexibleDate(dateTo) ?? new Date();
+  const selectedStart = parseFlexibleDate(dateFrom);
   const from = new Date(to);
-  from.setDate(from.getDate() - (period - 1));
-  const qs = new URLSearchParams({ date_from: dmy(from), date_to: dmy(to), resource_group: piggyTab });
+  // Дневной отчёт принимает до 92 дней. Для длинного интервала показываем его конец.
+  from.setDate(from.getDate() - ((selectedStart ? 92 : period) - 1));
+  const start = selectedStart && selectedStart > from ? selectedStart : from;
+  const qs = new URLSearchParams({ date_from: formatDate(start), date_to: formatDate(to), resource_group: piggyTab });
   const { data, loading, error, reload: load } = useFinanceQuery<DailyPayload>(
     piggyTab === 'general' ? null : `/api/owner/piggy-bank/daily?${qs}`, ledger,
   );
@@ -207,7 +213,7 @@ export function PiggyDailyReconciliation({
           </div>
 
           <div className="flex items-center gap-1 mt-3">
-            {PERIODS.map(p => (
+            {!selectedStart && PERIODS.map(p => (
               <button
                 key={p}
                 onClick={() => setPeriod(p)}

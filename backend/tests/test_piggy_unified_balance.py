@@ -178,6 +178,53 @@ class PiggyUnifiedBalanceTests(unittest.TestCase):
         self.assertEqual(cells["Сальдо периода"], "+137.52 ₽")
         self.assertEqual(cells["Изменение · Мойка"], "-20.25 ₽")
 
+    def test_period_export_balances_stop_on_last_selected_day(self) -> None:
+        from datetime import datetime
+        from io import BytesIO
+
+        from openpyxl import load_workbook
+
+        from app.database import SessionLocal
+        from app.main import _owner_export_file, _piggy_bank_export_file
+        from app.models import PiggyBankTransaction
+
+        with SessionLocal() as db:
+            self._tx(db, "wash", "adjust", 2500.32, "06.03.2026")
+            self._tx(db, "wash", "deposit_24percent", 30000, "07.03.2026")
+            withdrawal = self._tx(db, "wash", "material_withdrawal", -12200.75, "12.03.2026")
+            db.flush()
+            db.get(PiggyBankTransaction, withdrawal).created_at = datetime.fromisoformat("2026-03-13T16:30:00+03:00")
+            self._tx(db, "wash", "manual_deposit", 1000, "13.03.2026")
+            self._tx(db, "wash", "adjust", -1250, "13.03.2026")
+            self._tx(db, "wash", "deposit_24percent", 3000, "14.03.2026")
+            self._tx(db, "detailing", "manual_deposit", 300, "13.03.2026")
+            db.commit()
+            report = _piggy_bank_export_file(db, self.owner_id, "07.03.2026", "13.03.2026", "wash")
+            partial = _piggy_bank_export_file(db, self.owner_id, "07.03.2026", "12.03.2026", "wash")
+            owner_report = _owner_export_file(db, self.owner_id, "report", "wash", "07.03.2026", "13.03.2026")
+
+        book = load_workbook(BytesIO(report.content))
+        ops = list(book["Операции"].values)
+        self.assertEqual(ops[-1][6], 20049.57)
+        self.assertEqual((ops[2][0], ops[2][7]), ("12.03.2026", "13.03.2026"))
+        txs = self._piggy(date_from="12.03.2026", date_to="12.03.2026")["transactions"]
+        self.assertEqual([(t["id"], t["backdatedOn"]) for t in txs], [(withdrawal, "13.03.2026")])
+        for sheet in ("По месяцам", "По неделям"):
+            self.assertEqual([(r[16], r[20]) for r in list(book[sheet].values)[1:]], [(20049.57, "13.03.2026")] * 2)
+        cells = {r[0]: str(r[1]).lstrip("'") for r in book["Сводка"].values}
+        self.assertEqual(cells["Баланс · Мойка"], "20 049.57 ₽")
+        self.assertEqual(cells["На начало периода"], "2 500.32 ₽")
+        self.assertEqual(cells["Сальдо периода"], "+17 549.25 ₽")
+        self.assertEqual(cells["Без корректировок периода"], "21 299.57 ₽")
+        self.assertEqual(cells["Корректировки"], "-1 250 ₽")
+
+        week = list(load_workbook(BytesIO(partial.content))["По неделям"].values)
+        self.assertEqual([(r[16], r[20]) for r in week[1:]], [(20299.57, "12.03.2026")] * 2)
+        owner = load_workbook(BytesIO(owner_report.content))
+        self.assertEqual({r[0]: r[1] for r in owner["Сводка"].values}["Баланс копилки"], "20 049.57 руб.")
+        self.assertEqual([r[0] for r in list(owner["Копилка"].values)[1:]],
+                         ["07.03.2026", "12.03.2026", "13.03.2026", "13.03.2026"])
+
     def test_session_reloads_owner_incomes(self) -> None:
         from app.database import SessionLocal
         with SessionLocal() as db:
@@ -259,6 +306,43 @@ class PiggyUnifiedBalanceTests(unittest.TestCase):
         self.assertEqual(ranged["detailing"], 510)
         self.assertEqual(ranged["general"], 260)
         self.assertEqual(ranged["combined"], 825 + 510 + 260)
+
+    def test_friday_adjustment_reconciles_with_opening_and_daily_closing(self) -> None:
+        from app.database import SessionLocal
+
+        start, end = "07.03.2026", "13.03.2026"
+        with SessionLocal.begin() as db:
+            self._tx(db, "wash", "adjust", 2500.32, "06.03.2026")
+            self._tx(db, "wash", "deposit_24percent", 30000, start)
+            for value in (200, 300, 500):
+                self._tx(db, "wash", "manual_deposit", value, end)
+            for value in (1200, 500, 700, 4000, 5800.75):
+                expense = self._expense(db, "wash", value, end, category="Материалы")
+                db.flush()
+                self._tx(db, "wash", "material_withdrawal", -value, end, expense_id=expense)
+            self._payroll(db, "deduction", 500, income_id=self._income(db, "wash", 500, end))
+            self._tx(db, "wash", "adjust", -1250, end)
+            self._tx(db, "wash", "deposit_24percent", 3000, "14.03.2026")
+            self._tx(db, "detailing", "manual_deposit", 300, end)
+
+        params = {"date_from": start, "date_to": end}
+        pb = self._piggy(**params)
+        period = pb["periodSummary"]["wash"]
+        self.assertEqual(period["opening"], 2500.32)
+        self.assertEqual(period["byType"], {
+            "deposit_24percent": 30000, "manual_deposit": 1000,
+            "material_withdrawal": -12200.75, "adjust": -1250,
+        })
+        self.assertEqual(pb["remainingInPiggyBank"], 17549.25)
+        self.assertEqual(period["closing"], 20049.57)
+        self.assertEqual(period["current"], 23049.57)
+        self.assertEqual(period["closing"] - period["byType"]["adjust"], 21299.57)
+        self.assertEqual(pb["periodSummary"]["detailing"]["closing"], 300)
+        self.assertEqual(pb["periodSummary"]["general"]["closing"], 0)
+        self.assertEqual(self._piggy()["periodSummary"]["wash"]["closing"], 23049.57)
+        daily = self.client.get("/api/owner/piggy-bank/daily", headers=self.headers, params=params).json()
+        self.assertEqual(daily["closing"]["wash"], period["closing"])
+        self.assertEqual(daily["opening"]["wash"], period["opening"])
 
     def test_payroll_does_not_change_piggy(self) -> None:
         from app.database import SessionLocal

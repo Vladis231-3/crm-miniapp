@@ -1901,6 +1901,7 @@ class PiggyBankTransactionPayload(BaseModel):
     date: str
     resourceGroup: str = "detailing"
     createdAt: datetime
+    backdatedOn: str | None = None  # День фактического ввода, если позже даты учёта.
     bookingInfo: str | None = None
     bookingClientName: str | None = None
     bookingService: str | None = None
@@ -1923,8 +1924,8 @@ class PiggyBankTransactionPayload(BaseModel):
     #   (все операции/начисления строго до субботы).
     # weeklyBalance — weekStartBalance минус расходы недели своей группы
     #   с субботы по данную операцию включительно (доходы недели игнорируются):
-    #   detailing/general — только снятия из истории (как карточка netPiggy);
-    #   wash — отрицательные операции копилки + прямые расходы без зеркал + смены.
+    #   для всех групп учитываются отрицательные движения журнала, включая
+    #   прямые расходы бюджета. Начисления за смены сами копилку не меняют.
     weekStart: str | None = None
     weekStartBalance: float | None = None
     weeklyBalance: float | None = None
@@ -2109,7 +2110,17 @@ class PiggyNotCountedItem(BaseModel):
     createdAt: datetime | None = None
 
 
+class PiggyPeriodSummary(BaseModel):
+    """Остатки до и после периода. Движения сохраняют знак проводки."""
+
+    opening: float
+    byType: dict[str, float]
+    closing: float
+    current: float  # Весь журнал группы, независимо от фильтра дат.
+
+
 class PiggyBankResponse(BaseModel):
+    periodSummary: dict[str, PiggyPeriodSummary] = Field(default_factory=dict)
     serviceAccruals: dict[str, int] = Field(default_factory=dict)
     balance: float = 0
     transactions: list[PiggyBankTransactionPayload] = Field(default_factory=list)

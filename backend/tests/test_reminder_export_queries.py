@@ -110,11 +110,59 @@ def test_daily_cron_skips_report_queries_without_recipients(store, monkeypatch):
     assert len(queries) == 1
 
 
+def test_telegram_caption_uses_same_piggy_closing_as_owner_notification(store, monkeypatch):
+    db, main, models, _ = store
+    from app.routers import cron
+
+    monkeypatch.setattr(cron, "settings", SimpleNamespace(cron_secret="local-test"))
+    db.add(models.StaffUser(
+        id="owner", login="owner", name="Owner", role="owner", password_hash="", telegram_chat_id="101",
+    ))
+    now = datetime.fromisoformat("2026-03-14T00:15:00+03:00")
+    monkeypatch.setattr(main, "_business_now", lambda: now)
+    friday = now.date() - timedelta(days=1)
+    for offset, value, kind in [
+        (-1, 21299.57, "manual_deposit"), (0, -1250, "adjust"), (1, 3000, "deposit_24percent"),
+    ]:
+        db.add(models.PiggyBankTransaction(
+            id=f"day-{offset}", resource_group="wash", transaction_type=kind, purpose="Тест",
+            amount=value, date=(friday + timedelta(days=offset)).strftime("%d.%m.%Y"),
+        ))
+    db.commit()
+    captions = {}
+
+    def send(chat, *, file_name, caption, content, **kwargs):
+        workbook = load_workbook(BytesIO(content), read_only=True)
+        try:
+            assert workbook.active["A4"].value == "Период: 13.03.2026"
+            assert workbook.active["A6"].value == "Сформирован: 14.03.2026 00:15"
+        finally:
+            workbook.close()
+        captions[file_name.split("-")[3]] = caption
+
+    monkeypatch.setattr(main, "send_telegram_document", send)
+    result = cron.run_reports_cron(authorization="Bearer local-test", db=db)
+    assert result == {"owners": 1, "reportsSent": 2, "reportsFailed": 0}
+    assert "Копилка" not in captions["detailing"]
+    notice = db.scalar(select(models.Notification.message).where(models.Notification.message.contains("Мойка")))
+    for text in (notice, captions["wash"]):
+        assert "Период: 13.03.2026" in text
+        assert "Без корректировок периода: 21 299.57 руб." in text
+        assert "Корректировки: -1 250 руб." in text
+        assert "Баланс: 20 049.57 руб." in text
+        assert "23 049.57" not in text
+
+    for period in ("daily", "weekly"):
+        manual = main._load_owner_summary_batch(db, period).report("wash").message
+        assert "Период: 14.03.2026" in manual
+        assert "Баланс: 23 049.57 руб." in manual
+
+
 def test_daily_cron_counts_failed_segments_on_shared_read_error(store, monkeypatch):
     db, _, models, _ = store
     from app.routers import cron
 
-    def failed_read(*args):
+    def failed_read(*args, **kwargs):
         raise RuntimeError("unavailable")
 
     db.add(models.StaffUser(

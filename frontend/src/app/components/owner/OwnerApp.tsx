@@ -21,6 +21,7 @@ import { searchBookings } from '../../utils/bookingSearch';
 import { ServiceSearchSelect } from '../shared/ServiceSearchSelect';
 import { SourceBadge } from '../shared/SourceBadge';
 import type { PiggyNotCountedItem } from './screens/PiggyNotCountedCard';
+import { PiggyMovementRows, type PiggyPeriodSummary } from './screens/PiggyMovementRows';
 import { Toaster } from '../atmosfera';
 import { EditAmountPencil } from '../atmosfera/EditAmountPencil';
 import { COMPLAINT_THRESHOLD, getComplaintPenaltyState, isComplaintActive } from '../../utils/complaints';
@@ -400,6 +401,7 @@ interface PiggyBankTxGlobal {
 }
 interface PiggySpenderDebt { spentById: string | null; spentByName: string; totalSpent: number; count: number; }
 interface PiggyBankData {
+  periodSummary: Record<string, PiggyPeriodSummary>;
   balance: number;
   transactions: PiggyBankTxGlobal[];
   budgetMovements?: PiggyBankTxGlobal[];
@@ -1120,14 +1122,18 @@ export function OwnerApp() {
   const [piggyDepositSubmitting, setPiggyDepositSubmitting] = useState(false);
   const [piggyAdjustResourceGroup, setPiggyAdjustResourceGroup] = useState<'wash' | 'detailing' | 'general'>('wash');
   const [piggyAdjustSnapshot, setPiggyAdjustSnapshot] = useState<{ balance: number } | { error: string } | null>(null);
-  const [piggyAdjustForm, setPiggyAdjustForm] = useState<{ newBalance: string | null; date: string }>({ newBalance: null, date: todayLabel });
+  const [piggyAdjustForm, setPiggyAdjustForm] = useState<{ newBalance: string | null; date: string; reason: string }>({
+    newBalance: null, date: todayLabel, reason: '',
+  });
   const piggyAdjustDateValid = /^\d{2}\.\d{2}\.\d{4}$/.test(piggyAdjustForm.date) && parseFlexibleDate(piggyAdjustForm.date) !== null;
   const piggyAdjustBalance = piggyAdjustSnapshot && 'balance' in piggyAdjustSnapshot ? piggyAdjustSnapshot.balance : null;
   const piggyAdjustBalanceLabel = piggyAdjustBalance?.toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const piggyAdjustNewBalance = piggyAdjustForm.newBalance ?? piggyAdjustBalance?.toString() ?? '';
-  const piggyAdjustPurpose = piggyAdjustBalanceLabel === undefined
-    ? ''
-    : `Коррекция суммы на ${piggyAdjustForm.date.slice(0, 5)}. Была в копилке ${piggyAdjustBalanceLabel} ₽`;
+  const piggyTargetAmount = parseDecimalInput(piggyAdjustNewBalance);
+  const piggyAmountValid = /^[+-]?(?:\d+(?:[.,]\d{0,2})?|[.,]\d{1,2})$/.test(piggyAdjustNewBalance.replace(/\s/g, ''))
+    && Number.isSafeInteger(Math.round(piggyTargetAmount * 100));
+  const piggyAdjustDelta = piggyAdjustBalance !== null && piggyAmountValid
+    ? (Math.round(piggyTargetAmount * 100) - Math.round(piggyAdjustBalance * 100)) / 100 : null;
   const [showArchivesModal, setShowArchivesModal] = useState(false);
   const [selectedArchive, setSelectedArchive] = useState<WeeklyArchiveInfo | null>(null);
 
@@ -1839,7 +1845,9 @@ export function OwnerApp() {
         detailing: data.detailing?.netPiggy,
         general: data.generalNetPiggy,
       };
-      setPiggyAdjustSnapshot({ balance: balances[piggyAdjustResourceGroup] ?? 0 });
+      const balance = data.periodSummary?.[piggyAdjustResourceGroup]?.closing ?? balances[piggyAdjustResourceGroup];
+      if (balance == null) throw new Error('Нет остатка на дату');
+      setPiggyAdjustSnapshot({ balance });
     }).catch(() => {
       if (active) setPiggyAdjustSnapshot({ error: 'Не удалось загрузить баланс на эту дату' });
     });
@@ -1847,24 +1855,26 @@ export function OwnerApp() {
   }, [showPiggyAdjust, piggyAdjustDateValid, piggyAdjustForm.date, piggyAdjustResourceGroup]);
 
   const openPiggyAdjust = (resourceGroup: 'wash' | 'detailing' | 'general') => {
+    const end = page === 'piggy-bank' && piggyDateTo ? parseFlexibleDate(piggyDateTo) : null;
     setPiggyAdjustResourceGroup(resourceGroup);
     setPiggyAdjustSnapshot(null);
-    setPiggyAdjustForm({ newBalance: null, date: todayLabel });
+    setPiggyAdjustForm({ newBalance: null, date: end ? formatDate(end) : todayLabel, reason: '' });
     piggyAdjustRequestIdRef.current = newPayRequestId();
     setShowPiggyAdjust(true);
   };
 
   async function handlePiggyAdjust() {
-    const newBalance = parseDecimalInput(piggyAdjustNewBalance);
-    if (!Number.isFinite(newBalance) || !piggyAdjustDateValid || piggyAdjustBalance === null) return;
-    if (piggyAdjustSubmitting) return;
-    const delta = Math.round((newBalance - piggyAdjustBalance) * 100) / 100;
+    if (!piggyAdjustDateValid || piggyAdjustDelta === null || piggyAdjustSubmitting) return;
+    const delta = piggyAdjustDelta;
     if (delta === 0) {
       setShowPiggyAdjust(false);
       setBottomToast('Сумма не изменилась');
       setTimeout(() => setBottomToast(null), 3000);
       return;
     }
+    const original = `Коррекция суммы на ${piggyAdjustForm.date.slice(0, 5)}. Была в копилке ${piggyAdjustBalanceLabel} ₽`;
+    const target = `Стало ${piggyTargetAmount.toLocaleString('ru-RU')} ₽`;
+    const purpose = [original, target, piggyAdjustForm.reason.trim()].filter(Boolean).join('. ');
     setPiggyAdjustSubmitting(true);
     try {
       await apiRequest('/api/owner/piggy-bank/adjust', {
@@ -1872,7 +1882,7 @@ export function OwnerApp() {
         body: {
           resourceGroup: piggyAdjustResourceGroup,
           amount: delta,
-          purpose: piggyAdjustPurpose,
+          purpose,
           date: piggyAdjustForm.date,
           clientRequestId: piggyAdjustRequestIdRef.current,
         },
@@ -6446,7 +6456,7 @@ paymentSettled: false,
               setPiggyTxExpanded={setPiggyTxExpanded}
               dateFrom={piggyDateFrom}
               dateTo={piggyDateTo}
-              onClearDates={() => { setPiggyDateFrom(''); setPiggyDateTo(''); }}
+              onChangePeriod={(from, to) => { setPiggyDateFrom(from); setPiggyDateTo(to); }}
               onReload={loadPiggyBank}
               onExport={handlePiggyBankExport}
               exportingKind={exportingKind}
@@ -9315,11 +9325,6 @@ paymentSettled: false,
                         <span className="font-semibold" style={{ color: accent }}>+{piggyBank.wash.classicPiggy.toLocaleString('ru')} ₽</span>
                       </div>
                     </div>
-                    {/* Итого */}
-                    <div className="flex justify-between py-2 text-sm font-semibold">
-                      <span>Всего в копилку</span>
-                      <span style={{ color: accent }}>+{piggyBank.wash.totalPiggy.toLocaleString('ru')} ₽</span>
-                    </div>
                     <div className="flex justify-between py-2 text-sm">
                       <span className={sub}>Выручка</span>
                       <span className="font-semibold">{piggyBank.wash.totalRevenue.toLocaleString('ru')} ₽</span>
@@ -9328,29 +9333,14 @@ paymentSettled: false,
                       <span className={sub}>ЗП мастеров всего</span>
                       <span style={{ color: '#FF6B6B' }}>-{piggyBank.wash.totalMaster.toLocaleString('ru')} ₽</span>
                     </div>
-                    <div className="flex justify-between py-2 text-sm border-b" style={{ borderColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }}>
-                      <span className={sub}>Выход мастеров (смены)</span>
-                      <span style={{ color: '#FF6B6B' }}>-{(piggyBank.masterDailyOutputs ?? 0).toLocaleString('ru')} ₽</span>
+                    <div className="flex justify-between gap-2 py-2 text-sm">
+                      <span className={sub}>За смены (отдельно от копилки)</span>
+                      <span className="whitespace-nowrap tabular-nums">{piggyBank.masterDailyOutputs.toLocaleString('ru')} ₽</span>
                     </div>
-                    <div className="flex justify-between py-2 text-sm">
-                      <span className={sub}>Доп. доходы</span>
-                      <span className="font-semibold" style={{ color: primary }}>+{(piggyBank.washIncomes ?? 0).toLocaleString('ru')} ₽</span>
-                    </div>
-                    <div className="flex justify-between py-2 text-sm">
-                      <span className={sub}>Расходы на мойку</span>
-                      <span style={{ color: '#FF6B6B' }}>-{(piggyBank.washExpenses ?? 0).toLocaleString('ru')} ₽</span>
-                    </div>
-                    <div className="flex justify-between py-3 text-base font-bold border-t mt-2 items-center" style={{ borderColor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)' }}>
-                      <span className="flex items-center gap-1.5">🏦 Остаток в копилке
-                        <button onClick={() => openPiggyAdjust('wash')} className="p-1 rounded-lg hover:brightness-125 transition active:scale-95"
-                          style={{ background: `${primary}20`, color: primary }} title="Изменить сумму">
-                          <Edit3 size={12} strokeWidth={1.75} aria-hidden />
-                        </button>
-                      </span>
-                      <span style={{ color: (piggyBank.remainingInPiggyBank ?? 0) >= 0 ? accent : '#FF6B6B' }}>
-                        {(piggyBank.remainingInPiggyBank ?? 0) >= 0 ? '' : '-'}{Math.abs(piggyBank.remainingInPiggyBank ?? 0).toLocaleString('ru')} ₽
-                      </span>
-                    </div>
+                    <PiggyMovementRows
+                      summary={piggyBank.periodSummary?.wash} primary={primary} sub={sub}
+                      adjustTitle="Изменить сумму" onAdjust={() => openPiggyAdjust('wash')}
+                    />
                   </>
                 ) : (
                   <div className={`text-sm ${sub} text-center py-4`}>Нет данных</div>
@@ -9372,37 +9362,10 @@ paymentSettled: false,
                       <span className={sub}>ЗП мастеров</span>
                       <span style={{ color: '#FF6B6B' }}>-{piggyBank.detailing.detailingMaster.toLocaleString('ru')} ₽</span>
                     </div>
-                    <div className="flex justify-between py-2 text-sm border-b" style={{ borderColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }}>
-                      <span className={sub}>Начислено за услуги</span>
-                      <span className="font-semibold" style={{ color: accent }}>+{piggyBank.detailing.deposits24Percent.toLocaleString('ru')} ₽</span>
-                    </div>
-                    <div className="flex justify-between py-2 text-sm">
-                      <span className={sub}>Снято на материалы</span>
-                      <span style={{ color: '#FF6B6B' }}>-{piggyBank.detailing.materialWithdrawals.toLocaleString('ru')} ₽</span>
-                    </div>
-                    <div className="flex justify-between py-2 text-sm border-b" style={{ borderColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }}>
-                      <span className={sub}>Возврат материалов</span>
-                      <span className="font-semibold" style={{ color: accent }}>+{piggyBank.detailing.materialRepayments.toLocaleString('ru')} ₽</span>
-                    </div>
-                    <div className="flex justify-between py-2 text-sm">
-                      <span className={sub}>Расходы на детейлинг</span>
-                      <span style={{ color: '#FF6B6B' }}>-{(piggyBank.detailingExpenses ?? 0).toLocaleString('ru')} ₽</span>
-                    </div>
-                    <div className="flex justify-between py-2 text-sm border-b" style={{ borderColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }}>
-                      <span className={sub}>Доп. доходы</span>
-                      <span className="font-semibold" style={{ color: primary }}>+{(piggyBank.detailingIncomes ?? 0).toLocaleString('ru')} ₽</span>
-                    </div>
-                    <div className="flex justify-between py-3 text-base font-bold border-t mt-2 items-center" style={{ borderColor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)' }}>
-                      <span className="flex items-center gap-1.5">🏦 Нетто в копилке
-                        <button onClick={() => openPiggyAdjust('detailing')} className="p-1 rounded-lg hover:brightness-125 transition active:scale-95"
-                          style={{ background: `${primary}20`, color: primary }} title="Изменить сумму">
-                          <Edit3 size={12} strokeWidth={1.75} aria-hidden />
-                        </button>
-                      </span>
-                      <span style={{ color: (piggyBank.detailing.netPiggy ?? 0) >= 0 ? accent : '#FF6B6B' }}>
-                        {(piggyBank.detailing.netPiggy ?? 0) >= 0 ? '' : '-'}{Math.abs(piggyBank.detailing.netPiggy ?? 0).toLocaleString('ru')} ₽
-                      </span>
-                    </div>
+                    <PiggyMovementRows
+                      summary={piggyBank.periodSummary?.detailing} primary={primary} sub={sub}
+                      adjustTitle="Изменить сумму" onAdjust={() => openPiggyAdjust('detailing')}
+                    />
                   </>
                 ) : (
                   <div className={`text-sm ${sub} text-center py-4`}>Нет данных</div>
@@ -9914,7 +9877,8 @@ paymentSettled: false,
         {showPiggyAdjust && (
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-50 flex items-end justify-center bg-black/50">
             <motion.div initial={{ y: '100%' }} animate={{ y: 0 }} exit={{ y: '100%' }} transition={{ type: 'spring', stiffness: 300, damping: 30 }}
-              className={`${isDark ? 'bg-[#1C1C1F]' : 'bg-white'} rounded-t-3xl p-5 w-full max-w-sm`}>
+              role="dialog" aria-label="Изменить сумму копилки"
+              className={`${isDark ? 'bg-[#1C1C1F]' : 'bg-white'} rounded-t-3xl p-5 w-full max-w-sm max-h-[90dvh] overflow-y-auto`}>
               <div className="w-10 h-1 rounded-full bg-gray-300 mx-auto mb-4" />
               <div className="flex justify-between items-center mb-4">
                 <h3 className="font-semibold">
@@ -9930,8 +9894,11 @@ paymentSettled: false,
               </div>
               <div className="space-y-3 mb-4">
                 <div>
-                  <label className={`text-xs ${sub} block mb-1`}>Новая сумма (₽)</label>
-                  <input className={inputCls} type="text" inputMode="decimal" placeholder="0" value={piggyAdjustNewBalance} onChange={e => setPiggyAdjustForm(p => ({ ...p, newBalance: e.target.value }))} />
+                  <label htmlFor="piggy-balance" className={`text-xs ${sub} block mb-1`}>Новая сумма (₽)</label>
+                  <input id="piggy-balance" className={inputCls} type="text" inputMode="decimal" placeholder="0" disabled={piggyAdjustSubmitting} value={piggyAdjustNewBalance} onChange={e => setPiggyAdjustForm(p => ({ ...p, newBalance: e.target.value }))} />
+                  {piggyAdjustNewBalance && !piggyAmountValid && (
+                    <p className="text-xs mt-1" style={{ color: '#FF6B6B' }}>Введите сумму с точностью до копейки</p>
+                  )}
                 </div>
                 <div>
                   <label className={`text-xs ${sub} block mb-1`}>Дата</label>
@@ -9948,9 +9915,18 @@ paymentSettled: false,
                 </div>
                 {piggyAdjustDateValid && piggyAdjustSnapshot === null && <p className={`text-xs ${sub}`}>Загружаем баланс…</p>}
                 {piggyAdjustSnapshot && 'error' in piggyAdjustSnapshot && <p role="alert" className="text-xs" style={{ color: '#FF6B6B' }}>{piggyAdjustSnapshot.error}</p>}
-                {piggyAdjustPurpose && <p className={`text-xs ${sub}`}>{piggyAdjustPurpose}</p>}
+                <div>
+                  <label htmlFor="piggy-reason" className={`text-xs ${sub} block mb-1`}>Причина корректировки (необязательно)</label>
+                  <input id="piggy-reason" className={inputCls} maxLength={140} placeholder="Например, сверка с кассой"
+                    disabled={piggyAdjustSubmitting} value={piggyAdjustForm.reason}
+                    onChange={e => setPiggyAdjustForm(p => ({ ...p, reason: e.target.value }))} />
+                </div>
+                {piggyAdjustDelta !== null && <div role="status" className="flex items-baseline justify-between gap-2 text-sm tabular-nums">
+                  <span className={sub}>Корректировка</span>
+                  <span className="font-semibold">{piggyAdjustDelta > 0 ? '+' : piggyAdjustDelta < 0 ? '−' : ''}{Math.abs(piggyAdjustDelta).toLocaleString('ru')} ₽</span>
+                </div>}
               </div>
-              <button onClick={() => { void handlePiggyAdjust(); }} disabled={!piggyAdjustNewBalance || !Number.isFinite(parseDecimalInput(piggyAdjustNewBalance)) || piggyAdjustBalance === null || piggyAdjustSubmitting}
+              <button onClick={() => { void handlePiggyAdjust(); }} disabled={piggyAdjustDelta === null || piggyAdjustSubmitting}
                 className="w-full py-3.5 rounded-2xl font-semibold text-white disabled:opacity-50" style={{ background: accent }}>
                 {piggyAdjustSubmitting ? 'Сохраняем…' : 'Сохранить'}
               </button>
@@ -9959,9 +9935,7 @@ paymentSettled: false,
         )}
         {/* ── PIGGY BANK DEPOSIT MODAL (внести деньги в копилку) ── */}
         {showPiggyDeposit && (() => {
-          const depCurrent = piggyDepositForm.target === 'wash'
-            ? (piggyBank?.remainingInPiggyBank ?? 0)
-            : (piggyBank?.detailing?.netPiggy ?? 0);
+          const depCurrent = piggyBank?.periodSummary?.[piggyDepositForm.target]?.current;
           const depAmount = isValidAmountInput(piggyDepositForm.amount) ? parseDecimalInput(piggyDepositForm.amount) : null;
           return (
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-50 flex items-end justify-center bg-black/50">
@@ -9994,8 +9968,8 @@ paymentSettled: false,
                   </div>
                   <div className={`text-sm p-3 rounded-xl ${glass} flex justify-between`}>
                     <span className={sub}>Сейчас в копилке</span>
-                    <span className="font-semibold tabular-nums" style={{ color: depCurrent >= 0 ? 'var(--status-success)' : '#FF6B6B' }}>
-                      {depCurrent.toLocaleString('ru')} ₽
+                    <span className="font-semibold tabular-nums" style={{ color: depCurrent != null && depCurrent < 0 ? '#FF6B6B' : 'var(--status-success)' }}>
+                      {depCurrent == null ? '—' : `${depCurrent.toLocaleString('ru')} ₽`}
                     </span>
                   </div>
                   <div>

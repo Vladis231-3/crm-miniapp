@@ -533,6 +533,84 @@ class OwnerFinanceTests(CrmBrowserCase):
     def button_by_daily_header(self):
         return self.page.get_by_text("Сверка по дням", exact=True).locator("xpath=ancestor::button/..")
 
+    def test_closed_week_shows_withdrawals_and_balance_before_adjustment(self):
+        from app.database import SessionLocal
+        from app.date_utils import parse_dmy
+        from app.models import PiggyBankTransaction
+
+        saturday = parse_dmy(self.week_start)
+        first = (saturday - timedelta(days=7)).strftime("%d.%m.%Y")
+        friday = (saturday - timedelta(days=1)).strftime("%d.%m.%Y")
+        with SessionLocal.begin() as db:
+            for index, (days_ago, kind, value) in enumerate([
+                (8, "adjust", 2500.32), (7, "deposit_24percent", 30000),
+                (6, "material_withdrawal", -1200), (1, "manual_deposit", 1000),
+                (1, "material_withdrawal", -11000.75), (1, "adjust", -1250),
+                (0, "deposit_24percent", 3000),
+            ]):
+                db.add(PiggyBankTransaction(
+                    id=f"closing-{index}", resource_group="wash", transaction_type=kind,
+                    purpose="Сверка", amount=value, date=(saturday - timedelta(days=days_ago)).strftime("%d.%m.%Y"),
+                ))
+        self.page.set_viewport_size({"width": 375, "height": 812})
+        self.open_bank("🚗 Мойка")
+        self.button("Сверить прошлую неделю").click()
+        calculation = self.page.locator('dl[aria-label="Расчёт остатка"]')
+        for label, amount in [
+            ("На начало периода", "2 500,32"), ("Начислено за услуги", "+30 000"),
+            ("Внесено вручную", "+1 000"), ("Снято на материалы", "−12 200,75"),
+            ("Без корректировок периода", "21 299,57"), ("Корректировки", "−1 250"),
+            (f"Остаток на {friday}", "20 049,57"),
+        ]:
+            expect(calculation.get_by_text(label, exact=True).locator("..")).to_contain_text(f"{amount} ₽")
+        expect(self.button_by_daily_header()).to_contain_text(f"{first}–{friday}")
+        card = self.page.get_by_role("region", name="Баланс копилки")
+        expect(card).to_contain_text("20 049,57 ₽")
+        expect(card).to_contain_text("+17 549,25 ₽")
+        expect(card).not_to_contain_text("23 049,57 ₽")
+        self.assertTrue(calculation.evaluate("el => el.scrollWidth <= el.clientWidth"))
+        self.button("Всё").click()
+        expect(card).to_contain_text("20 049,57 ₽")
+        expect(self.button("Мойка").locator("xpath=ancestor::tr")).to_contain_text("20 049,57 ₽")
+        self.button("🚗 Мойка").click()
+        self.button("Внести в копилку").click()
+        expect(self.page.get_by_text("Сейчас в копилке", exact=True).locator("..")).to_contain_text("23 049,57 ₽")
+
+    def test_past_adjustment_records_target_and_optional_reason(self):
+        from app.date_utils import parse_dmy
+
+        friday = (parse_dmy(self.week_start) - timedelta(days=1)).strftime("%d.%m.%Y")
+        for day, amount in [(friday, 21299.57), (self.today, 3000)]:
+            self.api.post("/api/owner/piggy-bank/deposit", json={
+                "resourceGroup": "wash", "date": day, "amount": amount,
+            }).raise_for_status()
+        self.open_bank("🚗 Мойка")
+        self.button("Сверить прошлую неделю").click()
+        calculation = self.page.locator('dl[aria-label="Расчёт остатка"]')
+        calculation.get_by_title("Изменить сумму · 🚗 Мойка", exact=True).click()
+        dialog = self.page.get_by_role("dialog", name="Изменить сумму копилки")
+        expect(dialog).to_contain_text("21 299,57 ₽")
+        target = dialog.get_by_label("Новая сумма (₽)")
+        target.fill("20049,579")
+        save = dialog.get_by_role("button", name="Сохранить")
+        expect(save).to_be_disabled()
+        target.fill("20 049,57")
+        expect(dialog.get_by_role("status")).to_contain_text("−1 250 ₽")
+        dialog.get_by_label("Причина корректировки").fill("Сверка с кассой")
+        with self.page.expect_response("**/piggy-bank/adjust") as response:
+            save.click()
+        tx = response.value.json()
+        self.assertEqual((tx["date"], tx["amount"]), (friday, -1250))
+        purpose = tx["purpose"].replace("\xa0", " ")
+        for value in ("21 299,57 ₽", "20 049,57 ₽", "Сверка с кассой"):
+            self.assertIn(value, purpose)
+        expect(calculation).to_contain_text("20 049,57 ₽")
+        self.page.get_by_role("button", name="История операций").click()
+        expect(self.page.get_by_text(f"За {friday} · внесено {self.today}", exact=True).first).to_be_visible()
+        expect(self.page.get_by_text("Сверка с кассой", exact=False)).to_be_visible()
+        self.button("За весь период").click()
+        expect(self.page.get_by_role("region", name="Баланс копилки")).to_contain_text("Сейчас 23 049,57 ₽")
+
     def test_other_withdrawal_not_listed_again_as_materials(self):
         self.api.post("/api/owner/piggy-bank/withdraw", json={
             "resourceGroup": "detailing", "materialName": "Прочее",

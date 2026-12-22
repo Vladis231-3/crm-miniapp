@@ -29,7 +29,7 @@ from threading import Event, Thread
 
 from functools import lru_cache
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import chain, islice
 from typing import TYPE_CHECKING, Annotated, Any, Callable
 
@@ -86,6 +86,7 @@ from .date_utils import parse_date_param, parse_dmy, validate_range
 from .finance import money, money_int, salary_base_for_period
 from .finance_sync import is_piggy_budget_expense, sync_expense_piggy_transaction
 from .frontend_assets import FrontendAssets
+from .piggy_reporting import in_piggy_period, period_balances, piggy_day
 from .piggy_rules import PiggyRule, additional_shares
 from .money_formula import formula_signature, formula_tail_error
 from .report_queries import (
@@ -342,6 +343,7 @@ from .schemas import (
     PiggyBankDetailingBreakdown,
 
     PiggyBankResponse,
+    PiggyPeriodSummary,
 
     PiggyBankAdjustRequest,
 
@@ -9878,8 +9880,8 @@ def _owner_export_file(
 
 
 
-    # Filter by date range
-
+    # Начальный остаток нужен для итога. В журнал выгружаем только выбранные дни.
+    piggy_opening = Decimal(0)
     if date_from or date_to:
 
         parsed_from = _parse_date(date_from) if date_from else None
@@ -9913,6 +9915,11 @@ def _owner_export_file(
         expenses = [e for e in expenses if _in_range(e.date)]
 
         incomes = [i for i in incomes if _in_range(i.date)]
+        periods = period_balances(piggy_transactions, PIGGY_GROUPS, parsed_from, parsed_to)
+        piggy_opening = sum((p.opening for p in periods.values()), Decimal(0))
+        piggy_transactions = [
+            t for t in piggy_transactions if in_piggy_period(t.date, parsed_from, parsed_to)
+        ]
 
 
 
@@ -9978,6 +9985,7 @@ def _owner_export_file(
         shift_pay_by_worker=shift_pay_map,
 
         piggy_transactions=list(piggy_transactions),
+        piggy_opening=piggy_opening,
 
         db=db,
 
@@ -10100,6 +10108,7 @@ def _piggy_bank_export_file(
         company_name=str(company_settings.get("name") or "ATMOSFERA"),
 
         piggy_transactions=list(piggy_transactions),
+        generated_at=_business_now(),
 
         date_from=date_from,
 
@@ -10318,7 +10327,8 @@ class _OwnerSummaryBatch:
 
     company_name: str
     period: str
-    now: datetime
+    period_as_of: datetime
+    generated_at: datetime
     bookings: list[Booking]
     services: list[Service]
     expenses: list[Expense]
@@ -10331,7 +10341,7 @@ class _OwnerSummaryBatch:
         from .exports import build_owner_summary_report
 
         return build_owner_summary_report(
-            company_name=self.company_name, period=self.period, now=self.now, segment=segment,
+            company_name=self.company_name, period=self.period, now=self.period_as_of, segment=segment,
             bookings=self.bookings, services=self.services, piggy_transactions=self.piggy_transactions,
             expenses=self.expenses, incomes=self.incomes,
         )
@@ -10340,10 +10350,11 @@ class _OwnerSummaryBatch:
         from .exports import prepare_owner_summary_export, render_owner_summary_export
 
         if segment not in self._prepared:
-            self._prepared[segment] = prepare_owner_summary_export(
-                company_name=self.company_name, period=self.period, now=self.now, segment=segment,
+            data = prepare_owner_summary_export(
+                company_name=self.company_name, period=self.period, now=self.period_as_of, segment=segment,
                 bookings=self.bookings, services=self.services, db=db, penalties=self.penalties,
             )
+            self._prepared[segment] = replace(data, generated_at=self.generated_at)
         return render_owner_summary_export(self._prepared[segment], owner, self.period, segment)
 
 
@@ -10383,7 +10394,7 @@ def _owner_summary_files(
     return batch.report(segment), batch.export(db, owner, segment)
 
 
-def _load_owner_summary_batch(db: Session, period: str) -> _OwnerSummaryBatch:
+def _load_owner_summary_batch(db: Session, period: str, *, last_closed_day: bool = False) -> _OwnerSummaryBatch:
     from .exports import _summary_period_bounds
 
     _mark_overdue_bookings_for_admin_review(db)
@@ -10412,8 +10423,10 @@ def _load_owner_summary_batch(db: Session, period: str) -> _OwnerSummaryBatch:
 
     )
 
-    now = datetime.now().astimezone()
-    start, end, _ = _summary_period_bounds(period, now)
+    generated_at = _business_now()
+    # Vercel запускает рассылку после полуночи по Москве. Ручной отчёт включает текущий день.
+    period_as_of = generated_at - timedelta(days=1) if last_closed_day else generated_at
+    start, end, _ = _summary_period_bounds(period, period_as_of)
     days = [start.date() + timedelta(days=i) for i in range((end.date() - start.date()).days)]
     raw_dates = [value for day in days for value in (day.isoformat(), _dmy(day))]
     bookings = (
@@ -10456,17 +10469,22 @@ def _load_owner_summary_batch(db: Session, period: str) -> _OwnerSummaryBatch:
     penalties = db.scalars(select(Penalty).order_by(Penalty.created_at.desc())).all()
     return _OwnerSummaryBatch(
         company_name=str(company_settings.get("name") or "ATMOSFERA"),
-        period=period, now=now, bookings=bookings, services=services,
+        period=period, period_as_of=period_as_of, generated_at=generated_at, bookings=bookings, services=services,
         expenses=expenses, incomes=incomes, piggy_transactions=piggy_transactions, penalties=penalties,
     )
 
 
-def _send_summary_document(recipient: StaffUser, export_file: GeneratedExport) -> None:
+def _send_summary_document(recipient: StaffUser, export_file: GeneratedExport, report: OwnerSummaryReport) -> None:
+    caption = export_file.telegram_caption
+    if report.piggy_summary:
+        with_balance = f"{caption}\n\n{report.piggy_summary}"
+        if len(with_balance.encode("utf-16-le")) <= 2 * 1024:
+            caption = with_balance
     send_telegram_document(
         recipient.telegram_chat_id,
         file_name=export_file.file_name,
         content=export_file.content,
-        caption=export_file.telegram_caption,
+        caption=caption,
         mime_type=export_file.media_type.split(";", 1)[0],
     )
 
@@ -10501,7 +10519,7 @@ def _send_owner_summary_report(
 
         try:
 
-            _send_summary_document(recipient, export_file)
+            _send_summary_document(recipient, export_file, report)
 
             results.append(TelegramDeliveryResult(owner_id=recipient.id, success=True, error=None))
 
@@ -10927,12 +10945,17 @@ def _is_box_rental_service(service: Service | None) -> bool:
 
 
 
+_BOX_RENTAL_LABEL = re.compile(r"(?<![а-яё])аренд[аы]\s+бокса(?![а-яё])", re.IGNORECASE)
+
+
 def _is_self_service_wash(service: Service | None) -> bool:
     if service is None:
         return False
     if getattr(service, "wash_type", "") == "self_service":
         return True
-    return _is_box_rental_service(service)
+    # Как при назначении мастера, в отчёте учитываем и аренду из категории
+    # «Мойка». Почасовой расчёт цены записи по-прежнему зависит от категории.
+    return any(_BOX_RENTAL_LABEL.search(label or "") for label in (service.category, service.name))
 
 
 def _is_detailing_service(service: Service | None) -> bool:
@@ -17768,56 +17791,11 @@ def get_piggy_bank(
 
 
 
-    # Helper to parse DD.MM.YYYY or YYYY-MM-DD to date
-
-    @lru_cache(maxsize=4096)
-    def _parse_date_str(s: str) -> date | None:
-
-        try:
-
-            if "." in s:
-
-                parts = s.split(".")
-
-                return date(int(parts[2]), int(parts[1]), int(parts[0]))
-
-            return date.fromisoformat(s)
-
-        except (ValueError, IndexError):
-
-            return None
-
-
-
-    parsed_from = _parse_date_str(date_from) if date_from else None
-
-    parsed_to = _parse_date_str(date_to) if date_to else None
-
-
+    parsed_from = piggy_day(date_from)
+    parsed_to = piggy_day(date_to)
 
     def _in_range(d: str | None) -> bool:
-
-        if not (parsed_from or parsed_to):
-            return True
-        if not d:
-
-            return False
-
-        parsed = _parse_date_str(d)
-
-        if not parsed:
-
-            return False
-
-        if parsed_from and parsed < parsed_from:
-
-            return False
-
-        if parsed_to and parsed > parsed_to:
-
-            return False
-
-        return True
+        return in_piggy_period(d, parsed_from, parsed_to)
 
 
 
@@ -17890,6 +17868,8 @@ def get_piggy_bank(
 
                 booking_info = f"{b.service} — {b.client_name} ({b.date})"
 
+        posted_day = _piggy_tx_local_date(t.created_at)
+        effective_day = piggy_day(t.date)
         transaction_payloads.append(
 
             PiggyBankTransactionPayload(
@@ -17913,6 +17893,9 @@ def get_piggy_bank(
                 resourceGroup=t.resource_group,
 
                 createdAt=t.created_at,
+                backdatedOn=(
+                    _dmy(posted_day) if posted_day and effective_day and posted_day > effective_day else None
+                ),
 
                 bookingInfo=booking_info,
 
@@ -18105,16 +18088,19 @@ def get_piggy_bank(
 
 
 
-    def _bucket(group: str, pred: Callable[[str | None], bool]) -> float:
-        return float(money(sum(
-            t.amount for t in full_piggy_transactions if t.resource_group == group and pred(t.date)
-        )))
-
-    balance = money(sum(t.amount for t in full_piggy_transactions))
+    # Расшифровка и баланс идут из одного журнала. Фильтр по заказу
+    # сужает только список операций, остаток относится ко всей копилке.
+    totals = period_balances(full_piggy_transactions, PIGGY_GROUPS, parsed_from, parsed_to)
+    period_summary = {
+        group: PiggyPeriodSummary(
+            opening=float(period.opening), closing=float(period.closing), current=float(period.current),
+            byType={kind: float(amount) for kind, amount in period.by_type.items()},
+        )
+        for group, period in totals.items()
+    }
 
     def _budget_sum(group: str, *types: str):
-        return sum(t.amount for t in full_piggy_transactions
-                   if t.resource_group == group and t.transaction_type in types and _in_range(t.date))
+        return sum(totals[group].by_type.get(kind, 0) for kind in types)
 
     wash_expenses = -_budget_sum(WASH_RESOURCE_GROUP, "expense", "budget_expense")
     wash_incomes = _budget_sum(WASH_RESOURCE_GROUP, "income")
@@ -18127,12 +18113,12 @@ def get_piggy_bank(
 
     repayments = sum(t.amount for t in all_tx if t.transaction_type == "material_repayment" and t.resource_group == "detailing" and _in_range(t.date) and _is_live_deposit(t))
 
-    remaining = _bucket(WASH_RESOURCE_GROUP, _in_range)
-    net_piggy = _bucket("detailing", _in_range)
-    general_net_piggy = _bucket("general", _in_range)
+    remaining = totals[WASH_RESOURCE_GROUP].net
+    net_piggy = totals["detailing"].net
+    general_net_piggy = totals["general"].net
     wash_net_piggy = remaining
 
-    combined_balance = money(remaining) + money(net_piggy) + money(general_net_piggy)
+    combined_balance = sum(period.net for period in totals.values())
 
     # Weekly archives (последние 26 недель; полная история — отдельным эндпоинтом архивов)
 
@@ -18218,7 +18204,7 @@ def get_piggy_bank(
         try:
             today = _local_today()
             weekly = weekly_balances(
-                full_piggy_transactions, transaction_payloads, PIGGY_GROUPS, today, _parse_date_str,
+                full_piggy_transactions, transaction_payloads, PIGGY_GROUPS, today, piggy_day,
             )
             _cur_week_start_str = saturday_of(today).strftime("%d.%m.%Y")
             _wash_wsb, _wash_wdw = weekly[WASH_RESOURCE_GROUP]
@@ -18246,9 +18232,10 @@ def get_piggy_bank(
     )
 
     return PiggyBankResponse(
+        periodSummary=period_summary,
         serviceAccruals=service_accruals,
 
-        balance=balance,
+        balance=sum(period.current for period in totals.values()),
 
         transactions=[t for t in transaction_payloads if t.transactionType not in ("budget_expense", "income")],
         budgetMovements=[t for t in transaction_payloads if t.transactionType in ("budget_expense", "income")],
@@ -18513,10 +18500,10 @@ def _piggy_amounts(db: Session, *, daily: bool = False):
     for expense in expenses:
         if expense.resource_group in PIGGY_GROUPS:
             day = _piggy_expense_day(expense) if daily else None
-            yield expense.resource_group, "budget_expense", -expense.amount, day, None
+            yield expense.resource_group, "budget_expense", -expense.amount, day, expense.created_at if daily else None
     for income in incomes:
         if income.resource_group in PIGGY_GROUPS:
-            yield income.resource_group, "income", income.amount, income.date, None
+            yield income.resource_group, "income", income.amount, income.date, income.created_at if daily else None
 
 
 def _piggy_daily_aggregates(db: Session, groups: list[str]) -> dict[str, dict[date, dict[str, float]]]:
@@ -18535,6 +18522,9 @@ def _piggy_daily_aggregates(db: Session, groups: list[str]) -> dict[str, dict[da
             continue
         row = _row(group, day)
         amount = float(value or 0)
+        created_day = _piggy_tx_local_date(created_at)
+        if created_day is not None and created_day > day:
+            row["backdated"] += 1
         if kind == "budget_expense":
             row["expenses"] -= amount
             continue
@@ -18548,9 +18538,6 @@ def _piggy_daily_aggregates(db: Session, groups: list[str]) -> dict[str, dict[da
         else:
             row["withdrawals"] += amount
         row["count"] += 1
-        created_day = _piggy_tx_local_date(created_at)
-        if created_day is not None and created_day > day:
-            row["backdated"] += 1
 
     return per_day
 
