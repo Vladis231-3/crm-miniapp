@@ -5,11 +5,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from .date_utils import business_timezone, parse_booking_wall_time
+
 WORKER_MAX_PERCENT = 100
 COMPLAINT_THRESHOLD = 3
 COMPLAINT_PERCENT_DEDUCTION = 10
 COMPLAINT_DURATION_DAYS = 7
-LOCAL_TIMEZONE = datetime.now().astimezone().tzinfo or UTC
 
 
 @dataclass(frozen=True)
@@ -78,11 +79,8 @@ def complaint_status_for_percent(
 
 
 def parse_booking_datetime(date_value: str, time_value: str) -> datetime | None:
-    try:
-        parsed = datetime.strptime(f"{date_value} {time_value}", "%d.%m.%Y %H:%M")
-    except ValueError:
-        return None
-    return parsed.replace(tzinfo=LOCAL_TIMEZONE).astimezone(UTC)
+    local = parse_booking_wall_time(date_value, time_value)
+    return local.replace(tzinfo=business_timezone()).astimezone(UTC) if local is not None else None
 
 
 def adjusted_booking_percent(

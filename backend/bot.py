@@ -7,24 +7,26 @@ import logging
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib import error, request
 from uuid import uuid4
 
 logger = logging.getLogger(__name__)
 
-try:
+if TYPE_CHECKING or not __package__:
     from app.config import get_settings
     from app.database import session_scope
     from app.error_notifier import install_error_notifying
     from app.models import AppSetting, Notification, StaffUser
+    from app.polling import process_once
     from app.schemas import normalize_phone_digits
     from app.telegram_linking import confirm_link_code
-except ImportError:
+else:
     from backend.app.config import get_settings
     from backend.app.database import session_scope
     from backend.app.error_notifier import install_error_notifying
     from backend.app.models import AppSetting, Notification, StaffUser
+    from backend.app.polling import process_once
     from backend.app.schemas import normalize_phone_digits
     from backend.app.telegram_linking import confirm_link_code
 
@@ -99,7 +101,7 @@ def _telegram_call(
     *,
     max_attempts: int = 3,
     timeout: int = 15,
-) -> dict[str, Any]:
+) -> dict[str, Any] | list[dict[str, Any]] | bool:
     body = json.dumps(payload or {}).encode("utf-8")
     req = request.Request(
         url=f"{runtime.api_base}/{method}",
@@ -222,6 +224,8 @@ def _send_help_message(runtime: BotRuntime, chat_id: int) -> None:
 
 def _configure_bot_metadata(runtime: BotRuntime) -> str | None:
     me = _telegram_call(runtime, "getMe")
+    if not isinstance(me, dict):
+        raise TypeError("Некорректный ответ Telegram getMe")
     _telegram_call(
         runtime,
         "setMyCommands",
@@ -261,6 +265,8 @@ def sync_telegram_webhook(*, drop_pending_updates: bool = False) -> str | None:
     target_url = telegram_webhook_url()
     target_secret = telegram_webhook_secret()
     current = _telegram_call(runtime, "getWebhookInfo")
+    if not isinstance(current, dict):
+        raise TypeError("Некорректный ответ Telegram getWebhookInfo")
     if (
         current.get("url") == target_url
         and current.get("has_custom_certificate") is False
@@ -367,7 +373,7 @@ def _send_about_message(runtime: BotRuntime, chat_id: int) -> None:
 def _send_works_message(runtime: BotRuntime, chat_id: int) -> None:
     with session_scope() as db:
         row = db.get(AppSetting, "content")
-        works = (row.value or {}).get("works", []) if row else []
+        works = row.value.get("works", []) if row and isinstance(row.value, dict) else []
     if works and isinstance(works, list):
         lines = ["<b>\U0001f4f8 \u041d\u0430\u0448\u0438 \u0440\u0430\u0431\u043e\u0442\u044b</b>\n"]
         for w in works:
@@ -393,11 +399,12 @@ def send_telegram_message(
     _send_text_message(runtime, int(chat_id), text, parse_mode=parse_mode)
 
 
-def send_outbox_message(chat_id: str, text: str) -> None:
+def send_outbox_message(chat_id: str, text: str, *, parse_mode: str | None = None) -> None:
     """Одна короткая попытка. Повтор и ожидание при 429 берёт на себя очередь."""
     runtime = _build_runtime(require_webapp=False)
     _telegram_call(
-        runtime, "sendMessage", {"chat_id": int(chat_id), "text": text},
+        runtime, "sendMessage", {"chat_id": int(chat_id), "text": text,
+                                 **({"parse_mode": parse_mode} if parse_mode else {})},
         max_attempts=1, timeout=5,
     )
 
@@ -704,6 +711,24 @@ def process_telegram_update(update: dict[str, Any]) -> None:
     _process_telegram_update(runtime, update)
 
 
+def _notify_polling_watchdog() -> None:
+    """Отмечаем успешный ответ getUpdates только при запуске наблюдателем."""
+    import os
+    from pathlib import Path
+
+    path = os.getenv("CRM_POLLING_HEARTBEAT")
+    instance = os.getenv("CRM_POLLING_INSTANCE")
+    if not path or not instance:
+        return
+    try:
+        target = Path(path)
+        temp = target.with_suffix(".tmp")
+        temp.write_text(json.dumps({"instance": instance, "pid": os.getpid()}), encoding="utf-8")
+        temp.replace(target)
+    except OSError:
+        logger.warning("Could not update polling heartbeat", exc_info=True)
+
+
 def run_polling(stop_event=None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     try:
@@ -716,6 +741,8 @@ def run_polling(stop_event=None) -> None:
     logger.info("Bot started as @%s with mini app %s", username, runtime.webapp_url)
 
     offset = 0
+    poll_wait = 30
+    bot_id = runtime.token.partition(":")[0]
     # T1.3-хвост: stop_event — кооперативная остановка (lifespan shutdown).
     # Граница отклика — long-poll timeout=30с + паузы; поток daemon.
     while stop_event is None or not stop_event.is_set():
@@ -725,13 +752,26 @@ def run_polling(stop_event=None) -> None:
                 "getUpdates",
                 {
                     "offset": offset,
-                    "timeout": 30,
+                    "timeout": poll_wait,
                     "allowed_updates": ["message", "callback_query"],
                 },
+                timeout=poll_wait + 10,
+                max_attempts=1,
             )
+            if not isinstance(updates, list):
+                raise TypeError("Некорректный ответ Telegram getUpdates")
+            _notify_polling_watchdog()
             for update in updates:
-                offset = max(offset, int(update["update_id"]) + 1)
-                _process_telegram_update(runtime, update)
+                ident = int(update["update_id"])
+                if ident < offset:
+                    continue
+                if stop_event is not None and stop_event.is_set():
+                    break
+                if not process_once(bot_id, update, lambda item: _process_telegram_update(runtime, item)):
+                    # Не подтверждаем и следующие события из той же пачки.
+                    time.sleep(2)
+                    break
+                offset = ident + 1
         except error.HTTPError as exc:
             logger.error("Telegram HTTP error: %s", exc.read().decode("utf-8", errors="ignore"))
             time.sleep(5)
@@ -743,5 +783,32 @@ def run_polling(stop_event=None) -> None:
             time.sleep(5)
 
 
+def _run_as_script() -> None:
+    import os
+    import sys
+    from threading import Event, Thread
+
+    # При отдельном запуске бота FastAPI lifespan не вызывается.
+    if TYPE_CHECKING or not __package__:
+        from app.main import ensure_database_ready
+    else:
+        from backend.app.main import ensure_database_ready
+
+    ensure_database_ready()
+    if not os.getenv("CRM_POLLING_INSTANCE"):
+        run_polling()
+        return
+    stopped = Event()
+
+    def parent_closed():
+        try:
+            sys.stdin.buffer.readline()
+        finally:
+            stopped.set()
+
+    Thread(target=parent_closed, daemon=True).start()
+    run_polling(stop_event=stopped)
+
+
 if __name__ == "__main__":
-    run_polling()
+    _run_as_script()

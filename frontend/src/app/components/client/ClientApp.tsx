@@ -4,7 +4,7 @@ import {
   ArrowLeft,
   Bell, Sun, Moon, CalendarDays, LayoutGrid, User
 } from 'lucide-react';
-import { useApp, Booking, BookingSlotAvailability, Service, newClientRequestId } from '../../context/AppContext';
+import { useApp, Booking, BookingSlotAvailability, Service } from '../../context/AppContext';
 import { formatDate, getScheduleDayIndex, parseFlexibleDate } from '../../utils/date';
 import { useTelegramMainButton } from '../../hooks/useTelegramMainButton';
 import { useTelegramBackButton } from '../../hooks/useTelegramBackButton';
@@ -58,12 +58,14 @@ export function ClientApp() {
   } = useApp();
   const [page, setPage] = useState<Page>('catalog');
   const [selectedService, setSelectedService] = useState<Service | null>(null);
-  // T3: стабильный ключ попытки — дабл-клик/ретрай той же формы replay'ится,
-  // а не двоится. Обновляется после успеха.
-  const confirmKeyRef = useRef<string | null>(null);
+  const submitting = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const [bookingError, setBookingError] = useState('');
+  const [slotError, setSlotError] = useState('');
+  const [retrySlots, setRetrySlots] = useState(0);
   const [selectedSlot, setSelectedSlot] = useState<string | null>(null);
   const [selectedDate, setSelectedDate] = useState(upcomingDates[0] || '');
-  const [confirmedBooking, setConfirmedBooking] = useState<{ price: number; duration: number } | null>(null);
+  const [confirmedBooking, setConfirmedBooking] = useState<Booking | null>(null);
   const [showCancelConfirm, setShowCancelConfirm] = useState<string | null>(null);
   const [showSlotModal, setShowSlotModal] = useState(false);
   const [slotAvailability, setSlotAvailability] = useState<BookingSlotAvailability[]>([]);
@@ -71,8 +73,8 @@ export function ClientApp() {
   const [boxRentalHours, setBoxRentalHours] = useState(1);
   const [selectedBookingVehicleIndex, setSelectedBookingVehicleIndex] = useState(0);
   const [detailingNote, setDetailingNote] = useState('');
-  const todayStart = new Date();
-  todayStart.setHours(0, 0, 0, 0);
+  const today = new Date().setHours(0, 0, 0, 0);
+  const todayStart = useMemo(() => new Date(today), [today]);
 
   useEffect(() => {
     if (!selectedDate && upcomingDates[0]) {
@@ -92,7 +94,7 @@ export function ClientApp() {
       setSelectedDate(nextAvailableDate);
       setSelectedSlot(null);
     }
-  }, [selectedDate, upcomingDates]);
+  }, [selectedDate, upcomingDates, todayStart]);
 
   useEffect(() => {
     setSelectedSlot(null);
@@ -122,6 +124,7 @@ export function ClientApp() {
 
     const controller = new AbortController();
     const { signal } = controller;
+    setSlotError('');
     setSlotsLoading(true);
     setSlotAvailability([]);
     const loadAvailability = async () => {
@@ -137,6 +140,10 @@ export function ClientApp() {
         });
         if (!signal.aborted) {
           setSlotAvailability(nextSlots);
+        }
+      } catch (error) {
+        if (!signal.aborted) {
+          setSlotError(error instanceof Error ? error.message : 'Сервер недоступен');
         }
       } finally {
         if (!signal.aborted) {
@@ -155,7 +162,7 @@ export function ClientApp() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [boxRentalHours, page, selectedDate, selectedService]);
+  }, [boxRentalHours, page, selectedDate, selectedService, retrySlots, todayStart]);
 
   useEffect(() => {
     // Сброс выбора авто для флоу записи при обновлении профиля
@@ -228,50 +235,69 @@ export function ClientApp() {
 
   const handleConfirmBooking = async () => {
     if (!selectedService || !session) return;
-    if (!selectedSlot) return;
-
-    setShowSlotModal(false);
+    if (!selectedSlot || submitting.current) return;
     if (!selectedDayDate || selectedDayDate < todayStart) {
       const nextAvailableDate = upcomingDates.find((dateValue) => {
         const parsedDate = parseFlexibleDate(dateValue);
         return parsedDate !== null && parsedDate >= todayStart;
       });
+      setShowSlotModal(false);
       setSelectedDate(nextAvailableDate || formatDate(todayStart));
       setSelectedSlot(null);
       return;
     }
     const primaryVehicle = selectedBookingVehicle;
-    confirmKeyRef.current ??= newClientRequestId();
-    const booking = await addBooking({
-      clientRequestId: confirmKeyRef.current,
-      clientId: session.actorId,
-      clientName: clientProfile.name,
-      clientPhone: clientProfile.phone,
-      service: selectedService.name,
-      serviceId: selectedService.id,
-      date: selectedDate,
-      time: selectedSlot || '',
-      duration: selectedDuration,
-      price: quotedPrice,
-      status: 'admin_review',
-      workers: [],
-      box: selectedRentalSlot?.rentalBox || defaultBoxName,
-      paymentType: 'cash',
-      paymentSettled: false,
-      isOutsource: false,
-      outsourceAmount: 0,
-      car: primaryVehicle.car,
-      plate: primaryVehicle.plate,
-      plateType: (primaryVehicle as any).plateType || 'russian',
-      notes: detailingNote.trim() || undefined,
-    });
-    setConfirmedBooking(booking);
-    confirmKeyRef.current = null;
-    setPage('confirm');
+    submitting.current = true;
+    setSaving(true);
+    setBookingError('');
+    try {
+      const booking = await addBooking({
+        clientId: session.actorId,
+        clientName: clientProfile.name,
+        clientPhone: clientProfile.phone,
+        service: selectedService.name,
+        serviceId: selectedService.id,
+        date: selectedDate,
+        time: selectedSlot || '',
+        duration: selectedDuration,
+        price: quotedPrice,
+        status: 'admin_review',
+        workers: [],
+        box: selectedRentalSlot?.rentalBox || defaultBoxName,
+        paymentType: 'cash',
+        paymentSettled: false,
+        isOutsource: false,
+        outsourceAmount: 0,
+        car: primaryVehicle.car,
+        plate: primaryVehicle.plate,
+        plateType: (primaryVehicle as any).plateType || 'russian',
+        notes: detailingNote.trim() || undefined,
+      });
+      setConfirmedBooking(booking);
+      setShowSlotModal(false);
+      setPage('confirm');
+    } catch (error) {
+      setBookingError(error instanceof Error ? error.message : 'Не удалось создать запись');
+    } finally {
+      submitting.current = false;
+      setSaving(false);
+    }
   };
 
-  const handleCancelBooking = useCallback(() => {
-    if (showCancelConfirm) deleteBooking(showCancelConfirm);
+  const handleCancelBooking = useCallback(async () => {
+    if (!showCancelConfirm || submitting.current) return;
+    submitting.current = true;
+    setSaving(true);
+    setBookingError('');
+    try {
+      await deleteBooking(showCancelConfirm);
+      setShowCancelConfirm(null);
+    } catch (error) {
+      setBookingError(error instanceof Error ? error.message : 'Не удалось отменить запись');
+    } finally {
+      submitting.current = false;
+      setSaving(false);
+    }
   }, [showCancelConfirm, deleteBooking]);
 
   const mainBtnState = (() => {
@@ -287,6 +313,7 @@ export function ClientApp() {
   useTelegramMainButton(
     mainBtnState?.text || '',
     mainBtnState?.onClick || NOOP,
+    mainBtnState !== null && !saving,
     mainBtnState !== null,
   );
 
@@ -295,6 +322,7 @@ export function ClientApp() {
 
   const handleBack = useCallback(() => {
     const { page: p, showCancelConfirm: scc, showSlotModal: ssm } = navRef.current;
+    if (submitting.current) return;
     if (scc) { setShowCancelConfirm(null); return; }
     if (ssm) { setShowSlotModal(false); return; }
     if (p === 'detail') setPage('catalog');
@@ -434,16 +462,19 @@ export function ClientApp() {
               isDetailing={selectedServiceIsDetailing}
               slots={slotCards}
               loading={slotsLoading}
+              loadError={slotError}
+              onRetry={() => setRetrySlots(count => count + 1)}
               selectedSlot={selectedSlot}
-              onSelectSlot={(time) => { setSelectedSlot(time); setShowSlotModal(true); }}
+              onSelectSlot={(time) => { setBookingError(''); setSelectedSlot(time); setShowSlotModal(true); }}
             />
           )}
 
           {page === 'confirm' && selectedService && confirmedBooking && (
             <ConfirmSuccessScreen
-              serviceName={selectedService.name}
-              date={selectedDate}
-              time={selectedSlot}
+              serviceName={confirmedBooking.service}
+              status={confirmedBooking.status}
+              date={confirmedBooking.date}
+              time={confirmedBooking.time}
               price={confirmedBooking.price}
               durationMinutes={confirmedBooking.duration}
               onGoHome={() => setPage('catalog')}
@@ -467,7 +498,7 @@ export function ClientApp() {
                 completedBookings={completedBookings}
                 totalSpent={totalSpent}
                 onNavigateToCatalog={() => setPage('catalog')}
-                onRequestCancel={setShowCancelConfirm}
+                onRequestCancel={id => { setBookingError(''); setShowCancelConfirm(id); }}
               />
             </motion.div>
           )}
@@ -481,11 +512,11 @@ export function ClientApp() {
       {/* Slot confirmation  -  DS Sheet (состояние в ClientApp: TG MainButton/BackButton) */}
       <Sheet
         open={showSlotModal && Boolean(selectedService && selectedSlot)}
-        onClose={() => setShowSlotModal(false)}
+        onClose={() => { if (!saving) setShowSlotModal(false); }}
         title="Подтверждение записи"
         footer={
           <>
-            <Button size="lg" className="flex-1" onClick={() => { setShowSlotModal(false); handleConfirmBooking(); }}>
+            <Button size="lg" className="flex-1" disabled={saving} onClick={() => void handleConfirmBooking()}>
               Подтвердить запись
             </Button>
           </>
@@ -500,7 +531,8 @@ export function ClientApp() {
             { label: 'Длительность', value: `${selectedDuration} мин` },
           ]}
         />
-        <button onClick={() => setShowSlotModal(false)} className="mt-4 w-full py-2 text-sm text-[var(--fg-secondary,#5A6072)]">
+        {bookingError && <p role="alert" className="mt-3 text-red-500">{bookingError}</p>}
+        <button disabled={saving} onClick={() => setShowSlotModal(false)} className="mt-4 w-full py-2 text-sm text-[var(--fg-secondary,#5A6072)]">
           Выбрать другой
         </button>
       </Sheet>
@@ -508,20 +540,21 @@ export function ClientApp() {
       {/* Cancel confirm  -  DS Dialog (состояние в ClientApp: TG MainButton/BackButton) */}
       <Dialog
         open={Boolean(showCancelConfirm)}
-        onClose={() => setShowCancelConfirm(null)}
+        onClose={() => { if (!saving) setShowCancelConfirm(null); }}
         title="Отменить запись?"
         footer={
           <>
-            <Button variant="secondary" className="flex-1" onClick={() => setShowCancelConfirm(null)}>
+            <Button variant="secondary" className="flex-1" disabled={saving} onClick={() => setShowCancelConfirm(null)}>
               Назад
             </Button>
-            <Button variant="danger" className="flex-1" onClick={handleCancelBooking}>
+            <Button variant="danger" className="flex-1" disabled={saving} onClick={handleCancelBooking}>
               Отменить
             </Button>
           </>
         }
       >
         Это действие нельзя отменить.
+        {bookingError && <p role="alert" className="mt-3 text-red-500">{bookingError}</p>}
       </Dialog>
 
       <Toaster />

@@ -29,6 +29,7 @@ Sun, Moon, Shield, X, Car, User, Hash, Eye, EyeOff,
 ChevronRight, AlertCircle, LogIn, Wrench, Sparkles, CarFront,
 } from 'lucide-react';
 import { AppProvider, useApp } from './context/AppContext';
+import { getTelegramInitData } from './api';
 import { useTelegramMainButton } from './hooks/useTelegramMainButton';
 import { useTelegramBackButton } from './hooks/useTelegramBackButton';
 import { useTelegramSetup } from './hooks/useTelegramSetup';
@@ -59,6 +60,7 @@ function WelcomeScreen() {
     authLoading,
   } = useApp();
 
+  const desktopGuest = import.meta.env.VITE_DESKTOP_BUILD === 'true' && !getTelegramInitData();
   const [step, setStep] = useState<'greeting' | 'form'>('greeting');
   const [showStaffModal, setShowStaffModal] = useState(false);
   const [staffLogin, setStaffLogin] = useState('');
@@ -151,13 +153,13 @@ function WelcomeScreen() {
         </div>
         <div className="flex items-center gap-2">
           <button onClick={toggleTheme} className={`p-2 rounded-xl ${glass}`}>{isDark ? <Sun size={16} strokeWidth={1.75} /> : <Moon size={16} strokeWidth={1.75} />}</button>
-          <button
+          {!desktopGuest && <button
             onClick={() => setShowStaffModal(true)}
             className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs ${glass} ${sub} transition-all hover:opacity-80`}
           >
             <Shield size={13} strokeWidth={1.75} />
             <span>Служебный</span>
-          </button>
+          </button>}
         </div>
       </div>
 
@@ -197,16 +199,22 @@ function WelcomeScreen() {
                 ))}
               </motion.div>
 
+              {desktopGuest && (
+                <div className={`mb-4 rounded-2xl p-4 text-left ${glass}`}>
+                  <p className="font-semibold mb-1">Вход через Telegram</p>
+                  <p className="text-sm leading-relaxed">Для работы с записями откройте мини-приложение из бота студии в Telegram. В этом окне доступна публичная страница студии.</p>
+                </div>
+              )}
               <motion.button
                 initial={{ opacity: 0, y: 10 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ delay: 0.5 }}
                 whileTap={{ scale: 0.97 }}
-                onClick={() => setStep('form')}
+                onClick={() => desktopGuest ? window.location.assign('/about') : setStep('form')}
                 className="w-full py-4 rounded-2xl font-semibold text-white text-base shadow-lg flex items-center justify-center gap-2"
                 style={{ background: primary }}
               >
-                Начать
+                {desktopGuest ? 'Открыть страницу студии' : 'Начать'}
                 <ChevronRight size={18} strokeWidth={1.75} />
               </motion.button>
             </motion.div>

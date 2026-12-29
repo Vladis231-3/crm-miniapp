@@ -4,7 +4,6 @@ import hashlib
 import hmac
 import json
 import os
-import sys
 import time
 import unittest
 from pathlib import Path
@@ -13,18 +12,15 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if name in {"app", "bot", "backend.app"} or name.startswith(("app.", "backend.app.")):
-            del sys.modules[name]
+if __package__:
+    from .isolation import new_database_path, reset_app_modules
+else:
+    from isolation import new_database_path, reset_app_modules
 
 
 class GoogleCalendarApiTests(unittest.TestCase):
     def setUp(self) -> None:
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_gc_api_{os.urandom(4).hex()}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -518,21 +514,21 @@ class GoogleCalendarApiTests(unittest.TestCase):
         # T4: прямой вызов заменён outbox'ом — создание кладёт задание,
         # доставка идёт итерацией воркера (тот же sync_booking_to_calendar).
         token = self.login_owner()
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import AppSetting, Outbox
-        from sqlalchemy import select
 
         # Подключаем интеграцию как в тесте выше
         with patch("app.main.build_auth_url", return_value="https://accounts.google.com/consent"):
             self.client.get("/api/owner/integrations/google/auth-url", headers=self.auth_headers(token))
         with SessionLocal() as db:
             state = db.get(AppSetting, "google_calendar_oauth_state").value["state"]
-        with patch("app.main.exchange_code", return_value={"token": "t", "refresh_token": "r"}):
-            with patch(
-                "app.main.pull_calendar_changes",
-                return_value={"ok": True, "skipped": False, "created": 0, "updated": 0, "cancelled": 0, "error": None},
-            ):
-                self.client.get("/api/owner/integrations/google/callback", params={"code": "c", "state": state})
+        with (
+            patch('app.main.exchange_code', return_value={'token': 't', 'refresh_token': 'r'}),
+            patch('app.main.pull_calendar_changes', return_value={'ok': True, 'skipped': False, 'created': 0, 'updated': 0, 'cancelled': 0, 'error': None}),
+        ):
+            self.client.get("/api/owner/integrations/google/callback", params={"code": "c", "state": state})
 
         with patch("app.google_calendar.sync_booking_to_calendar", return_value=("evt-1", True)) as mock_sync:
             response = self.client.post(

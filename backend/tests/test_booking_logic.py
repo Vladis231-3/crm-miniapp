@@ -1,15 +1,13 @@
 from __future__ import annotations
 
-import os
-import sys
-import unittest
-import json
-import hmac
 import hashlib
+import hmac
+import json
+import os
 import time
+import unittest
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -17,24 +15,25 @@ from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 from sqlalchemy import select
 
+if __package__:
+    from .isolation import branch_now, new_database_path, reset_app_modules
+else:
+    from isolation import branch_now, new_database_path, reset_app_modules
 
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if (
-            name == "app"
-            or name.startswith("app.")
-            or name == "backend.app"
-            or name.startswith("backend.app.")
-            or name == "bot"
-        ):
-            del sys.modules[name]
+
+def telegram_transport():
+    try:
+        from backend import bot
+    except ImportError:
+        import bot
+    return bot
+
+
 
 
 class BookingLogicTests(unittest.TestCase):
     def setUp(self) -> None:
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_suite_{uuid4().hex}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -130,7 +129,7 @@ class BookingLogicTests(unittest.TestCase):
         return "&".join(f"{key}={value}" for key, value in pairs.items())
 
     def telegram_webhook_secret(self) -> str:
-        raw = f"{os.environ['APP_SECRET']}:{os.environ['TELEGRAM_BOT_TOKEN']}".encode("utf-8")
+        raw = f"{os.environ['APP_SECRET']}:{os.environ['TELEGRAM_BOT_TOKEN']}".encode()
         return hashlib.sha256(raw).hexdigest()
 
     def test_telegram_webhook_acknowledges_processing_errors(self) -> None:
@@ -209,7 +208,17 @@ class BookingLogicTests(unittest.TestCase):
             )
 
     def test_session_schema_supports_prefixed_ids_and_long_mobile_user_agents(self) -> None:
-        from app.models import Booking, BookingWorker, Client, Expense, Notification, Penalty, StaffUser, StockItem, TelegramLinkCode
+        from app.models import (
+            Booking,
+            BookingWorker,
+            Client,
+            Expense,
+            Notification,
+            Penalty,
+            StaffUser,
+            StockItem,
+            TelegramLinkCode,
+        )
 
         self.assertEqual(getattr(Client.__table__.c.id.type, "length", None), 64)
         self.assertEqual(getattr(StaffUser.__table__.c.id.type, "length", None), 64)
@@ -300,8 +309,8 @@ class BookingLogicTests(unittest.TestCase):
             db.commit()
 
     def verify_client_phone(self, telegram_id: str, phone: str) -> None:
-        from bot import _store_client_phone_verification
         from app.schemas import normalize_phone_digits
+        from bot import _store_client_phone_verification
 
         _store_client_phone_verification(int(telegram_id), normalize_phone_digits(phone))
 
@@ -401,7 +410,7 @@ class BookingLogicTests(unittest.TestCase):
 
     @staticmethod
     def next_active_date() -> str:
-        candidate = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        candidate = branch_now().replace(hour=0, minute=0, second=0, microsecond=0)
         for offset in range(1, 8):
             next_date = candidate + timedelta(days=offset)
             if next_date.weekday() != 6:
@@ -547,7 +556,7 @@ class BookingLogicTests(unittest.TestCase):
         def fake_send_message(chat_id: str, text: str) -> None:
             sent_messages.append((chat_id, text))
 
-        with patch("app.main.send_telegram_message", side_effect=fake_send_message):
+        with patch.object(telegram_transport(), "send_outbox_message", side_effect=fake_send_message):
             dispatch_response = self.client.post(
                 "/api/owner/reminders/dispatch",
                 headers=self.auth_headers(owner_token),
@@ -681,9 +690,10 @@ class BookingLogicTests(unittest.TestCase):
 
 
     def test_rental_quote_matches_server_booking_price(self) -> None:
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import Box, Service
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             svc = db.get(Service, "s1")
@@ -695,7 +705,7 @@ class BookingLogicTests(unittest.TestCase):
 
         token, client_id = self.login_client(name="Alice", phone="+7 (999) 222-33-44")
         headers = self.auth_headers(token)
-        day = datetime.now() + timedelta(days=1)
+        day = branch_now() + timedelta(days=1)
         if day.weekday() == 6:
             day += timedelta(days=1)
         date = day.strftime("%d.%m.%Y")
@@ -904,7 +914,7 @@ class BookingLogicTests(unittest.TestCase):
                 notes="",
                 car=client.car,
                 plate=client.plate,
-                created_at=datetime.now(timezone.utc),
+                created_at=datetime.now(UTC),
             )
             db.add_all([client, booking])
             db.commit()
@@ -982,7 +992,7 @@ class BookingLogicTests(unittest.TestCase):
 
         admin_token = self.login_staff("admin", "admin")
         booking_date = self.next_active_date()
-        py_weekday = datetime.strptime(booking_date, "%d.%m.%Y").weekday()
+        py_weekday = datetime.strptime(booking_date, "%d.%m.%Y").replace(tzinfo=branch_now().tzinfo).weekday()
         sched_index = (py_weekday + 2) % 7
         with SessionLocal() as db:
             schedule_entry = db.scalar(
@@ -1038,7 +1048,7 @@ class BookingLogicTests(unittest.TestCase):
 
         admin_token = self.login_staff("admin", "admin")
         booking_date = self.next_active_date()
-        py_weekday = datetime.strptime(booking_date, "%d.%m.%Y").weekday()
+        py_weekday = datetime.strptime(booking_date, "%d.%m.%Y").replace(tzinfo=branch_now().tzinfo).weekday()
         sched_index = (py_weekday + 2) % 7
         with SessionLocal() as db:
             schedule_entry = db.scalar(
@@ -1102,7 +1112,7 @@ class BookingLogicTests(unittest.TestCase):
         # Явная среда (day_index=2, close=21:00): 20:30 + 90 мин = 22:00 —
         # за окном работы. Нельзя брать "завтра": в выходные close=22:00
         # и бронь легально проходит (тест зависел от календаря).
-        target = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        target = branch_now().replace(hour=0, minute=0, second=0, microsecond=0)
         while target.weekday() != 2:
             target += timedelta(days=1)
         response = self.client.post(
@@ -1199,8 +1209,8 @@ class BookingLogicTests(unittest.TestCase):
         self.set_primary_owner_telegram("123456789")
         owner_token = self.login_staff("owner", "owner")
         _client_token, client_id = self.login_client(name="Alice", phone="+7 (999) 111-22-33")
-        today = datetime.now().strftime("%d.%m.%Y")
-        created_at = datetime.now()
+        today = branch_now().strftime("%d.%m.%Y")
+        created_at = datetime.now(UTC)
 
         with SessionLocal() as db:
             wash_booking = Booking(
@@ -1501,7 +1511,7 @@ class BookingLogicTests(unittest.TestCase):
                 payment_settled=False,
                 services=[],
                 notes="",
-                created_at=datetime.now(timezone.utc),
+                created_at=datetime.now(UTC),
             )
             db.add_all([client, booking])
             db.commit()
@@ -1878,7 +1888,7 @@ class BookingLogicTests(unittest.TestCase):
         self.assertEqual(self.count_clients(), 1)
 
     def test_client_profile_cannot_take_phone_of_another_client(self) -> None:
-        first_token, first_id = self.login_client(name="Alice", phone="+7 (999) 111-22-33")
+        _, first_id = self.login_client(name="Alice", phone="+7 (999) 111-22-33")
         second_token, _ = self.login_client(name="Bob", phone="+7 (999) 222-33-44")
 
         response = self.client.patch(
@@ -2625,8 +2635,8 @@ class BookingLogicTests(unittest.TestCase):
                     self.assertEqual(helper_kwargs["period"], period)
 
                     if period == "all":
-                        range_from = datetime.now(timezone.utc).date().replace(day=1)
-                        range_to = datetime.now(timezone.utc).date()
+                        range_from = datetime.now(UTC).date().replace(day=1)
+                        range_to = datetime.now(UTC).date()
                     else:
                         range_from = helper_kwargs["shift_from"]
                         range_to = helper_kwargs["shift_to"]
@@ -2742,7 +2752,7 @@ class BookingLogicTests(unittest.TestCase):
 
     def test_payroll_entry_notifies_worker_and_updates_summary(self) -> None:
         from app.database import SessionLocal
-        from app.models import Notification, StaffUser
+        from app.models import StaffUser
 
         self.disable_owner_two_factor()
         owner_token = self.login_staff("owner", "owner")
@@ -2896,7 +2906,7 @@ class BookingLogicTests(unittest.TestCase):
         )
         self.assertIsNone(entry["entryDate"])
 
-        today = datetime.now().date()
+        today = branch_now().date()
         same_day_from = today.strftime("%Y-%m-%d")
         detail = self.client.get(
             f"/api/owner/workers/w1/salary-detail?period=custom&date_from={same_day_from}&date_to={same_day_from}",
@@ -3069,7 +3079,7 @@ class BookingLogicTests(unittest.TestCase):
 
         # Дата проведения вычисляется ПОСЛЕ запросов — сервер ставил entry_date
         #=date.today() в момент обработки; так гонка на полуночи исключена.
-        today_str = datetime.now().strftime("%d.%m.%Y")
+        today_str = branch_now().strftime("%d.%m.%Y")
 
         month_detail = self.client.get(
             "/api/owner/workers/w1/salary-detail?period=month",
@@ -3205,7 +3215,7 @@ class BookingLogicTests(unittest.TestCase):
             # ????????? ?? ????????? ??????? ???? (??/??, close=21:00):
             # "???????????" ????? ??????? ?? ??????? (inactive) ?
             # ?????? ??????? ??????? ?? ????????? ?????????.
-            _base_day = datetime.strptime(self.next_active_date(), "%d.%m.%Y")
+            _base_day = datetime.strptime(self.next_active_date(), "%d.%m.%Y").replace(tzinfo=branch_now().tzinfo)
             _nd = _base_day
             while True:
                 _nd += timedelta(days=1)
@@ -3376,7 +3386,7 @@ class BookingLogicTests(unittest.TestCase):
         owner_token = self.login_staff("owner", "owner")
         _client_token, client_id = self.login_client(name="Alice", phone="+7 (999) 111-22-33")
 
-        old_date = (datetime.now() - timedelta(days=20)).strftime("%d.%m.%Y")
+        old_date = (branch_now() - timedelta(days=20)).strftime("%d.%m.%Y")
         with SessionLocal() as db:
             booking = Booking(
                 id=f"b-{uuid4()}",
@@ -3395,7 +3405,7 @@ class BookingLogicTests(unittest.TestCase):
                 notes="",
                 car="Lada Vesta",
                 plate="А123ВС",
-                created_at=datetime.now(timezone.utc) - timedelta(days=20),
+                created_at=datetime.now(UTC) - timedelta(days=20),
             )
             db.add(booking)
             db.commit()
@@ -3440,7 +3450,7 @@ class BookingLogicTests(unittest.TestCase):
         self.assertEqual(auth_response.status_code, 200, auth_response.text)
         client_id = auth_response.json()["session"]["actorId"]
 
-        old_date = (datetime.now() - timedelta(days=20)).strftime("%d.%m.%Y")
+        old_date = (branch_now() - timedelta(days=20)).strftime("%d.%m.%Y")
         with SessionLocal() as db:
             booking = Booking(
                 id=f"b-{uuid4()}",
@@ -3459,7 +3469,7 @@ class BookingLogicTests(unittest.TestCase):
                 notes="",
                 car="Lada Vesta",
                 plate="А123ВС",
-                created_at=datetime.now(timezone.utc) - timedelta(days=20),
+                created_at=datetime.now(UTC) - timedelta(days=20),
             )
             db.add(booking)
             db.commit()
@@ -3469,7 +3479,7 @@ class BookingLogicTests(unittest.TestCase):
         def fake_send_message(chat_id: str | int, text: str) -> None:
             sent_messages.append((chat_id, text))
 
-        with patch("app.main.send_telegram_message", side_effect=fake_send_message):
+        with patch.object(telegram_transport(), "send_outbox_message", side_effect=fake_send_message):
             response = self.client.post(
                 "/api/owner/reminders/dispatch",
                 headers=self.auth_headers(owner_token),
@@ -3665,9 +3675,9 @@ class BookingLogicTests(unittest.TestCase):
         self.assertGreater(len(photo_response.content), 0)
 
     def test_bot_can_reject_admin_shift_with_issue_note(self) -> None:
-        from bot import BotRuntime, process_telegram_update
         from app.database import SessionLocal
         from app.models import Notification
+        from bot import BotRuntime, process_telegram_update
 
         self.disable_owner_two_factor()
         self.set_primary_owner_telegram("123123123")
@@ -3703,25 +3713,27 @@ class BookingLogicTests(unittest.TestCase):
             telegram_calls.append((method, payload or {}))
             return {}
 
-        with patch("bot._build_runtime", return_value=BotRuntime(token="t", webapp_url="https://app.example", api_base="https://api.example")):
-            with patch("bot._telegram_call", side_effect=fake_telegram_call):
-                process_telegram_update(
-                    {
-                        "callback_query": {
-                            "id": "cb1",
-                            "data": f"shiftreject:{inspection_id}",
-                            "message": {"chat": {"id": 123123123}},
-                        }
+        with (
+            patch('bot._build_runtime', return_value=BotRuntime(token='t', webapp_url='https://app.example', api_base='https://api.example')),
+            patch('bot._telegram_call', side_effect=fake_telegram_call),
+        ):
+            process_telegram_update(
+                {
+                    "callback_query": {
+                        "id": "cb1",
+                        "data": f"shiftreject:{inspection_id}",
+                        "message": {"chat": {"id": 123123123}},
                     }
-                )
-                process_telegram_update(
-                    {
-                        "message": {
-                            "chat": {"id": 123123123},
-                            "text": "Полы грязные у ворот",
-                        }
+                }
+            )
+            process_telegram_update(
+                {
+                    "message": {
+                        "chat": {"id": 123123123},
+                        "text": "Полы грязные у ворот",
                     }
-                )
+                }
+            )
 
         with SessionLocal() as db:
             notifications = db.scalars(
@@ -3733,7 +3745,6 @@ class BookingLogicTests(unittest.TestCase):
 
     def test_admin_mark_read_all_affects_only_admin_notifications(self) -> None:
         admin_token = self.login_staff("admin", "admin")
-        owner_token = self.login_staff("owner", "owner") if False else None
         first_client_token, first_client_id = self.login_client(name="Alice", phone="+7 (999) 111-22-33")
 
         admin_notification = self.client.post(
@@ -4463,7 +4474,7 @@ class BookingLogicTests(unittest.TestCase):
         self.assertTrue(notifications[first_notification.json()["id"]]["read"])
         self.assertTrue(notifications[second_notification.json()["id"]]["read"])
 
-    def test_deleting_client_removes_related_bookings_and_sessions(self) -> None:
+    def test_deleting_client_with_history_preserves_bookings_and_sessions(self) -> None:
         admin_token = self.login_staff("admin", "admin")
         client_token, client_id = self.login_client(name="Alice", phone="+7 (999) 111-22-33")
         create_response = self.client.post(
@@ -4491,14 +4502,22 @@ class BookingLogicTests(unittest.TestCase):
         booking_id = create_response.json()["id"]
 
         delete_response = self.client.delete(f"/api/clients/{client_id}", headers=self.auth_headers(admin_token))
-        self.assertEqual(delete_response.status_code, 200, delete_response.text)
+        self.assertEqual(delete_response.status_code, 409, delete_response.text)
 
         client_session = self.client.get("/api/auth/session", headers=self.auth_headers(client_token))
-        self.assertEqual(client_session.status_code, 401, client_session.text)
-
+        self.assertEqual(client_session.status_code, 200, client_session.text)
         admin_bootstrap = self.client.get("/api/auth/session", headers=self.auth_headers(admin_token))
         self.assertEqual(admin_bootstrap.status_code, 200, admin_bootstrap.text)
-        self.assertFalse(any(item["id"] == booking_id for item in admin_bootstrap.json()["bookings"]))
+        self.assertTrue(any(item["id"] == booking_id for item in admin_bootstrap.json()["bookings"]))
+        self.assertTrue(any(item["id"] == client_id for item in admin_bootstrap.json()["clients"]))
+
+    def test_deleting_empty_client_revokes_session(self) -> None:
+        admin_token = self.login_staff("admin", "admin")
+        client_token, client_id = self.login_client(name="Alice", phone="+7 (999) 111-22-33")
+        response = self.client.delete(f"/api/clients/{client_id}", headers=self.auth_headers(admin_token))
+        self.assertEqual(response.status_code, 200, response.text)
+        client_session = self.client.get("/api/auth/session", headers=self.auth_headers(client_token))
+        self.assertEqual(client_session.status_code, 401, client_session.text)
 
     def test_worker_cannot_message_client_from_only_completed_booking(self) -> None:
         admin_token = self.login_staff("admin", "admin")
@@ -4722,63 +4741,44 @@ class BookingLogicTests(unittest.TestCase):
         self.assertEqual(admin_relogin.status_code, 401, admin_relogin.text)
 
     def test_normalize_service_and_box_resources_handles_legacy_null_box_fields(self) -> None:
-        from app.main import DETAILING_BOX_NAME, WASH_BOX_NAMES, _normalize_service_and_box_resources
-        from app.models import Box, Service
+        from sqlalchemy import MetaData, create_engine
+        from sqlalchemy.orm import Session
 
-        class FakeScalarResult:
-            def __init__(self, items: list[object]) -> None:
-                self._items = items
+        from app.main import (
+            DETAILING_BOX_NAMES,
+            WASH_BOX_NAMES,
+            _normalize_service_and_box_resources,
+        )
+        from app.models import Box
 
-            def all(self) -> list[object]:
-                return self._items
+        # Старая схема разрешала NULL. Проверяем реальную выборку SQLAlchemy,
+        # flush и результат повторного запуска в независимой сессии.
+        engine = create_engine("sqlite:///:memory:")
+        self.addCleanup(engine.dispose)
+        legacy = Box.__table__.to_metadata(MetaData())
+        legacy.c.name.nullable = True
+        legacy.c.description.nullable = True
+        legacy.create(engine)
+        with engine.begin() as conn:
+            conn.execute(legacy.insert(), [
+                {"id": "legacy-wash", "name": None, "resource_group": "wash",
+                 "price_per_hour": 500, "active": True, "description": None},
+                {"id": "legacy-detail", "name": None, "resource_group": "detailing",
+                 "price_per_hour": 700, "active": True, "description": None},
+            ])
 
-        class FakeSession:
-            def __init__(self, services: list[Service], boxes: list[Box]) -> None:
-                self.services = services
-                self.boxes = boxes
-                self.flushed = False
-
-            def scalars(self, statement):
-                entity = statement.column_descriptions[0]["entity"]
-                if entity is Service:
-                    return FakeScalarResult(self.services)
-                if entity is Box:
-                    return FakeScalarResult(self.boxes)
-                raise AssertionError(f"Unexpected entity: {entity}")
-
-            def add(self, _item: object) -> None:
-                return None
-
-            def flush(self) -> None:
-                self.flushed = True
-
-        legacy_boxes = [
-            Box(
-                id="legacy-wash",
-                name=None,
-                resource_group="wash",
-                price_per_hour=500,
-                active=True,
-                description=None,
-            ),
-            Box(
-                id="legacy-detail",
-                name=None,
-                resource_group="detailing",
-                price_per_hour=700,
-                active=True,
-                description=None,
-            ),
-        ]
-        fake_db = FakeSession([], legacy_boxes)
-
-        _normalize_service_and_box_resources(fake_db)
-
-        self.assertTrue(fake_db.flushed)
-        self.assertEqual(legacy_boxes[0].name, WASH_BOX_NAMES[0])
-        self.assertEqual(legacy_boxes[1].name, DETAILING_BOX_NAME)
-        self.assertEqual(legacy_boxes[1].description, "Отдельное помещение для детейлинга")
-        self.assertGreaterEqual(len(fake_db.boxes), 3)
+        for _ in range(2):
+            with Session(engine, autoflush=False) as db, db.begin():
+                _normalize_service_and_box_resources(db)
+                self.assertFalse(db.new)
+                self.assertFalse(db.dirty)
+            with Session(engine) as db:
+                boxes = {box.id: box for box in db.scalars(select(Box))}
+                self.assertEqual(len(boxes), len(DETAILING_BOX_NAMES) + len(WASH_BOX_NAMES))
+                self.assertEqual(boxes["legacy-wash"].name, WASH_BOX_NAMES[0])
+                self.assertEqual(boxes["legacy-detail"].name, DETAILING_BOX_NAMES[0])
+                self.assertEqual(boxes["legacy-detail"].description, "Отдельное помещение для детейлинга")
+                self.assertEqual({box.name for box in boxes.values()}, {*WASH_BOX_NAMES, *DETAILING_BOX_NAMES})
 
 
 if __name__ == "__main__":

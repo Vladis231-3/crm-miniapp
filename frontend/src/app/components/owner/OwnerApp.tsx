@@ -14,8 +14,11 @@ import { DEBT_REPAYMENT_NOTE, piggyDepositLabel, piggyTransactionLabel } from '.
 import { hasMissingPiggyBookings, needsEarlierBookings, needsStatusHistory, revenueDay } from './bookingHistory';
 import { buildWeeklyReport, summarizeBookings } from './bookingMetrics';
 import { availableMaterials } from '../../utils/availableMaterials';
+import { DeliveryStatus } from './DeliveryStatus';
+import { ContactInbox } from './ContactInbox';
 import { financePath, useFinanceQuery } from '../../hooks/useFinanceQuery';
 import { useApp, type AdditionalService, type AdminShiftInspection, type Booking, type BookingStatus, type EmployeeSetting, type Expense, type Income, type OwnerDatabaseResetPreview, type OwnerExportParams, type PayrollEntry, type RegisteredClient, type Role, type ScheduleDay, type Service, type ShiftChecklist, type Worker } from '../../context/AppContext';
+import { ClientDirectoryNotice } from '../shared/ClientDirectoryNotice';
 import { BookingSearchField } from '../shared/BookingSearchField';
 import { searchBookings } from '../../utils/bookingSearch';
 import { ServiceSearchSelect } from '../shared/ServiceSearchSelect';
@@ -356,6 +359,8 @@ interface MoneyFlowResponse {
 }
 
 interface OwnerProfitShareItem {
+  payoutId?: string | null;
+  paidAt?: string | null;
   id: string; bookingId: string; service: string; clientName: string; clientPhone: string;
   date: string; time: string; price: number; amount: number; status: string;
   workerName: string; car: string; plate: string;
@@ -462,16 +467,12 @@ interface WalletData {
 }
 
 const EXPENSE_CATEGORIES = ['Автомойка', 'Детейлинг', 'Расходные материалы', 'Аренда', 'Коммунальные', 'Зарплаты', 'Оборудование', 'Прочее'];
-const NOTIF_CHANNEL_ROWS: { key: 'telegramBot' | 'emailReports' | 'smsReminders'; label: string; desc: string }[] = [
-  { key: 'telegramBot', label: 'Telegram Bot', desc: '@atmosfera_bot' },
-  { key: 'emailReports', label: 'Email отчёты', desc: 'owner@atmosfera.ru' },
-  { key: 'smsReminders', label: 'SMS напоминания', desc: 'Для клиентов' },
-];
-const NOTIF_REPORT_ROWS: { key: 'lowStock' | 'dailyReport' | 'weeklyReport'; label: string; desc: string }[] = [
-  { key: 'lowStock', label: 'Низкий остаток склада', desc: 'При снижении до 5 единиц' },
-  { key: 'dailyReport', label: 'Ежедневный отчёт', desc: 'В 21:00 каждый день' },
-  { key: 'weeklyReport', label: 'Еженедельный отчёт', desc: 'По понедельникам в 9:00' },
-];
+const NOTIF_CHANNEL_ROWS = [
+  { key: 'telegramBot', label: 'Telegram', desc: 'Напоминания, отчёты и заявки с сайта' },
+] as const;
+const NOTIF_REPORT_ROWS = [
+  { key: 'dailyReport', label: 'Ежедневный отчёт', desc: 'За прошедший день, по расписанию сервера' },
+] as const;
 const STOCK_UNITS = ['л', 'кг', 'шт', 'фл', 'м', 'п.м', 'уп'];
 const SERVICE_TYPE_OPTIONS = [
   { value: 'Мойка', label: 'Мойка', resourceGroup: 'wash' },
@@ -993,6 +994,8 @@ export function OwnerApp() {
     bookingHistoryFrom,
     schedule,
     clients,
+    clientCount,
+    clientsDeferred,
     expenses,
     addExpense,
     incomes,
@@ -1012,7 +1015,7 @@ export function OwnerApp() {
     removeBookingAdditionalService,
     addClient,
     deleteClient,
-    addNotification,    penalties,
+    penalties,
     addPenalty,
     revokePenalty,
     revokeAllPenalties,
@@ -1318,7 +1321,6 @@ export function OwnerApp() {
 
   // Bookings history state
   const [historyItems, setHistoryItems] = useState<BookingHistoryItem[]>([]);
-  const [historyTotals, setHistoryTotals] = useState<BookingHistoryTotals | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyPeriod, setHistoryPeriod] = useState<'day' | 'week' | 'month' | 'all' | 'custom'>('month');
   const [historyDateFrom, setHistoryDateFrom] = useState('');
@@ -1330,6 +1332,8 @@ export function OwnerApp() {
   const [splitDetail, setSplitDetail] = useState<MoneySplitDetail | null>(null);
   const [splitLoading, setSplitLoading] = useState(false);
   const [splitSaving, setSplitSaving] = useState(false);
+  const [splitError, setSplitError] = useState('');
+  const splitRequestId = useRef(0);
   const [splitWorkersDraft, setSplitWorkersDraft] = useState<MoneySplitWorkerItem[]>([]);
   const [splitMaterialsDraft, setSplitMaterialsDraft] = useState('');
   const [splitPiggyDraft, setSplitPiggyDraft] = useState('');
@@ -1339,8 +1343,6 @@ export function OwnerApp() {
   const [archiveBookingQuery, setArchiveBookingQuery] = useState('');
   const [calendarBookingQuery, setCalendarBookingQuery] = useState('');
   const [todayBookingQuery, setTodayBookingQuery] = useState('');
-  const [archiveData, setArchiveData] = useState<ArchiveResponse | null>(null);
-  const [archiveLoading, setArchiveLoading] = useState(false);
   const [archivePeriod, setArchivePeriod] = useState<'day' | 'week' | 'month' | 'year' | 'all' | 'custom'>('month');
   const [archiveDateFrom, setArchiveDateFrom] = useState('');
   const [archiveDateTo, setArchiveDateTo] = useState('');
@@ -1352,8 +1354,6 @@ export function OwnerApp() {
   const [archiveHighlight, setArchiveHighlight] = useState<ArchiveHighlight | null>(null);
 
   // Money flow state (движение денег)
-  const [moneyFlowData, setMoneyFlowData] = useState<MoneyFlowResponse | null>(null);
-  const [moneyFlowLoading, setMoneyFlowLoading] = useState(false);
   const [moneyFlowPeriod, setMoneyFlowPeriod] = useState<'day' | 'week' | 'month' | 'year' | 'all' | 'custom'>('month');
   const [moneyFlowDateFrom, setMoneyFlowDateFrom] = useState('');
   const [moneyFlowDateTo, setMoneyFlowDateTo] = useState('');
@@ -1451,8 +1451,8 @@ export function OwnerApp() {
   type PreviewSlot = { key: string; data: CanonicalSplitPreview } | null;
   const [canonicalPreview, setCanonicalPreview] = useState<PreviewSlot>(null);
   const [simResult, setSimResult] = useState<PreviewSlot>(null);
-  const previewDraftRef = useRef<{ key: string; body: unknown } | null>(null);
-  const simDraftRef = useRef<{ key: string; body: unknown } | null>(null);
+  const previewDraftRef = useRef<{ key: string; body: object } | null>(null);
+  const simDraftRef = useRef<{ key: string; body: object } | null>(null);
   // Симулятор «что если»: пусто = как в услуге.
   const [simPrice, setSimPrice] = useState('');
   const [simPercent, setSimPercent] = useState('');
@@ -1474,7 +1474,7 @@ export function OwnerApp() {
     setSimDops(p => p.map(r => (r.key === key ? { ...r, ...patch } : r)));
   const removeSimDop = (key: string) => setSimDops(p => p.filter(r => r.key !== key));
   useEffect(() => {
-    const jobs: Array<{ key: string; body: unknown; cur: PreviewSlot; apply: (d: CanonicalSplitPreview) => void; live: () => { key: string; body: unknown } | null }> = [];
+    const jobs: Array<{ key: string; body: object; cur: PreviewSlot; apply: (d: CanonicalSplitPreview) => void; live: () => { key: string; body: object } | null }> = [];
     const pd = previewDraftRef.current;
     if (pd && (!canonicalPreview || canonicalPreview.key !== pd.key)) {
       jobs.push({ key: pd.key, body: pd.body, cur: canonicalPreview, live: () => previewDraftRef.current,
@@ -1542,9 +1542,10 @@ export function OwnerApp() {
   const [ownerNewBookingMaterials, setOwnerNewBookingMaterials] = useState<{ stockItemId?: string; name: string; qty: number | string; unit: string; unitPrice: number }[]>([]);
   const [showOwnerMaterialPicker, setShowOwnerMaterialPicker] = useState(false);
   const [ownerMaterialPickerCategory, setOwnerMaterialPickerCategory] = useState<string | null>(null);
+  const [creatingBooking, setCreatingBooking] = useState(false);
   const [ownerNewBookingSaving, setOwnerNewBookingSaving] = useState(false);
   const [ownerNewBookingErrors, setOwnerNewBookingErrors] = useState<{ clientName?: string; clientPhone?: string; car?: string; plate?: string; date?: string; time?: string; general?: string }>({});
-  const [ownerNewBookingSaveSuccess, setOwnerNewBookingSaveSuccess] = useState<'notify' | 'silent' | null>(null);
+  const [ownerNewBookingSaveSuccess, setOwnerNewBookingSaveSuccess] = useState<Pick<Booking, 'status' | 'price' | 'paymentSettled'> | null>(null);
 
   // Owner booking detail edit state
   const [ownerBookingEditMode, setOwnerBookingEditMode] = useState<null | 'status' | 'price' | 'workers' | 'datetime' | 'full' | 'materials'>(null);
@@ -2019,14 +2020,14 @@ export function OwnerApp() {
   }, [selectedCalendarDate, todayLabel]);
   useEffect(() => {
     if (page === 'stock') {
-      void listShiftChecklists().then(setShiftChecklists);
+      void listShiftChecklists().then(setShiftChecklists).catch(() => setBottomToast('Не удалось загрузить смены'));
       if (isAccountant) {
         setAdminShiftInspections([]);
       } else {
-        void listAdminShiftInspections().then(setAdminShiftInspections);
+        void listAdminShiftInspections().then(setAdminShiftInspections).catch(() => setBottomToast('Не удалось загрузить проверки смен'));
       }
     }
-  }, [isAccountant, page]);
+  }, [isAccountant, page, listAdminShiftInspections, listShiftChecklists]);
   useEffect(() => {
     if (isAccountant && page === 'settings') {
       setPage('payroll');
@@ -2035,9 +2036,9 @@ export function OwnerApp() {
   }, [isAccountant, page]);
   useEffect(() => {
     if (page === 'settings' && settingsSection === 'shift' && !isAccountant) {
-      void listAdminShiftInspections().then(setAdminShiftInspections);
+      void listAdminShiftInspections().then(setAdminShiftInspections).catch(() => setBottomToast('Не удалось загрузить проверки смен'));
     }
-  }, [isAccountant, page, settingsSection]);
+  }, [isAccountant, page, settingsSection, listAdminShiftInspections]);
 
   const handleOpenShiftForMasters = async () => {
     setShiftOpenError(null);
@@ -2068,7 +2069,11 @@ export function OwnerApp() {
     [notifications, financeNotificationRole]);
   const unreadCount = useMemo(() => ownerNotifications.filter(n => !n.read).length, [ownerNotifications]);
   const dashboardOpen = page === 'dashboard';
-  const reportsOpen = page === 'reports' && !bookingHistoryFrom;
+  const reportsOpen = page === 'reports' && !bookingHistoryFrom && !clientsDeferred;
+  const waitingForDirectory = clientsDeferred && (
+    showCreateBooking || showOwnerNewBooking || page === 'reports'
+    || (!isAccountant && page === 'settings' && (settingsSection === 'clients' || settingsSection === 'deposit'))
+  );
   const shiftOpen = page === 'settings' && settingsSection === 'shift' && !isAccountant;
   const showWeeklyTotals = dashboardOpen || reportsOpen || showFinancePanel || (page === 'settings' && settingsSection === 'finance');
   const todayBookings = useMemo(() => dashboardOpen || shiftOpen
@@ -2121,7 +2126,7 @@ export function OwnerApp() {
   const dayLabel = formatDate(now);
   const cancelStatsFrom = useMemo(() => {
     if (!dashboardOpen) return null;
-    const from = new Date();
+    const from = parseFlexibleDate(dayLabel) ?? new Date();
     from.setHours(0, 0, 0, 0);
     from.setDate(from.getDate() - 29);
     return from.getTime();
@@ -2200,6 +2205,14 @@ export function OwnerApp() {
     { label: 'Удалятся уведомления', value: resetPreview.notificationsDeleted },
     { label: 'Удалятся позиции склада', value: resetPreview.stockItemsDeleted },
     { label: 'Удалятся расходы', value: resetPreview.expensesDeleted },
+    { label: 'Обновления бота', value: resetPreview.tableCounts?.polling_updates ?? 0 },
+    { label: 'Заявки с сайта', value: resetPreview.tableCounts?.contact_requests ?? 0 },
+    { label: 'Удалятся доходы', value: resetPreview.tableCounts?.incomes ?? 0 },
+    { label: 'Операции депозитов', value: resetPreview.tableCounts?.deposit_transactions ?? 0 },
+    { label: 'Месяцы депозитов', value: resetPreview.tableCounts?.deposit_months ?? 0 },
+    { label: 'Операции копилки', value: resetPreview.tableCounts?.piggy_bank_transactions ?? 0 },
+    { label: 'Строки расчётов', value: resetPreview.tableCounts?.payroll_entries ?? 0 },
+    { label: 'Задания очереди', value: resetPreview.tableCounts?.outbox ?? 0 },
     { label: 'Удалятся жалобы', value: resetPreview.penaltiesDeleted },
     { label: 'Сбросятся услуги', value: resetPreview.servicesReset },
     { label: 'Сбросятся боксы', value: resetPreview.boxesReset },
@@ -2641,14 +2654,6 @@ export function OwnerApp() {
     return params;
   }, [historyPeriodDates]);
 
-  const fetchHistoryTotals = useCallback(async () => {
-    try {
-      setHistoryTotals(await apiRequest<BookingHistoryTotals>(`/api/owner/bookings-history/totals?${historyPeriodParams()}`));
-    } catch {
-      setHistoryTotals(null);
-    }
-  }, [historyPeriodParams]);
-
   const fetchBookingsHistory = useCallback(async () => {
     const requestId = ++historyRequestId.current;
     setHistoryLoading(true);
@@ -2673,16 +2678,17 @@ export function OwnerApp() {
   useEffect(() => {
     if (!historyListOpen) return;
     setHistoryLoading(true);
+    const requests = historyRequestId;
     const timer = setTimeout(() => void fetchBookingsHistory(), historyQuery.trim() ? 250 : 0);
     return () => {
       clearTimeout(timer);
-      historyRequestId.current++;
+      requests.current++;
     };
   }, [historyListOpen, fetchBookingsHistory, historyQuery]);
 
-  useEffect(() => {
-    if (historyListOpen) void fetchHistoryTotals();
-  }, [historyListOpen, fetchHistoryTotals]);
+  const { data: historyTotals, error: historyTotalsError, reload: reloadHistoryTotals } =
+    useFinanceQuery<BookingHistoryTotals>(historyListOpen
+      ? `/api/owner/bookings-history/totals?${historyPeriodParams()}` : null);
 
   const archivePeriodDates = () => {
     const today = new Date();
@@ -2727,30 +2733,12 @@ export function OwnerApp() {
     return weeks;
   };
 
-  const fetchArchive = useCallback(async () => {
-    setArchiveLoading(true);
-    try {
-      const params = new URLSearchParams();
-      const { dateFrom, dateTo } = archivePeriodDates();
-      if (dateFrom) params.set('date_from', dateFrom);
-      if (dateTo) params.set('date_to', dateTo);
-      const data = await apiRequest<ArchiveResponse>(`/api/owner/archive?${params.toString()}`);
-      setArchiveData(data);
-    } catch (error) {
-      setBottomToast(error instanceof Error ? error.message : 'Не удалось загрузить архив');
-      setTimeout(() => setBottomToast(null), 4000);
-    } finally {
-      setArchiveLoading(false);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [archivePeriod, archiveDateFrom, archiveDateTo]);
-
-  useEffect(() => {
-    if (page === 'settings' && settingsSection === 'archive' && !selectedHistoryBookingId) {
-      void fetchArchive();
-
-    }
-  }, [page, settingsSection, selectedHistoryBookingId, fetchArchive]);
+  const archiveRange = archivePeriodDates();
+  const archivePath = page === 'settings' && settingsSection === 'archive' && !selectedHistoryBookingId
+    ? financePath('/api/owner/archive', archiveRange.dateFrom, archiveRange.dateTo)
+    : null;
+  const { data: archiveData, loading: archiveLoading, error: archiveError, reload: fetchArchive } =
+    useFinanceQuery<ArchiveResponse>(archivePath);
 
   // ── Money flow: движение денег ──
   const moneyFlowPeriodDates = () => {
@@ -2777,30 +2765,13 @@ export function OwnerApp() {
     return { dateFrom: '', dateTo: '' };
   };
 
-  const fetchMoneyFlow = useCallback(async () => {
-    setMoneyFlowLoading(true);
-    try {
-      const params = new URLSearchParams();
-      const { dateFrom, dateTo } = moneyFlowPeriodDates();
-      if (dateFrom) params.set('date_from', dateFrom);
-      if (dateTo) params.set('date_to', dateTo);
-      const data = await apiRequest<MoneyFlowResponse>(`/api/owner/money-flow?${params.toString()}`);
-      setMoneyFlowData(data);
-      setExpandedFlowIds(new Set());
-    } catch (error) {
-      setBottomToast(error instanceof Error ? error.message : 'Не удалось загрузить движение денег');
-      setTimeout(() => setBottomToast(null), 4000);
-    } finally {
-      setMoneyFlowLoading(false);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [moneyFlowPeriod, moneyFlowDateFrom, moneyFlowDateTo]);
-
-  useEffect(() => {
-    if (page === 'settings' && settingsSection === 'money-flow' && !selectedHistoryBookingId) {
-      void fetchMoneyFlow();
-    }
-  }, [page, settingsSection, selectedHistoryBookingId, fetchMoneyFlow]);
+  const flowRange = moneyFlowPeriodDates();
+  const flowPath = page === 'settings' && settingsSection === 'money-flow' && !selectedHistoryBookingId
+    ? financePath('/api/owner/money-flow', flowRange.dateFrom, flowRange.dateTo)
+    : null;
+  const { data: moneyFlowData, loading: moneyFlowLoading, error: moneyFlowError, reload: fetchMoneyFlow } =
+    useFinanceQuery<MoneyFlowResponse>(flowPath);
+  useEffect(() => { setExpandedFlowIds(new Set()); }, [flowPath]);
 
   const toggleFlowExpanded = (id: string) => {
     setExpandedFlowIds(prev => {
@@ -2826,7 +2797,6 @@ export function OwnerApp() {
       document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }, 250);
     return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [archiveHighlight]);
 
   const currentNavRange = () => {
@@ -2919,38 +2889,41 @@ export function OwnerApp() {
     }
   };
 
-  const loadSplitDetail = useCallback(async (bookingId: string) => {
+  const applySplit = (detail: MoneySplitDetail) => {
+    setSplitDetail(detail);
+    setSplitWorkersDraft(detail.workers.map(w => ({ ...w, overrideEarned: w.overrideEarned ?? null })));
+    setSplitMaterialsDraft(detail.materialsCostOverride == null ? '' : String(detail.materialsCostOverride));
+    setSplitPiggyDraft(piggyDepositDraft(detail));
+    setSplitOwnersDraft(editableOwnerShares(detail.ownerShares));
+    setSplitError('');
+  };
+
+  const openHistoryBooking = async (bookingId: string) => {
+    const requestId = ++splitRequestId.current;
+    setSelectedHistoryBookingId(bookingId);
+    setSplitDetail(null);
     setSplitLoading(true);
     try {
       const detail = await apiRequest<MoneySplitDetail>(`/api/owner/bookings/${bookingId}/money-split`);
-      setSplitDetail(detail);
-      setSplitWorkersDraft(detail.workers.map(w => ({ ...w, overrideEarned: w.overrideEarned ?? null })));
-      setSplitMaterialsDraft(detail.materialsCostOverride !== null && detail.materialsCostOverride !== undefined
-        ? String(detail.materialsCostOverride)
-        : '');
-      setSplitPiggyDraft(piggyDepositDraft(detail));
-      setSplitOwnersDraft(editableOwnerShares(detail.ownerShares));
+      if (requestId !== splitRequestId.current) return;
+      if (detail.id !== bookingId) throw new Error('Проверьте выбранную запись и повторите загрузку');
+      applySplit(detail);
     } catch (error) {
+      if (requestId !== splitRequestId.current) return;
       setBottomToast(error instanceof Error ? error.message : 'Не удалось загрузить распределение');
       setTimeout(() => setBottomToast(null), 4000);
       setSelectedHistoryBookingId(null);
     } finally {
-      setSplitLoading(false);
+      if (requestId === splitRequestId.current) setSplitLoading(false);
     }
-  }, []);
-
-  const openHistoryBooking = (bookingId: string) => {
-    setSelectedHistoryBookingId(bookingId);
-    setSplitDetail(null);
-    void loadSplitDetail(bookingId);
   };
 
   // Движение денег в карточке записи (для копилки и остальных мест).
   // Грузим money-split при открытии модалки, чтобы рядом с карточкой услуги
   // было видно распределение: материалы → мастера (+доп) → копилка (по банкам) → владельцы.
   useEffect(() => {
-    if (!showBookingDetail || !selectedBooking) return;
-    const bookingId = selectedBooking.id;
+    const bookingId = selectedBooking?.id;
+    if (!showBookingDetail || !bookingId) return;
     setPiggyBookingSplit(null);
     setPiggyBookingSplitLoading(true);
     let cancelled = false;
@@ -2968,68 +2941,42 @@ export function OwnerApp() {
   }, [showBookingDetail, selectedBooking?.id]);
 
   const closeHistoryBooking = () => {
+    if (splitSaving) return;
+    ++splitRequestId.current;
     setSelectedHistoryBookingId(null);
     setSplitDetail(null);
     setArchiveHighlight(null);
   };
 
-  const handleSaveMoneySplit = async () => {
-    if (!splitDetail) return;
+  const saveMoneySplit = async (reset = false) => {
+    if (!splitDetail || splitDetail.id !== selectedHistoryBookingId || splitSaving) return;
+    const requestId = ++splitRequestId.current;
     setSplitSaving(true);
+    setSplitError('');
     try {
       const updated = await apiRequest<MoneySplitDetail>(`/api/owner/bookings/${splitDetail.id}/money-split`, {
         method: 'PUT',
         body: {
           workers: splitWorkersDraft.map(w => ({
             linkId: w.linkId,
-            overrideEarned: w.overrideEarned !== null && w.overrideEarned !== undefined ? Math.round(w.overrideEarned) : null,
+            overrideEarned: reset || w.overrideEarned == null ? null : Math.round(w.overrideEarned),
           })),
-          materialsCost: splitMaterialsDraft.trim() === '' ? null : Math.round(Number(splitMaterialsDraft) || 0),
-          piggyDeposit: splitPiggyDraft.trim() === '' ? null : Math.round(Number(splitPiggyDraft) || 0),
-          owners: splitOwnersDraft.map(o => ({ ownerId: o.ownerId, amount: Number(o.amount) })),
+          materialsCost: reset || !splitMaterialsDraft.trim() ? null : Math.round(Number(splitMaterialsDraft)),
+          piggyDeposit: reset || !splitDetail.paymentSettled || splitDetail.paymentType === 'credit' || !splitPiggyDraft.trim()
+            ? null : Math.round(Number(splitPiggyDraft)),
+          owners: reset ? [] : splitOwnersDraft.map(o => ({ ownerId: o.ownerId, amount: Number(o.amount) })),
         },
       });
-      setSplitDetail(updated);
-      setSplitWorkersDraft(updated.workers.map(w => ({ ...w, overrideEarned: w.overrideEarned ?? null })));
-      setSplitMaterialsDraft(updated.materialsCostOverride !== null && updated.materialsCostOverride !== undefined
-        ? String(updated.materialsCostOverride)
-        : '');
-      setSplitPiggyDraft(piggyDepositDraft(updated));
-      setSplitOwnersDraft(editableOwnerShares(updated.ownerShares));
-      setBottomToast('Распределение сохранено');
+      if (requestId !== splitRequestId.current) return;
+      if (updated.id !== splitDetail.id) throw new Error('Проверьте выбранную запись и повторите загрузку');
+      applySplit(updated);
+      setBottomToast(reset ? 'Сброшено к автоматическому расчёту' : 'Распределение сохранено');
       setTimeout(() => setBottomToast(null), 3000);
-      void fetchBookingsHistory();
-      void fetchHistoryTotals();
       reloadBudgetAfterTransaction();
     } catch (error) {
-      setBottomToast(error instanceof Error ? error.message : 'Не удалось сохранить распределение');
-      setTimeout(() => setBottomToast(null), 4000);
-    } finally {
-      setSplitSaving(false);
-    }
-  };
-
-  const handleResetMoneySplit = async () => {
-    if (!splitDetail) return;
-    setSplitSaving(true);
-    try {
-      const updated = await apiRequest<MoneySplitDetail>(`/api/owner/bookings/${splitDetail.id}/money-split`, {
-        method: 'PUT',
-        body: { workers: splitDetail.workers.map(w => ({ linkId: w.linkId, overrideEarned: null })), materialsCost: null, piggyDeposit: null, owners: [] },
-      });
-      setSplitDetail(updated);
-      setSplitWorkersDraft(updated.workers.map(w => ({ ...w, overrideEarned: null })));
-      setSplitMaterialsDraft('');
-      setSplitPiggyDraft('');
-      setSplitOwnersDraft(editableOwnerShares(updated.ownerShares));
-      setBottomToast('Сброшено к автоматическому расчёту');
-      setTimeout(() => setBottomToast(null), 3000);
-      void fetchBookingsHistory();
-      void fetchHistoryTotals();
-      reloadBudgetAfterTransaction();
-    } catch (error) {
-      setBottomToast(error instanceof Error ? error.message : 'Не удалось сбросить распределение');
-      setTimeout(() => setBottomToast(null), 4000);
+      if (requestId === splitRequestId.current) {
+        setSplitError(error instanceof Error ? error.message : 'Не удалось сохранить распределение');
+      }
     } finally {
       setSplitSaving(false);
     }
@@ -3287,20 +3234,17 @@ export function OwnerApp() {
 
       try {
         const delivery = await sendOwnerExportToTelegram(kind, params);
-        subtitle = `${subtitle} и отправлен в Telegram`;
-        setBottomToast(delivery.message);
-        setTimeout(() => setBottomToast(null), 5000);
+        subtitle = `${subtitle}. ${delivery.message}`;
       } catch (deliveryError) {
         const deliveryMessage = deliveryError instanceof Error ? deliveryError.message : 'Не удалось отправить файл в Telegram';
-        setBottomToast(`${labels[kind].noun} скачан, но отправка в Telegram не удалась: ${deliveryMessage}`);
-        setTimeout(() => setBottomToast(null), 5000);
+        subtitle = `${subtitle}. ${deliveryMessage}`;
       }
 
       setExportSuccess({
         title: `${labels[kind].noun} экспортирован`,
         subtitle,
       });
-      setTimeout(() => setExportSuccess(null), 3200);
+      setTimeout(() => setExportSuccess(null), 5200);
     } catch (nextError) {
       const message = nextError instanceof Error ? nextError.message : 'Не удалось сформировать экспорт';
       setBottomToast(message);
@@ -3388,7 +3332,7 @@ export function OwnerApp() {
   };
 
   const handleDeleteSettingsClient = async (clientId: string, clientName: string) => {
-    const confirmed = window.confirm(`Удалить клиента "${clientName}"? Профиль и доступ в Mini App будут удалены, история записей останется.`);
+    const confirmed = window.confirm(`Удалить клиента "${clientName}"? Можно удалить только профиль без записей, долга и депозита. Доступ в Mini App будет закрыт.`);
     if (!confirmed) return;
     try {
       await deleteClient(clientId);
@@ -3712,7 +3656,7 @@ export function OwnerApp() {
       setSendingReminders(true);
       const response = await dispatchOwnerReminders({ targetDate: tomorrowLabel, force: true });
       setBottomToast(
-        `${response.message} Клиентам: ${response.clientReminders}, мастерам: ${response.workerReminders}, Telegram: ${response.telegramDelivered}.`,
+        `${response.message} Клиентам: ${response.clientReminders}, мастерам: ${response.workerReminders}, Доставлено в Telegram: ${response.telegramDelivered}, в очереди: ${response.telegramQueued ?? 0}, не доставлено: ${response.telegramFailed ?? 0}.`,
       );
       setTimeout(() => setBottomToast(null), 5000);
     } catch (error) {
@@ -3887,9 +3831,9 @@ export function OwnerApp() {
     return vehicles.find((vehicle) => vehicle.isMain) ?? vehicles[0];
   };
   const ownerNewBookingClient = useMemo(() => findBookingClient(clients, ownerNewBookingForm),
-    [clients, ownerNewBookingForm.clientId, ownerNewBookingForm.clientPhone, ownerNewBookingForm.plate, ownerNewBookingForm.plateType]);
+    [clients, ownerNewBookingForm]);
   const bookingFormClient = useMemo(() => findBookingClient(clients, bookingForm),
-    [clients, bookingForm.clientId, bookingForm.clientPhone, bookingForm.plate, bookingForm.plateType]);
+    [clients, bookingForm]);
   const ownerNewBookingNote = resolveBookingNote(ownerNewBookingClient, ownerNewBookingForm.noteEdit);
   const bookingFormNote = resolveBookingNote(bookingFormClient, bookingForm.noteEdit);
   const ownerNewBookingClientVehicles = ownerNewBookingForm.clientId ? ownerClientVehicles(ownerNewBookingClient) : [];
@@ -3935,7 +3879,9 @@ export function OwnerApp() {
       setCreateClientForm({ name: '', phone: '', car: '', plate: '', plateType: 'russian', notes: '', referralSource: '' });
       setCreateClientErrors({});
       setShowCreateClient(false);
-      setBottomToast('Клиент создан. Можно добавить прошлую запись в его историю.');
+      setBottomToast(clients.some(client => client.id === created.id && client.archivedAt)
+        ? 'Клиент уже был в архиве. Восстановили прежнюю карточку без изменений.'
+        : 'Клиент создан. Можно добавить прошлую запись в его историю.');
       setTimeout(() => setBottomToast(null), 3500);
       openBookingForClient(created);
     } catch (error) {
@@ -3948,6 +3894,7 @@ export function OwnerApp() {
   };
 
   const handleCreateBooking = async () => {
+    if (creatingBooking) return;
     const svc = services.find((service) => service.id === bookingForm.service);
     const clientName = normalizePersonName(bookingForm.clientName);
     const clientPhone = bookingForm.clientPhone.trim();
@@ -3964,7 +3911,7 @@ export function OwnerApp() {
       setTimeout(() => setBottomToast(null), 3000);
       return;
     }
-    if (requiresScheduledSlot && !bookingForm.date.trim()) {
+    if ((requiresScheduledSlot || bookingForm.status === 'completed') && !bookingForm.date.trim()) {
       setBottomToast('Укажите дату записи');
       setTimeout(() => setBottomToast(null), 3000);
       return;
@@ -3999,6 +3946,7 @@ export function OwnerApp() {
     const withoutMasterReminder = !bookingForm.isOutsource && Boolean(bookingForm.service) && selectedWorkers.length === 0;
 
     try {
+      setCreatingBooking(true);
       const booking = await addBooking({
         clientId: bookingForm.clientId || bookingFormClient?.id || '',
         clientName,
@@ -4009,7 +3957,9 @@ export function OwnerApp() {
         time: bookingForm.time.trim(),
         duration: bookingForm.duration || svc?.duration || 30,
         price: bookingForm.price,
-        status: bookingForm.status,        workers: selectedWorkers,
+        status: bookingForm.status,
+        notifyClient: bookingForm.status !== 'completed',
+        workers: selectedWorkers,
         box: bookingForm.box.trim(),
         paymentType: bookingForm.paymentType,
         paymentSettled: bookingForm.paymentSettled,
@@ -4024,17 +3974,17 @@ export function OwnerApp() {
         isRepeatVisit: bookingForm.isRepeatVisit,
         notifyWorkers: notifyBookingWorkers && selectedWorkers.length > 0 && bookingForm.status !== 'completed',
       });
-      if (bookingForm.status !== 'completed') {
-        await addNotification({ recipientRole: 'client', recipientId: booking.clientId, message: `Создана запись на ${svc?.name || bookingForm.service}  -  ${bookingForm.date} в ${bookingForm.time}`, read: false });
-        await addNotification({ recipientRole: 'admin', message: `Новая запись: ${clientName}  -  ${bookingForm.date} в ${bookingForm.time}`, read: false });
-      }
       setShowCreateBooking(false);
       resetBookingForm();
-      setBottomToast(withoutMasterReminder ? 'Запись создана без мастера — услуга назначена, не забудьте выбрать исполнителя' : bookingForm.status === 'completed' ? 'Прошлая запись добавлена в историю клиента' : 'Запись создана и клиент уведомлён');
+      setBottomToast(withoutMasterReminder
+        ? 'Запись создана без мастера. Не забудьте выбрать исполнителя.'
+        : booking.status === 'completed' ? 'Прошлая запись добавлена в историю клиента' : 'Запись создана');
       setTimeout(() => setBottomToast(null), 4000);
     } catch (error) {
       setBottomToast(error instanceof Error ? error.message : 'Не удалось создать запись');
       setTimeout(() => setBottomToast(null), 4000);
+    } finally {
+      setCreatingBooking(false);
     }
   };
 
@@ -4104,7 +4054,9 @@ paymentSettled: false,
     if (requiresScheduledSlot) {
       if (!hasDate) nextErrors.date = 'Укажите дату записи';
       if (!hasTime) nextErrors.time = 'Укажите время записи';
-    } else if (ownerNewBookingForm.status !== 'completed' && (hasDate || hasTime)) {
+    } else if (ownerNewBookingForm.status === 'completed') {
+      if (!hasDate) nextErrors.date = 'Укажите дату завершённой работы для расчёта зарплаты';
+    } else if (hasDate || hasTime) {
       if (!hasDate) nextErrors.date = 'Укажите дату или очистите дату и время';
       else if (!hasTime) nextErrors.time = 'Укажите время или очистите дату и время';
     }
@@ -4114,20 +4066,18 @@ paymentSettled: false,
   };
 
   const handleSaveOwnerNewBooking = async (notify: boolean) => {
+    if (ownerNewBookingSaving || ownerNewBookingSaveSuccess) return;
     setOwnerNewBookingErrors({});
     if (!validateOwnerNewBookingForm()) return;
     const svc = services.find((s) => s.id === ownerNewBookingForm.serviceId);
     const normalizedClientName = normalizePersonName(ownerNewBookingForm.clientName);
     const normalizedCar = normalizeVehicleInput(ownerNewBookingForm.car);
     const normalizedPlate = normalizePlateInput(ownerNewBookingForm.plate, ownerNewBookingForm.plateType);
-    const hasDateTime = Boolean(ownerNewBookingForm.date.trim() && ownerNewBookingForm.time.trim());
-    const parsedDate = hasDateTime ? parseFlexibleDate(ownerNewBookingForm.date.trim()) : null;
-    if (hasDateTime && !parsedDate) {
+    const parsedDate = parseFlexibleDate(ownerNewBookingForm.date.trim());
+    if (ownerNewBookingForm.date.trim() && !parsedDate) {
       setOwnerNewBookingErrors({ date: 'Укажите дату в формате ДД.ММ.ГГГГ' });
       return;
     }
-    const clientLabel = normalizedClientName || 'Клиент без имени';
-    const carLabel = [normalizedCar, normalizedPlate].filter(Boolean).join(', ') || 'Авто не указано';
     const createdWorkers: { workerId: string; workerName: string; percent: number; payType: 'percent' | 'fixed'; fixedAmount?: number }[] = ownerNewBookingWorkers.map((item) => {
       const worker = ownerNewBookingMasterWorkers.find((candidate) => candidate.id === item.id);
       return { workerId: item.id, workerName: worker?.name || '', percent: item.percent === '' ? 0 : item.percent, payType: item.payType || 'percent', fixedAmount: item.fixedAmount };
@@ -4151,7 +4101,7 @@ paymentSettled: false,
     const normalizedDate = parsedDate ? formatDate(parsedDate) : '';
     try {
       setOwnerNewBookingSaving(true);
-      await addBooking({
+      const created = await addBooking({
         clientId: ownerNewBookingForm.clientId || ownerNewBookingClient?.id || '',
         clientName: normalizedClientName,
         clientPhone: ownerNewBookingForm.clientPhone.trim(),
@@ -4182,12 +4132,7 @@ paymentSettled: false,
           id: '',
         })),
       });
-      const requestScheduleLabel = hasDateTime
-        ? `${normalizedDate} ${ownerNewBookingForm.time.trim()}`
-        : 'без даты и времени';
-      await addNotification({ recipientRole: 'owner', message: `${clientLabel} вЂў ${carLabel} вЂў ${requestScheduleLabel}`, read: false });
-      await addNotification({ recipientRole: 'admin', message: `Новая запись: ${clientLabel} • ${requestScheduleLabel}`, read: false });
-      setOwnerNewBookingSaveSuccess(notify ? 'notify' : 'silent');
+      setOwnerNewBookingSaveSuccess(created);
       if (withoutMasterReminder) {
         setBottomToast('Запись сохранена без мастера — услуга назначена, не забудьте выбрать исполнителя');
         setTimeout(() => setBottomToast(null), 4000);
@@ -4565,7 +4510,7 @@ paymentSettled: false,
   }, [services, weeklyCompletedBookings]);
   const revenueWeek = useMemo(() => {
     if (!dashboardOpen) return [];
-    const days = new Map(getLastNDates(7).map(date => [
+    const days = new Map(getLastNDates(7, parseFlexibleDate(dayLabel) ?? new Date()).map(date => [
       formatDate(date), {
         day: date.toLocaleDateString('ru-RU', { weekday: 'short' }).replace('.', ''),
         revenue: 0,
@@ -4778,6 +4723,14 @@ paymentSettled: false,
         </div>
       </div>
 
+      {waitingForDirectory && (
+        <ClientDirectoryNotice onBack={() => {
+          setShowCreateBooking(false);
+          setShowOwnerNewBooking(false);
+          if (page === 'reports') setPage('dashboard');
+          if (page === 'settings' && (settingsSection === 'clients' || settingsSection === 'deposit')) setSettingsSection(null);
+        }} />
+      )}
       {(piggyError || walletError) && (
         <div role="alert" className="px-4 py-2 text-sm text-red-500">{piggyError || walletError}</div>
       )}
@@ -6305,111 +6258,6 @@ paymentSettled: false,
                       })
                     })()}
                   </div>
-                  {/* Дубль расшифровки отключён: единый bottom-sheet SALARY SUMMARY BREAKDOWN внизу файла */}
-                  {false && salaryBreakdown && (
-                    <div className="fixed inset-0 z-[70] flex items-end justify-center bg-black/50" onClick={() => setSalaryBreakdown(null)}>
-                      <div
-                        onClick={(e) => e.stopPropagation()}
-                        className={`${isDark ? 'bg-[#1C1C1F]' : 'bg-white'} w-full max-w-sm rounded-t-3xl p-5 max-h-[85vh] overflow-y-auto`}
-                      >
-                        <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-gray-300" />
-                        <div className="mb-4 flex items-center justify-between gap-3">
-                          <h3 className="font-semibold">
-                            {salaryBreakdown === 'earned'
-                              ? `Заработано${salaryDetail ? ` · ${salaryDetail.completedBookingsCount} записей` : ''}`
-                              : salaryBreakdown === 'paid'
-                                ? 'Выплачено · расшифровка'
-                                : 'К выплате — состав'}
-                          </h3>
-                          <button onClick={() => setSalaryBreakdown(null)} className={`rounded-xl px-3 py-1.5 text-sm border border-border ${sub}`}>Закрыть</button>
-                        </div>
-                        {(!salaryDetail || salaryLoading) && (
-                          <div className={`text-sm ${sub} py-6 text-center`}>Загрузка…</div>
-                        )}
-                        {salaryDetail && !salaryLoading && salaryBreakdown === 'earned' && (
-                          <div className="space-y-1.5">
-                            {salaryDetail.bookings.length === 0 && <div className={`text-sm ${sub} py-4 text-center`}>Нет записей за период</div>}
-                            {salaryDetail.bookings.slice(0, 50).map((b) => (
-                              <button
-                                key={b.id}
-                                onClick={() => { setSalaryBreakdown(null); setSalaryBookingDetail(b); }}
-                                className="flex w-full items-center justify-between gap-3 rounded-xl p-3 text-left active:opacity-70"
-                                style={{ background: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.03)' }}
-                              >
-                                <div className="min-w-0">
-                                  <div className="truncate text-sm font-medium tabular-nums">{b.date} {b.time} · {b.service}</div>
-                                  <div className={`text-xs ${sub}`}>{[b.car, b.plate].filter(Boolean).join(' · ')}{[b.car || b.plate, b.box].filter(Boolean).length > 0 ? ' · ' : ''}{b.box || ''} · {b.payType === 'fixed' ? 'фикс' : `${b.percent}%`}</div>
-                                </div>
-                                <div className="shrink-0 text-sm font-semibold" style={{ color: accent }}>+{b.earned.toLocaleString('ru')} ₽</div>
-                              </button>
-                            ))}
-                            <div className="flex justify-between pt-2 text-sm font-bold">
-                              <span>Итого</span>
-                              <span>{salaryDetail.totalEarned.toLocaleString('ru')} ₽</span>
-                            </div>
-                          </div>
-                        )}
-                        {salaryDetail && !salaryLoading && salaryBreakdown === 'paid' && (
-                          <div className="space-y-1.5">
-                            {(() => {
-                              const payouts = salaryDetail.entries.filter((e) => e.kind === 'payout');
-                              if (payouts.length === 0) {
-                                return <div className={`text-sm ${sub} py-4 text-center`}>Выплат за период не было · всего выплачено {salaryDetail.totalPaid.toLocaleString('ru')} ₽</div>;
-                              }
-                              return (
-                                <>
-                                  {payouts.slice(0, 50).map((e) => (
-                                    <div key={e.id} className="flex items-center justify-between gap-3 rounded-xl p-3" style={{ background: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.03)' }}>
-                                      <div className="min-w-0">
-                                        <div className="text-sm font-medium">Выплата</div>
-                                        <div className={`text-xs ${sub} truncate`}>{[e.note, e.createdByName].filter(Boolean).join(' · ')} · {e.entryDate || new Date(e.createdAt).toLocaleDateString('ru')}</div>
-                                      </div>
-                                      <div className="shrink-0 text-sm font-semibold">{e.amount.toLocaleString('ru')} ₽</div>
-                                    </div>
-                                  ))}
-                                  <div className="flex justify-between pt-2 text-sm font-bold">
-                                    <span>Итого выплачено</span>
-                                    <span style={{ color: '#ef4444' }}>{salaryDetail.totalPaid.toLocaleString('ru')} ₽</span>
-                                  </div>
-                                </>
-                              );
-                            })()}
-                          </div>
-                        )}
-                        {salaryDetail && !salaryLoading && salaryBreakdown === 'balance' && (
-                          <div className="space-y-1.5 text-sm">
-                            {(() => {
-                              const shiftPay = salaryDetail.shiftCount * salaryDetail.salaryPerShift;
-                              const bonuses = salaryDetail.entries.filter((e) => e.kind === 'bonus').reduce((s, e) => s + e.amount, 0);
-                              const advances = salaryDetail.entries.filter((e) => e.kind === 'advance').reduce((s, e) => s + e.amount, 0);
-                              const isLegacyFine = (e: PayrollEntry) => e.kind === 'deduction' && /штраф/i.test(e.note || '');
-                              const deductions = salaryDetail.entries.filter((e) => e.kind === 'deduction' && !isLegacyFine(e)).reduce((s, e) => s + e.amount, 0);
-                              const fines = salaryDetail.entries.filter((e) => e.kind === 'fine' || isLegacyFine(e)).reduce((s, e) => s + e.amount, 0);
-                              const adjustments = salaryDetail.entries.filter((e) => e.kind === 'adjustment').reduce((s, e) => s + e.amount, 0);
-                              return (
-                                <>
-                                  <div className="flex justify-between"><span className={sub}>С услуг</span><span className="font-medium">{salaryDetail.totalEarned.toLocaleString('ru')} ₽</span></div>
-                                  <div className="flex justify-between"><span className={sub}>Оклад</span><span className="font-medium">{salaryDetail.salaryBase.toLocaleString('ru')} ₽</span></div>
-                                  <div className="flex justify-between"><span className={sub}>За смены</span><span className="font-medium">{shiftPay.toLocaleString('ru')} ₽ <span className={`text-xs ${sub}`}>({salaryDetail.shiftCount} × {salaryDetail.salaryPerShift.toLocaleString('ru')} ₽)</span></span></div>
-                                  {bonuses > 0 && <div className="flex justify-between"><span className={sub}>Бонусы</span><span className="font-medium" style={{ color: '#22c55e' }}>+{bonuses.toLocaleString('ru')} ₽</span></div>}
-                                  {adjustments > 0 && <div className="flex justify-between"><span className={sub}>Корректировки +</span><span className="font-medium" style={{ color: '#22c55e' }}>+{adjustments.toLocaleString('ru')} ₽</span></div>}
-                                  {advances > 0 && <div className="flex justify-between"><span className={sub}>Авансы</span><span className="font-medium" style={{ color: '#f59e0b' }}>-{advances.toLocaleString('ru')} ₽</span></div>}
-                                  {deductions > 0 && <div className="flex justify-between"><span className={sub}>Списания</span><span className="font-medium" style={{ color: '#ef4444' }}>-{deductions.toLocaleString('ru')} ₽</span></div>}
-                                  {fines > 0 && <div className="flex justify-between"><span className={sub}>Штрафы</span><span className="font-medium" style={{ color: '#ef4444' }}>-{fines.toLocaleString('ru')} ₽</span></div>}
-                                  {adjustments < 0 && <div className="flex justify-between"><span className={sub}>Корректировки −</span><span className="font-medium" style={{ color: '#ef4444' }}>{adjustments.toLocaleString('ru')} ₽</span></div>}
-                                  <div className="flex justify-between"><span className={sub}>Выплачено</span><span className="font-medium" style={{ color: '#ef4444' }}>-{salaryDetail.totalPaid.toLocaleString('ru')} ₽</span></div>
-                                  <div className="mt-1.5 flex justify-between border-t pt-1.5 text-base font-bold" style={{ borderColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)' }}>
-                                    <span>К выплате</span>
-                                    <span style={{ color: salaryDetail.balanceToPay > 0 ? '#22c55e' : muted }}>{salaryDetail.balanceToPay.toLocaleString('ru')} ₽</span>
-                                  </div>
-                                </>
-                              );
-                            })()}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
                 </>
               )}
             </motion.div>
@@ -6853,7 +6701,12 @@ paymentSettled: false,
                 </div>
               )}
 
-              {moneyFlowLoading && !moneyFlowData ? (
+              {moneyFlowError ? (
+                <div className={`${glass} rounded-2xl p-8 text-center text-sm ${sub}`}>
+                  <p>{moneyFlowError}</p>
+                  <button type="button" className="mt-3 font-medium" onClick={fetchMoneyFlow}>Повторить</button>
+                </div>
+              ) : moneyFlowLoading && !moneyFlowData ? (
                 <div className={`${glass} rounded-2xl p-8 text-center`}>
                   <RefreshCw size={20} className={`mx-auto mb-2 animate-spin ${sub}`} />
                   <div className={`text-sm ${sub}`}>Загрузка…</div>
@@ -7134,7 +6987,7 @@ paymentSettled: false,
                 { id: 'services', icon: Sliders, label: 'Услуги и цены', desc: `${services.filter(s => s.active).length} активных услуг`, color: '#312E81' },
                 { id: 'employees', icon: Users, label: 'Сотрудники', desc: `${employeeSettings.filter(e => e.active).length} мастера`, color: accent },
                 { id: 'shift', icon: Clock, label: 'Открытие смены', desc: 'Открыть смену для мастеров', color: accent },
-                { id: 'clients', icon: Phone, label: 'Клиенты', desc: `${clients.length} карточек клиентов`, color: '#0EA5E9' },
+                { id: 'clients', icon: Phone, label: 'Клиенты', desc: `${clientCount} карточек клиентов`, color: '#0EA5E9' },
                 { id: 'finance', icon: BarChart3, label: 'Финансы', desc: 'Отчёт по мойке и детейлингу', color: '#22C55E' },
                 { id: 'deposit', icon: Wallet, label: 'Депозит', desc: 'Абонентские клиенты, мойки в долг', color: '#F59E0B' },
                 { id: 'wallet', icon: Wallet, label: 'Кошелёк', desc: 'Доходы и расходы за неделю', color: '#0EA5E9' },
@@ -7143,7 +6996,7 @@ paymentSettled: false,
                 { id: 'bookings-history', icon: History, label: 'История записей', desc: 'Распределение денег по записям', color: '#6366F1' },
                 { id: 'archive', icon: Archive, label: 'Архив', desc: 'Главная библиотека: все записи и расчёты', color: '#10B981' },
                 { id: 'cleanup', icon: Trash2, label: 'Очистка данных', desc: 'Выборочное удаление за период и корзина', color: '#EF4444' },
-                { id: 'notifications', icon: Bell, label: 'Уведомления', desc: [notifSettings.telegramBot && 'Telegram', notifSettings.emailReports && 'Email', notifSettings.smsReminders && 'SMS'].filter(Boolean).join(', ') || 'Все каналы выключены', color: '#EC4899' },
+                { id: 'notifications', icon: Bell, label: 'Уведомления', desc: [notifSettings.telegramBot && 'Telegram'].filter(Boolean).join(', ') || 'Все каналы выключены', color: '#EC4899' },
                 { id: 'integrations', icon: Globe, label: 'Интеграции', desc: `${Object.values(integrations).filter(Boolean).length} подключено`, color: '#06B6D4' },
                 { id: 'content', icon: FileText, label: 'Контент сайта', desc: 'Главный экран, о студии, портфолио', color: '#0EA5E9' },
                 { id: 'reports', icon: FileText, label: 'Отчёты', desc: 'Сводные отчёты по мойке и детейлингу', color: '#F59E0B' },
@@ -7377,6 +7230,11 @@ paymentSettled: false,
                 <BookingSearchField value={historyQuery} onChange={setHistoryQuery} />
               </div>
 
+              {historyTotalsError && (
+                <div role="alert" className="mb-3 text-sm text-red-500">
+                  {historyTotalsError} <button type="button" className="underline" onClick={reloadHistoryTotals}>Повторить загрузку итогов</button>
+                </div>
+              )}
               {historyTotals && (historyTotals.workers.length > 0 || historyTotals.owners.length > 0 || historyTotals.piggy.length > 0) && (
                 <div className="grid gap-3 mb-4">
                   {historyTotals.workers.length > 0 && (
@@ -7503,7 +7361,7 @@ paymentSettled: false,
           {/* в”Ђв”Ђ SETTINGS: BOOKINGS HISTORY DETAIL в”Ђв”Ђ */}
           {!isAccountant && page === 'settings' && (settingsSection === 'bookings-history' || settingsSection === 'archive' || settingsSection === 'money-flow') && selectedHistoryBookingId && (
             <motion.div key="s-booking-split" initial={{ opacity: 0, x: 30 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0 }} className="px-4 py-4">
-              <button onClick={closeHistoryBooking} className={`flex items-center gap-2 ${sub} mb-4 text-sm`}><ArrowLeft size={16} strokeWidth={1.75} />Назад</button>
+              <button onClick={closeHistoryBooking} disabled={splitSaving} className={`flex items-center gap-2 ${sub} mb-4 text-sm`}><ArrowLeft size={16} strokeWidth={1.75} />Назад</button>
 
               {splitLoading || !splitDetail ? (
                 <div className={`text-center py-10 text-sm ${sub}`}>Загрузка...</div>
@@ -7554,7 +7412,7 @@ paymentSettled: false,
 
                   {!splitDetail.canEdit && (
                     <div className="rounded-2xl p-3 mb-3 text-xs font-medium bg-amber-500/10 text-amber-600">
-                      Распределение можно редактировать только для завершённых записей.
+                      Распределение можно менять у подтверждённых и завершённых записей.
                     </div>
                   )}
 
@@ -7686,7 +7544,8 @@ paymentSettled: false,
                         <div className="w-28 shrink-0">
                           <input
                             type="number" inputMode="numeric" min={0}
-                            disabled={!splitDetail.canEdit}
+                            disabled={!splitDetail.canEdit || splitSaving}
+                            aria-label="Стоимость материалов"
                             placeholder={String(splitDetail.materialsCostAuto)}
                             value={splitMaterialsDraft}
                             onChange={e => setSplitMaterialsDraft(e.target.value)}
@@ -7714,7 +7573,7 @@ paymentSettled: false,
                             <div className="w-28 shrink-0">
                               <input
                                 type="number" inputMode="numeric" min={0}
-                                disabled={!splitDetail.canEdit}
+                                disabled={!splitDetail.canEdit || splitSaving}
                                 placeholder={String(auto)}
                                 value={w.overrideEarned !== null && w.overrideEarned !== undefined ? String(Math.round(w.overrideEarned)) : ''}
                                 onChange={e => {
@@ -7735,14 +7594,18 @@ paymentSettled: false,
                         <div className="flex-1 min-w-0">
                           <div className="text-sm font-medium">Копилка</div>
                           <div className={`text-[11px] ${sub}`}>
-                            в {piggyBankLabel(splitDetail.piggyTarget)} · авто: {splitDetail.piggyDepositAuto.toLocaleString('ru')} ₽
+                            {splitDetail.paymentType === 'credit' ? 'Проводится при расчёте депозита'
+                              : !splitDetail.paymentSettled ? 'Станет доступно после оплаты'
+                              : `в ${piggyBankLabel(splitDetail.piggyTarget)} · авто: ${splitDetail.piggyDepositAuto.toLocaleString('ru')} ₽`}
                           </div>
                         </div>
                         <div className="w-28 shrink-0">
                           <input
                             type="number" inputMode="numeric" min={0}
-                            disabled={!splitDetail.canEdit}
-                            placeholder={String(splitDetail.piggyDepositAuto)}
+                            aria-label="Вклад в копилку"
+                            disabled={!splitDetail.canEdit || splitSaving || !splitDetail.paymentSettled || splitDetail.paymentType === 'credit'}
+                            placeholder={String(!splitDetail.paymentSettled || splitDetail.paymentType === 'credit'
+                              ? splitDetail.piggyDeposit : splitDetail.piggyDepositAuto)}
                             value={splitPiggyDraft}
                             onChange={e => setSplitPiggyDraft(e.target.value)}
                             className={`${inputCls} text-right rounded-xl text-sm`}
@@ -7765,7 +7628,7 @@ paymentSettled: false,
                             <div className="w-28 shrink-0">
                               <input
                                 type="number" inputMode="decimal" min={0} step="0.01"
-                                disabled={!splitDetail.canEdit}
+                                disabled={!splitDetail.canEdit || splitSaving}
                                 placeholder={String(auto)}
                                 value={o.amount}
                                 onChange={e => {
@@ -7814,14 +7677,19 @@ paymentSettled: false,
 
                   {splitDetail.canEdit && (
                     <>
-                      <button onClick={() => void handleSaveMoneySplit()}
+                      {splitError && <p role="alert" className="mb-3 text-sm text-red-500">{splitError}</p>}
+                      <button onClick={() => void saveMoneySplit()}
                         disabled={splitSaving}
                         className="w-full py-3.5 rounded-2xl text-white font-semibold flex items-center justify-center gap-2 mb-3 disabled:opacity-60"
                         style={{ background: primary }}>
                         <Save size={16} strokeWidth={1.75} />{splitSaving ? 'Сохраняем...' : 'Сохранить изменения'}
                       </button>
-                      {splitDetail.hasCustom && (
-                        <button onClick={() => void handleResetMoneySplit()}
+                      {(splitDetail.hasCustom || splitDetail.materialsCostOverride != null
+                        || splitDetail.workers.some(w => w.overrideEarned != null)
+                        || (splitDetail.paymentSettled && splitDetail.paymentType !== 'credit'
+                          && (splitDetail.piggyDeposit !== splitDetail.piggyDepositAuto
+                            || splitDetail.ownersTotal !== splitDetail.ownersTotalAuto))) && (
+                        <button onClick={() => void saveMoneySplit(true)}
                           disabled={splitSaving}
                           className="w-full py-3 rounded-2xl font-semibold flex items-center justify-center gap-2 disabled:opacity-60 mb-4"
                           style={{ color: '#EF4444', border: '1px solid rgba(239,68,68,0.3)' }}>
@@ -7953,7 +7821,7 @@ paymentSettled: false,
                 <div className={`text-center py-12 text-sm ${sub}`}>Загрузка архива...</div>
               ) : !archiveData ? (
                 <div className="text-center py-12">
-                  <div className={`text-sm ${sub} mb-3`}>Не удалось загрузить архив</div>
+                  <div className={`text-sm ${sub} mb-3`}>{archiveError || 'Не удалось загрузить архив'}</div>
                   <button onClick={() => void fetchArchive()} className={`px-4 py-2 rounded-xl text-sm font-medium`} style={{ background: '#10B98120', color: '#10B981' }}>Повторить</button>
                 </div>
               ) : (
@@ -8287,7 +8155,7 @@ paymentSettled: false,
           )}
 
           {/* в”Ђв”Ђ SETTINGS: CLIENTS в”Ђв”Ђ */}
-          {!isAccountant && page === 'settings' && settingsSection === 'clients' && !waitingForClients && (
+          {!isAccountant && page === 'settings' && settingsSection === 'clients' && !waitingForClients && !clientsDeferred && (
             <OwnerClientsScreen
               settingsClientId={settingsClientId}
               setSettingsClientId={setSettingsClientId}
@@ -8304,6 +8172,7 @@ paymentSettled: false,
               savingClientId={savingClientId}
               draftVehicles={draftVehicles}
               setDraftVehicles={setDraftVehicles}
+              onBack={() => setSettingsSection(null)}
               onCreateClient={() => setShowCreateClient(true)}
               onDeleteClient={handleDeleteSettingsClient}
               onSaveClientCard={handleSaveClientCard}
@@ -8319,7 +8188,7 @@ paymentSettled: false,
           )}
 
           {/* в”Ђв”Ђ SETTINGS: DEPOSIT в”Ђв”Ђ */}
-          {!isAccountant && page === 'settings' && settingsSection === 'deposit' && (
+          {!isAccountant && page === 'settings' && settingsSection === 'deposit' && !clientsDeferred && (
             <DepositPanel onBack={() => setSettingsSection(null)} />
           )}
 
@@ -8636,6 +8505,7 @@ paymentSettled: false,
             <motion.div key="s-notifs" initial={{ opacity: 0, x: 30 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0 }} className="px-4 py-4">
               <button onClick={() => setSettingsSection(null)} className={`flex items-center gap-2 ${sub} mb-4 text-sm`}><ArrowLeft size={16} strokeWidth={1.75} />Назад</button>
               <h2 className="font-semibold mb-4">Уведомления</h2>
+              <DeliveryStatus />
               <div className={`text-xs font-medium ${sub} mb-2 uppercase tracking-wider`}>Каналы</div>
               {NOTIF_CHANNEL_ROWS.map(item => (
                 <SettingRow key={item.key} label={item.label} desc={item.desc} value={notifSettings[item.key]}
@@ -8649,7 +8519,7 @@ paymentSettled: false,
               <div className={`text-xs font-medium ${sub} mb-2 mt-4 uppercase tracking-wider`}>Напоминания</div>
               <SettingRow
                 label="Автонапоминания о записях"
-                desc="Часовой cron Vercel отправляет напоминания за выбранный интервал, владелец может дублировать их вручную"
+                desc="Планировщик проверяет предстоящие визиты. Ручной запуск пропускает уже обработанные записи."
                 value={notifSettings.bookingReminders}
                 onChange={() => setNotifSettings((current) => ({ ...current, bookingReminders: !current.bookingReminders }))}
               />
@@ -8658,7 +8528,7 @@ paymentSettled: false,
                   <div className="text-sm font-medium mb-2">Интервал напоминания</div>
                   <div className={`text-xs ${sub} mb-3`}>За сколько до визита придёт напоминание клиенту и мастеру (от 1 часа до 7 дней)</div>
                   <select
-                    value={String((notifSettings as any).bookingReminderHours ?? 24)}
+                    value={String(notifSettings.bookingReminderHours ?? 24)}
                     onChange={e => {
                       const v = Number(e.target.value);
                       setNotifSettings(p => ({ ...p, bookingReminderHours: v, bookingReminderDays: v >= 24 ? Math.round(v/24) : 1 } as any));
@@ -8683,7 +8553,7 @@ paymentSettled: false,
                       type="number"
                       min={1}
                       max={168}
-                      value={(notifSettings as any).bookingReminderHours ?? 24}
+                      value={notifSettings.bookingReminderHours ?? 24}
                       onChange={e => {
                         const v = Number(e.target.value);
                         if (!Number.isFinite(v)) return;
@@ -8694,13 +8564,7 @@ paymentSettled: false,
                     />
                   </div>
                   <div className={`text-xs ${sub} mt-2`}>
-                    {(() => {
-                      const h = (notifSettings as any).bookingReminderHours ?? 24;
-                      if (h < 24) return `Напоминание придёт за ${h} ч. до записи (проверка каждый час, ±40 мин)`;
-                      const d = Math.round(h/24);
-                      const label = d === 1 ? 'день' : d < 5 ? 'дня' : 'дней';
-                      return `Напоминание придёт за ${d} ${label} до даты записи (всей датой)`;
-                    })()}
+                    За {notifSettings.bookingReminderHours ?? 24} ч. до визита. Если запуск задержится, напоминание придёт при следующей проверке до начала визита.
                   </div>
                 </div>
               )}
@@ -9033,7 +8897,7 @@ paymentSettled: false,
                     <div key={f.key}>
                       <label className={`text-xs ${sub} block mb-1`}>{f.label}</label>
                       <div className="relative">
-                        <input className={inputCls} type={showPass ? 'text' : 'password'} placeholder="вЂўвЂўвЂўвЂўвЂўвЂўвЂўвЂў"
+                        <input className={inputCls} type={showPass ? 'text' : 'password'} placeholder="••••••••"
                           value={password[f.key as keyof typeof password]}
                           onChange={e => {
                             setSecurityError(null);
@@ -9081,13 +8945,13 @@ paymentSettled: false,
                   <div className="min-w-0 flex-1">
                     <div className="text-sm font-semibold">Опасная зона: полная очистка CRM</div>
                     <div className={`text-xs ${sub} mt-1`}>
-                      Эта операция удалит почти все рабочие данные CRM и пересоздаст систему до стартового состояния. Сохранятся только владельцы и текущая сессия инициатора.
+                      Сохранятся владельцы, журнал аудита, согласия и загруженные файлы. Перед очисткой проверьте восстановление резервной копии на отдельной базе.
                     </div>
                   </div>
                 </div>
 
                 <div className={`mt-4 rounded-2xl border p-3 text-xs ${isDark ? 'border-red-400/20 bg-red-500/10 text-red-100' : 'border-red-200 bg-red-50 text-red-700'}`}>
-                  <div className="font-semibold">Будут удалены клиенты, записи, сотрудники, склад, расходы, жалобы, уведомления, лишние сессии и временные коды.</div>
+                  <div className="font-semibold">Удалятся клиенты, записи, администраторы, мастера, бухгалтеры, склад, доходы и расходы, депозиты, выплаты, архивы, жалобы, уведомления и очередь отправки.</div>
                   <div className="mt-2">Подтверждение идёт в три шага: пароль владельца, код создателя из Telegram и точный ввод контрольной фразы.</div>
                 </div>
 
@@ -9112,7 +8976,10 @@ paymentSettled: false,
                   </div>
                 )}
 
-                <div className="mt-4 space-y-3">
+                {!session?.databaseResetEnabled && (
+                  <p role="status" className="mt-4 text-sm">Полная очистка отключена на сервере.</p>
+                )}
+                <div className="mt-4 space-y-3" hidden={!session?.databaseResetEnabled}>
                   <div>
                     <label className={`text-xs ${sub} block mb-1`}>Шаг 1. Введите пароль владельца</label>
                     <input
@@ -9132,7 +8999,7 @@ paymentSettled: false,
                     <button
                       type="button"
                       onClick={() => void handleStartOwnerReset()}
-                      disabled={resetLoadingStep === 'start'}
+                      disabled={!session?.databaseResetEnabled || resetLoadingStep !== null}
                       className="flex-1 py-3 rounded-2xl text-white font-semibold disabled:opacity-60"
                       style={{ background: '#EF4444' }}
                     >
@@ -9443,6 +9310,12 @@ paymentSettled: false,
                 <span className={`text-sm ${sub}`}>Доля владельца</span>
                 <span className="text-sm font-semibold" style={{ color: accent }}>+{selectedShareDetail.amount.toLocaleString('ru')} ₽</span>
               </div>
+              {selectedShareDetail.payoutId && (
+                <div className="space-y-1">
+                  <div className={`text-xs ${sub}`}>Номер выплаты</div>
+                  <div className="select-all break-all text-sm font-medium">{selectedShareDetail.payoutId}</div>
+                </div>
+              )}
               {selectedShareDetail.workerName && (
                 <div className="flex items-center justify-between py-2 border-b" style={{ borderColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }}>
                   <span className={`text-sm ${sub}`}>Мастер</span>
@@ -9641,6 +9514,7 @@ paymentSettled: false,
                 <button onClick={() => setShowNotifications(false)} className={`p-1.5 rounded-lg ${glass}`}><X size={16} strokeWidth={1.75} /></button>
               </div>
               <div className="p-4 space-y-2">
+                {!isAccountant && <ContactInbox />}
                 {!isAccountant && (
                   <div className={`${glass} rounded-2xl p-3 mb-2`}>
                     <div className="text-sm font-semibold mb-1">Сообщение мастерам 📢</div>
@@ -10499,7 +10373,7 @@ paymentSettled: false,
 
       {/* в”Ђв”Ђ CREATE BOOKING в”Ђв”Ђ */}
       <AnimatePresence>
-        {showCreateBooking && (
+        {showCreateBooking && !clientsDeferred && (
           <>
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-50 bg-black/50" onClick={() => setShowCreateBooking(false)} />
             <motion.div initial={{ y: '100%' }} animate={{ y: 0 }} exit={{ y: '100%' }} transition={{ type: 'spring', stiffness: 300, damping: 30 }}
@@ -10748,7 +10622,7 @@ paymentSettled: false,
                   );
                 })()}
               </div>
-              <button onClick={handleCreateBooking} className="w-full py-3.5 rounded-2xl font-semibold text-white" style={{ background: primary }}>
+              <button onClick={handleCreateBooking} disabled={creatingBooking} className="w-full py-3.5 rounded-2xl font-semibold text-white" style={{ background: primary }}>
                 {bookingForm.status === 'completed' ? 'Добавить в историю' : 'Создать запись'}
               </button>
             </motion.div>
@@ -11079,7 +10953,7 @@ paymentSettled: false,
                   <div className="flex items-center justify-between mb-2">
                     <div className={`text-xs font-medium ${sub} uppercase tracking-wider`}>МАТЕРИАЛЫ {selectedBooking.materialsWrittenOff ? <span className="ml-1 text-[10px] px-1.5 py-0.5 rounded-full bg-green-500/15 text-green-600">списано</span> : (selectedBooking.materials?.length ? <span className="ml-1 text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-600">не списано</span> : null)}</div>
                     {selectedBooking.materialsWrittenOff && (
-                      <span className={`text-[10px] ${sub}`}>редактирование возможно  -  списание уже выполнено</span>
+                      <span className={`text-[10px] ${sub}`}>после списания доступен только просмотр</span>
                     )}
                   </div>
                   {selectedBooking.materials && selectedBooking.materials.length > 0 ? (
@@ -11095,7 +10969,7 @@ paymentSettled: false,
                       <div className={`text-xs ${sub} pt-1`}>Итого: {selectedBooking.materials.reduce((s: number, m: any) => s + Number(m.qty) * Number(m.unitPrice), 0).toLocaleString('ru')} ₽</div>
                     </div>
                   ) : (
-                    <div className={`text-xs ${sub}`}>Материалы не указаны. Добавь списание через «Материалы».</div>
+                    <div className={`text-xs ${sub}`}>Материалы не указаны.{!selectedBooking.materialsWrittenOff && ' Добавьте их в разделе «Материалы».'}</div>
                   )}
                 </div>
 
@@ -11112,7 +10986,7 @@ paymentSettled: false,
                       { mode: 'workers' as const, label: 'Мастера' },
                       { mode: 'datetime' as const, label: 'Дата и время' },
                       { mode: 'materials' as const, label: 'Материалы' },
-                    ].map(({ mode, label }) => (
+                    ].filter(({ mode }) => mode !== 'materials' || !selectedBooking.materialsWrittenOff).map(({ mode, label }) => (
                       <button
                         key={mode}
                         onClick={() => {
@@ -12225,7 +12099,7 @@ paymentSettled: false,
 
       {/* в”Ђв”Ђ OWNER NEW BOOKING MODAL в”Ђв”Ђ */}
       <AnimatePresence>
-        {showOwnerNewBooking && (
+        {showOwnerNewBooking && !clientsDeferred && (
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-[60] flex items-end justify-center bg-black/50"
             onClick={(e) => { if (e.target === e.currentTarget) closeOwnerNewBookingModal(); }}>
             <motion.div initial={{ y: '100%' }} animate={{ y: 0 }} exit={{ y: '100%' }} transition={{ type: 'spring', stiffness: 300, damping: 30 }}
@@ -12248,7 +12122,8 @@ paymentSettled: false,
                           <Check size={28} strokeWidth={1.75} style={{ color: primary }} />
                         </motion.div>
                         <div className="font-semibold">Запись сохранена!</div>
-                        <div className={`text-sm ${sub} mt-1`}>{ownerNewBookingSaveSuccess === 'notify' ? 'Мастера уведомлены' : OWNER_BOOKING_STATUS_OPTIONS.find((o) => o.value === ownerNewBookingForm.status)?.label || ownerNewBookingForm.status}</div>
+                        <div className={`text-sm ${sub} mt-1`}>{OWNER_BOOKING_STATUS_OPTIONS.find((o) => o.value === ownerNewBookingSaveSuccess.status)?.label || ownerNewBookingSaveSuccess.status}</div>
+                        <div className={`text-sm ${sub} mt-1`}>{ownerNewBookingSaveSuccess.price.toLocaleString('ru-RU')} ₽ · {ownerNewBookingSaveSuccess.paymentSettled ? 'Оплачено' : 'Оплата не отмечена'}</div>
                       </div>
                     </motion.div>
                   )}

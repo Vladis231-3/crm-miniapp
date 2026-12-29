@@ -16,26 +16,18 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import unittest
 import urllib.parse
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if (
-            name == "app"
-            or name.startswith("app.")
-            or name == "backend.app"
-            or name.startswith("backend.app.")
-            or name == "bot"
-        ):
-            del sys.modules[name]
+if __package__:
+    from .isolation import branch_now, new_database_path, reset_app_modules
+else:
+    from isolation import branch_now, new_database_path, reset_app_modules
 
 
 def build_init_data(telegram_id: str) -> str:
@@ -52,9 +44,7 @@ class IdorMatrixTests(unittest.TestCase):
     CLIENT_B_TG = "99900012"
 
     def setUp(self) -> None:
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_suite_{uuid4().hex}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -109,9 +99,10 @@ class IdorMatrixTests(unittest.TestCase):
         self.client = self.client_manager.__enter__()
 
     def _set_staff_telegram_ids(self) -> None:
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import StaffUser
-        from sqlalchemy import select
 
         mapping = {
             "admin": self.ADMIN_TG_ID,
@@ -127,9 +118,10 @@ class IdorMatrixTests(unittest.TestCase):
             db.commit()
 
     def _ensure_accountant(self) -> None:
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import StaffUser
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             existing = db.scalar(select(StaffUser).where(StaffUser.login == "accountant"))
@@ -154,7 +146,7 @@ class IdorMatrixTests(unittest.TestCase):
 
     @staticmethod
     def next_active_date() -> str:
-        candidate = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        candidate = branch_now().replace(hour=0, minute=0, second=0, microsecond=0)
         for offset in range(1, 8):
             next_date = candidate + timedelta(days=offset)
             if next_date.weekday() != 6:
@@ -169,9 +161,10 @@ class IdorMatrixTests(unittest.TestCase):
             json={"name": name, "phone": phone, "car": "", "plate": ""},
         )
         self.assertEqual(response.status_code, 200, response.text)
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import Client
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             client = db.scalar(select(Client).where(Client.telegram_id == tg_id))
@@ -336,10 +329,11 @@ class IdorMatrixTests(unittest.TestCase):
             self.assertEqual(anon.status_code, 200, anon.text[:200])
             self.assertIn("image/png", anon.headers.get("content-type", ""))
         finally:
+            from sqlalchemy import select
+
             from app.database import SessionLocal
             from app.main import UPLOAD_DIR
             from app.models import UploadedFile
-            from sqlalchemy import select
 
             (UPLOAD_DIR / filename).unlink(missing_ok=True)
             with SessionLocal() as db:

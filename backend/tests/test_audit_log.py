@@ -13,25 +13,15 @@ from __future__ import annotations
 import json
 import logging
 import os
-import sys
 import unittest
 import urllib.parse
-from pathlib import Path
-from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if (
-            name == "app"
-            or name.startswith("app.")
-            or name == "backend.app"
-            or name.startswith("backend.app.")
-            or name == "bot"
-        ):
-            del sys.modules[name]
+if __package__:
+    from .isolation import new_database_path, reset_app_modules
+else:
+    from isolation import new_database_path, reset_app_modules
 
 
 def build_init_data(telegram_id: str) -> str:
@@ -43,9 +33,7 @@ class AuditLogTests(unittest.TestCase):
     ADMIN_TG_ID = "777071"
 
     def setUp(self) -> None:
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_suite_{uuid4().hex}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -98,9 +86,10 @@ class AuditLogTests(unittest.TestCase):
         self.client = self.client_manager.__enter__()
 
     def _set_owner_telegram_id(self) -> None:
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import StaffUser
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             staff = db.scalars(select(StaffUser)).all()
@@ -112,9 +101,10 @@ class AuditLogTests(unittest.TestCase):
             db.commit()
 
     def _audit_rows(self, action: str) -> list:
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import AuditLog
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             return (
@@ -126,7 +116,6 @@ class AuditLogTests(unittest.TestCase):
         from app.audit_log import log_action
         from app.database import SessionLocal
         from app.models import AuditLog
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             entry = log_action(
@@ -153,10 +142,11 @@ class AuditLogTests(unittest.TestCase):
             self.assertIsNotNone(loaded.created_at)
 
     def test_log_action_rolls_back_with_caller_transaction(self) -> None:
+        from sqlalchemy import func, select
+
         from app.audit_log import log_action
         from app.database import SessionLocal
         from app.models import AuditLog
-        from sqlalchemy import func, select
 
         with SessionLocal() as db:
             before = db.scalar(select(func.count()).select_from(AuditLog)) or 0

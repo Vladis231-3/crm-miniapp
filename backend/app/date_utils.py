@@ -1,6 +1,16 @@
 from __future__ import annotations
 
-from datetime import date
+import os
+from datetime import date, datetime, timedelta, timezone, tzinfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+
+def business_timezone(name: str | None = None) -> tzinfo:
+    selected = (name or os.getenv("APP_TIMEZONE") or "Europe/Moscow").strip()
+    try:
+        return ZoneInfo(selected)
+    except (ZoneInfoNotFoundError, ValueError):
+        return timezone(timedelta(hours=3))
 
 
 def parse_dmy(value: str) -> date:
@@ -29,6 +39,17 @@ def parse_date_param(value: str) -> date:
         if parsed.isoformat() != value:
             raise ValueError("date must be DD.MM.YYYY or YYYY-MM-DD")
         return parsed
+
+
+def parse_booking_wall_time(date_value: str, time_value: str) -> datetime | None:
+    """Часы на табло филиала. Сравниваются с местным временем без смещения."""
+    raw = f"{(date_value or '').strip()} {(time_value or '').strip()}"
+    for fmt in ("%d.%m.%Y %H:%M", "%Y-%m-%d %H:%M"):
+        try:
+            return datetime.strptime(raw, fmt)  # noqa: DTZ007 — время расписания без часового пояса
+        except ValueError:
+            continue
+    return None
 
 
 def validate_range(date_from: date, date_to: date) -> None:

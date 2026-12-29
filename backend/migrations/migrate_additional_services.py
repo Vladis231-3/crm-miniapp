@@ -1,89 +1,88 @@
+"""Разовый перенос старого формата, только по явной команде на копии базы."""
 from __future__ import annotations
 
 import json
-import os
-import sqlite3
+import sys
 from pathlib import Path
 from uuid import uuid4
 
-DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+if __package__:
+    from .legacy_sqlite import migration_database, selected_database
+else:
+    from legacy_sqlite import migration_database, selected_database
 
 
-def _db_files() -> list[Path]:
-    # G-005: точечный запуск без задевания тестовых БД.
-    single = os.getenv("MIGRATION_DB")
-    if single:
-        return [Path(single)]
-    return [
-        f for f in DATA_DIR.iterdir()
-        if f.suffix == ".sqlite3" and f.is_file()
-    ]
+def _snapshot(path: Path) -> None:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    try:
+        from audit.scripts.backup_sqlite import snapshot
+    finally:
+        sys.path.pop(0)
+    target = path.with_name(f"{path.stem}.before-services-{uuid4().hex}.sqlite3")
+    digest = snapshot(path, target)
+    print(f"Копия до переноса — {target.name} (SHA-256 {digest})")
 
 
-DB_FILES = _db_files()
+def _parse_service(item: dict) -> tuple[str, str, int, int]:
+    if not isinstance(item, dict):
+        raise TypeError("Ожидалась услуга")
+    if item.keys() - {"name", "serviceId", "price", "duration"}:
+        raise ValueError("Услуга содержит дополнительные поля, для которых нужен ручной перенос")
+    name, key = item.get("name", "Доп. услуга"), item.get("serviceId", "")
+    if not isinstance(name, str) or not isinstance(key, str):
+        raise TypeError("Проверьте название и идентификатор услуги")
+    price, duration = item.get("price", 0), item.get("duration", 30)
+    for value in (price, duration):
+        if isinstance(value, bool) or int(value) != value:
+            raise ValueError("Цена и длительность должны быть целыми числами")
+    return name, key, int(price), int(duration)
 
 
 def migrate_additional_services(db_path: Path) -> None:
-    try:
-        conn = sqlite3.connect(str(db_path))
-        cursor = conn.cursor()
-
-        # Проверить, существует ли новая таблица
-        cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='booking_additional_services'")
-        if not cursor.fetchone():
-            print(f"  Table booking_additional_services does not exist yet in {db_path.name} — skipping")
-            conn.close()
-            return
-
-        # Получить все брони с непустым services
-        cursor.execute("SELECT id, services, price, duration FROM bookings WHERE services IS NOT NULL AND services != '[]' AND services != ''")
-        rows = cursor.fetchall()
-
-        migrated = 0
-        for booking_id, services_json, booking_price, booking_duration in rows:
-            try:
-                svc_list = json.loads(services_json) if isinstance(services_json, str) else services_json
-            except (json.JSONDecodeError, TypeError):
+    migrated = 0
+    with migration_database(db_path) as db:
+        columns = {r[1] for r in db.execute("PRAGMA table_info(booking_additional_services)")}
+        if not columns:
+            raise ValueError("Сначала создайте таблицу booking_additional_services")
+        # В старых схемах двух колонок ещё нет. В новых их значения по
+        # умолчанию задаёт ORM, а не SQLite.
+        defaults = {"price_mode": "add", "is_outsource": 0}
+        extra = {key: value for key, value in defaults.items() if key in columns}
+        names = "".join(f", {key}" for key in extra)
+        bindings = ", ?" * len(extra)
+        rows = db.execute(
+            "SELECT id, services FROM bookings WHERE services IS NOT NULL AND services NOT IN ('[]', '')"
+        ).fetchall()
+        for booking_id, raw in rows:
+            items = json.loads(raw)
+            if not isinstance(items, list):
+                raise TypeError("Поле services должно содержать список")
+            if not items:
                 continue
-            if not isinstance(svc_list, list) or len(svc_list) == 0:
-                continue
-
-            for svc in svc_list:
-                name = svc.get("name", "Доп. услуга")
-                service_id = svc.get("serviceId", "")
-                price = int(svc.get("price", 0))
-                duration = int(svc.get("duration", 30))
-
-                # Проверить, не перенесена ли уже эта услуга
-                cursor.execute(
-                    "SELECT id FROM booking_additional_services WHERE booking_id=? AND name=? AND price=? AND duration=?",
-                    (booking_id, name, price, duration),
-                )
-                if cursor.fetchone():
-                    continue
-
-                asvc_id = str(uuid4())
-                cursor.execute(
-                    "INSERT INTO booking_additional_services (id, booking_id, service_id, name, price, duration, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', datetime('now'))",
-                    (asvc_id, booking_id, service_id, name, price, duration),
+            services = [_parse_service(item) for item in items]
+            existing = set(db.execute(
+                "SELECT name, price, duration FROM booking_additional_services WHERE booking_id=?",
+                (booking_id,),
+            ))
+            if any((name, price, duration) in existing for name, _, price, duration in services):
+                raise ValueError("В заказе уже есть такая дополнительная услуга. Сверьте обе записи.")
+            if not migrated:
+                _snapshot(db_path.resolve(strict=True))
+            # Две одинаковые позиции в исходном списке остаются двумя позициями.
+            for name, key, price, duration in services:
+                db.execute(
+                    "INSERT INTO booking_additional_services "
+                    f"(id, booking_id, service_id, name, price, duration, status, created_at{names}) "
+                    f"VALUES (?, ?, ?, ?, ?, ?, 'pending', datetime('now'){bindings})",
+                    (str(uuid4()), booking_id, key, name, price, duration, *extra.values()),
                 )
                 migrated += 1
-
-            # Очистить JSON поле после миграции
-            cursor.execute("UPDATE bookings SET services='[]' WHERE id=?", (booking_id,))
-
-        conn.commit()
-        print(f"  Migrated {migrated} additional services in {db_path.name}")
-        conn.close()
-    except Exception as exc:
-        print(f"  Skipped {db_path.name}: {exc}")
+            db.execute("UPDATE bookings SET services='[]' WHERE id=?", (booking_id,))
+    print(f"Перенесено услуг — {migrated}")
 
 
 def main() -> None:
-    print("Migrating additional services from Booking.services JSON to booking_additional_services table...")
-    for db_file in sorted(DB_FILES):
-        migrate_additional_services(db_file)
-    print("Done.")
+    migrate_additional_services(selected_database())
 
 
 if __name__ == "__main__":

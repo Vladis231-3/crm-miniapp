@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, useMemo } from 'react';
 import { motion } from 'motion/react';
+import { useWriteOffHistory } from '../../shared/useWriteOffHistory';
+import { useStockReceipt } from '../../shared/useStockReceipt';
 import { AlertCircle, Box, History, Package, Plus, X } from 'lucide-react';
 import { apiBlobUrl } from '../../../api';
-import { useApp, type AdminShiftInspection, type ShiftChecklist, type StockWriteOff, type StockCategory } from '../../../context/AppContext';
+import { useApp, type AdminShiftInspection, type ShiftChecklist, type StockCategory } from '../../../context/AppContext';
 import { Button, Dialog, FormRow, Input, Money, Sheet, toast } from '../../atmosfera';
 import { EditAmountPencil } from '../../atmosfera/EditAmountPencil';
 
@@ -73,10 +75,8 @@ export function OwnerStockPage({ shiftChecklists, adminShiftInspections }: Owner
     session,
     stockItems,
     stockCategories,
-    addStockItem,
     deleteStockItem,
     writeOffStock,
-    getWriteOffHistory,
     addStockCategory,
     updateStockCategory,
     deleteStockCategory,
@@ -88,8 +88,8 @@ export function OwnerStockPage({ shiftChecklists, adminShiftInspections }: Owner
   const [showWriteOff, setShowWriteOff] = useState<string | null>(null);
   const [writeOffQty, setWriteOffQty] = useState('1');
   const [writingOff, setWritingOff] = useState(false);
-  const [writeOffHistory, setWriteOffHistory] = useState<StockWriteOff[]>([]);
   const [showWriteOffHistory, setShowWriteOffHistory] = useState(false);
+  const { writeOffHistory, historyStatus } = useWriteOffHistory(showWriteOffHistory);
   const categoryTree = useMemo(() => buildCategoryTree(stockCategories), [stockCategories]);
   const flattenedForSelect = useMemo(() => flattenCategories(stockCategories), [stockCategories]);
   const [stockForm, setStockForm] = useState({ name: '', qty: '', unit: 'шт', unitPrice: '', priceMode: 'unit' as 'unit' | 'total', category: '', categoryId: '' });
@@ -129,19 +129,11 @@ export function OwnerStockPage({ shiftChecklists, adminShiftInspections }: Owner
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [latestAdminShiftInspectionKey]);
   useEffect(() => () => { Object.values(adminShiftPhotoUrlsRef.current).forEach((url) => URL.revokeObjectURL(url)); }, []);
-  useEffect(() => { if (showWriteOffHistory) getWriteOffHistory().then(setWriteOffHistory).catch(() => {}); }, [showWriteOffHistory]);
 
-  const handleAddStock = () => {
-    if (!stockForm.name || !stockForm.qty) return;
-    const qty = Number(stockForm.qty.replace(',', '.'));
-    const rawPrice = Number(stockForm.unitPrice.replace(',', '.'));
-    const unitPrice = stockForm.priceMode === 'total' && qty > 0 ? rawPrice / qty : rawPrice;
-    const selectedCat = stockCategories.find((c) => c.id === stockForm.categoryId);
-    addStockItem({ name: stockForm.name, qty, unit: stockForm.unit, unitPrice, category: selectedCat?.name || stockForm.category, categoryId: stockForm.categoryId || undefined });
+  const { addingStock, handleAddStock, receiptError, clearReceiptError } = useStockReceipt(stockForm, () => {
     setShowAddStock(false);
     setStockForm({ name: '', qty: '', unit: 'шт', unitPrice: '', priceMode: 'unit', category: '', categoryId: '' });
-    toast({ type: 'success', title: `Товар "${stockForm.name}" добавлен на склад` });
-  };
+  });
 
   const handleWriteOff = async () => {
     if (!showWriteOff || writingOff) return;
@@ -303,10 +295,12 @@ export function OwnerStockPage({ shiftChecklists, adminShiftInspections }: Owner
         );
       })()}
       <div className="mt-4">
-        <button onClick={() => { setShowWriteOffHistory(!showWriteOffHistory); if (!showWriteOffHistory) getWriteOffHistory().then(setWriteOffHistory).catch(() => {}); }} className={`w-full flex items-center justify-between px-4 py-3 rounded-xl text-sm font-medium ${glass}`}><span className="flex items-center gap-2"><History size={15} strokeWidth={1.75} aria-hidden />История списаний</span><span className={`text-xs ${sub}`}>{showWriteOffHistory ? '▲' : '▼'}</span></button>
+        <button onClick={() => setShowWriteOffHistory(!showWriteOffHistory)} className={`w-full flex items-center justify-between px-4 py-3 rounded-xl text-sm font-medium ${glass}`}><span className="flex items-center gap-2"><History size={15} strokeWidth={1.75} aria-hidden />История списаний</span><span className={`text-xs ${sub}`}>{showWriteOffHistory ? '▲' : '▼'}</span></button>
         {showWriteOffHistory && (
           <div className="mt-2 space-y-2">
-            {writeOffHistory.length === 0 && <div className={`text-xs ${sub} text-center py-4`}>Нет списаний</div>}
+            {historyStatus === 'loading' && <p role="status" className="py-3 text-center text-xs">Загрузка списаний…</p>}
+            {historyStatus === 'failed' && <p role="alert" className="py-3 text-center text-xs text-red-500">Не удалось загрузить историю. Откройте её повторно.</p>}
+            {historyStatus === 'ready' && writeOffHistory.length === 0 && <div className={`text-xs ${sub} text-center py-4`}>Нет списаний</div>}
             {writeOffHistory.map(w => (
               <div key={w.id} className={`${glass} rounded-xl px-3 py-2`}>
                 <div className="flex justify-between items-start"><div className="min-w-0 flex-1"><div className="text-sm font-medium">{w.stockItemName}</div>{w.source === 'booking' ? <div className={`text-xs ${sub} space-y-0.5`}>{w.bookingClientName && <div>Клиент: {w.bookingClientName}</div>}{w.bookingService && <div>Услуга: {w.bookingService}</div>}{w.bookingDate && <div>Дата: {w.bookingDate}</div>}{w.bookingWorkerNames && <div>Мастер: {w.bookingWorkerNames}</div>}</div> : <div className={`text-xs ${sub}`}>Ручное списание</div>}</div><div className="text-right shrink-0 ml-2"><div className="text-sm font-medium text-[var(--status-danger)]">-{w.qty} {w.unit}</div><div className={`text-xs tabular-nums ${sub}`}>{w.totalCost.toLocaleString('ru')} ₽</div></div></div><div className={`text-[10px] ${sub} mt-1`}>{new Date(w.createdAt).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</div>
@@ -318,20 +312,24 @@ export function OwnerStockPage({ shiftChecklists, adminShiftInspections }: Owner
       {!isAccountant && <div className={`${glass} rounded-2xl p-4 mt-4`}><div className="flex items-center justify-between gap-3 mb-3"><div><div className="font-semibold">Чек-листы смен мастеров</div><div className={`text-xs ${sub} mt-1`}>Принятие и закрытие смены с остатками химии по каждому мастеру</div></div><div className={`text-xs ${sub}`}>{latestShiftChecklists.length} последних</div></div>{latestShiftChecklists.length === 0 ? <div className={`text-sm ${sub}`}>Пока нет заполненных чек-листов по химии.</div> : <div className="space-y-3">{latestShiftChecklists.map((entry) => (<div key={entry.id} className={`${glass} rounded-2xl p-4`}><div className="flex items-start justify-between gap-3 mb-3"><div><div className="font-medium">{entry.workerName}</div><div className={`text-xs ${sub}`}>{entry.phase === 'start' ? 'Принятие смены' : 'Закрытие смены'} · {entry.createdAt.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</div></div><div className="px-2.5 py-1 rounded-full text-xs font-medium" style={{ background: entry.phase === 'start' ? 'color-mix(in srgb, var(--primary-600) 14%, transparent)' : 'color-mix(in srgb, var(--status-success) 14%, transparent)', color: entry.phase === 'start' ? 'var(--primary-600)' : 'var(--status-success)', }}>{entry.phase === 'start' ? 'Смена принята' : 'Смена закрыта'}</div></div><div className="space-y-2">{entry.items.map((item) => (<div key={`${entry.id}-${item.stockItemId}`} className={`${glass} rounded-xl px-3 py-2.5 flex items-center justify-between gap-3`}><div className="min-w-0"><div className="text-sm font-medium">{item.name}</div><div className={`text-[11px] ${sub}`}>{entry.phase === 'end' ? `Было: ${item.startQty ?? '-'} ${item.unit} · Осталось: ${item.actualQty} ${item.unit}` : `По факту: ${item.actualQty} ${item.unit}`}</div></div>{entry.phase === 'end' && <div className="text-right shrink-0"><div className="text-sm font-semibold">-{Math.max(0, (item.startQty ?? item.actualQty) - item.actualQty)} {item.unit}</div><div className={`text-[11px] ${sub}`}>расход</div></div>}</div>))}</div>{entry.note && <div className={`text-xs ${sub} mt-3`}>Примечание: {entry.note}</div>}</div>))}</div>}</div>}
       {!isAccountant && <div className={`${glass} rounded-2xl p-4 mt-4`}><div className="flex items-center justify-between gap-3 mb-3"><div><div className="font-semibold">Открытие смены</div><div className={`text-xs ${sub} mt-1`}>Открытия смены админом и владельцем: мастера на смене и решение владельца</div></div><div className={`text-xs ${sub}`}>{latestAdminShiftInspections.length} последних</div></div>{latestAdminShiftInspections.length === 0 ? <div className={`text-sm ${sub}`}>Смены ещё не открывались.</div> : <div className="space-y-3">{latestAdminShiftInspections.map((inspection) => (<div key={inspection.id} className={`${glass} rounded-2xl p-4`}><div className="flex items-start justify-between gap-3 mb-3"><div><div className="font-medium">{inspection.adminName}</div><div className={`text-xs ${sub}`}>{inspection.createdAt.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</div></div><div className="px-2.5 py-1 rounded-full text-xs font-medium" style={{ background: `color-mix(in srgb, var(--status-${inspection.status === 'pending' ? 'warning' : inspection.status === 'approved' ? 'success' : 'danger'}) 15%, transparent)`, color: `var(--status-${inspection.status === 'pending' ? 'warning' : inspection.status === 'approved' ? 'success' : 'danger'})`, }}>{inspection.status === 'pending' ? 'На подтверждении' : inspection.status === 'approved' ? 'Подтверждено' : 'Отказано'}</div></div>{inspection.floorPhotoUrl ? (adminShiftPhotoUrls[inspection.id] ? <img src={adminShiftPhotoUrls[inspection.id]} alt="Фото открытия смены" className="mb-3 h-44 w-full rounded-2xl object-cover" /> : <div className={`${glass} mb-3 flex h-44 w-full items-center justify-center rounded-2xl text-sm ${sub}`}>Загружаем фото открытия смены...</div>) : <div className={`${glass} mb-3 flex h-44 w-full items-center justify-center rounded-2xl text-sm ${sub}`}>Открыта владельцем, без фото</div>}<div className="grid grid-cols-1 gap-2 md:grid-cols-2"><div className={`${glass} rounded-xl p-3`}><div className={`text-[11px] ${sub} mb-1`}>Мастера на смене</div><div className="text-sm font-medium">{inspection.masters.filter((item) => item.checked).map((item) => item.workerName).join(', ') || 'Не выбраны'}</div></div><div className={`${glass} rounded-xl p-3`}><div className={`text-[11px] ${sub} mb-1`}>Проверенные расходники</div><div className="text-sm font-medium">{inspection.supplies.filter((item) => item.checked).map((item) => item.name).join(', ') || 'Не отмечены'}</div></div></div><div className={`text-xs ${sub} mt-3`}>Чистые тряпки: {inspection.clothsReady ? 'Да' : 'Нет'}</div>{inspection.note && <div className={`text-xs ${sub} mt-1`}>Комментарий: {inspection.note}</div>}{inspection.issueNote && <div className="text-xs text-[var(--status-danger)] mt-2">Причина отказа: {inspection.issueNote}</div>}{inspection.reviewedAt && <div className={`text-[11px] ${sub} mt-2`}>Решение принято {inspection.reviewedAt.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</div>}</div>))}</div>}</div>}
 
-      <Sheet open={showAddStock} onClose={() => setShowAddStock(false)} title="Добавить товар">
-        <div className="space-y-3">
+      <Sheet open={showAddStock} onClose={() => {
+        if (!addingStock) { clearReceiptError(); setShowAddStock(false); }
+      }} title="Добавить товар">
+        <fieldset disabled={addingStock} className="space-y-3 min-w-0">
           <FormRow label="Название"><Input placeholder="Автошампунь..." value={stockForm.name} onChange={e => setStockForm(p => ({ ...p, name: e.target.value }))} /></FormRow>
           <div className="grid grid-cols-2 gap-2"><FormRow label="Количество"><Input inputMode="decimal" value={stockForm.qty} onChange={e => setStockForm(p => ({ ...p, qty: e.target.value }))} /></FormRow><FormRow label="Единица"><select className={selectCls} value={stockForm.unit} onChange={e => setStockForm(p => ({ ...p, unit: e.target.value }))}>{STOCK_UNITS.map(u => <option key={u} value={u}>{u}</option>)}</select></FormRow></div>
           <FormRow label={`Цена ${stockForm.priceMode === 'total' ? 'за все' : 'за ед.'} (₽)`}><div className="flex gap-2"><Input className="flex-1" inputMode="decimal" value={stockForm.unitPrice} onChange={e => setStockForm(p => ({ ...p, unitPrice: e.target.value }))} /><button type="button" onClick={() => setStockForm(p => ({ ...p, priceMode: p.priceMode === 'unit' ? 'total' : 'unit', unitPrice: '' }))} className="text-xs px-2.5 py-1.5 rounded-lg shrink-0" style={{ background: 'var(--primary-50)', color: 'var(--primary-700)' }}>{stockForm.priceMode === 'unit' ? 'за всё' : 'за ед.'}</button></div></FormRow>
           <FormRow label="Категория">
-            <select className={selectCls} value={stockForm.categoryId} onChange={(e) => { const cat = stockCategories.find((c) => c.id === e.target.value); setStockForm((p) => ({ ...p, categoryId: e.target.value, category: cat?.name || p.category })); }}>
+            <select className={selectCls} value={stockForm.categoryId} onChange={(e) => { const cat = stockCategories.find((c) => c.id === e.target.value); setStockForm((p) => ({ ...p, categoryId: e.target.value, category: cat?.name || '' })); }}>
               <option value=""> -  Без категории  - </option>
               {flattenedForSelect.map((c) => <option key={c.id} value={c.id}>{'\u00A0\u00A0'.repeat(c.depth) + (c.depth > 0 ? ' -  ' : '') + c.name}</option>)}
             </select>
             {flattenedForSelect.length === 0 && <div className={`mt-1 text-xs ${sub}`}>Сначала создайте категорию в менеджере категорий</div>}
           </FormRow>
-        </div>
-        <div className="mt-5 pb-2"><Button size="lg" disabled={!stockForm.name || !stockForm.qty} onClick={handleAddStock}>Добавить на склад</Button></div>
+        </fieldset>
+        {receiptError && <p role="alert" className="mt-3 text-sm text-red-500">{receiptError}</p>}
+        <div className="mt-5 pb-2">
+          <Button size="lg" disabled={addingStock || !stockForm.name.trim() || !stockForm.qty} onClick={handleAddStock}>Добавить на склад</Button></div>
       </Sheet>
 
       <Sheet open={showCategoryManager} onClose={() => { setShowCategoryManager(false); setRenaming(null); setAddingRootCategory(false); setAddingSubFor(null); }} title="Категории склада">

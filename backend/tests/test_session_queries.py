@@ -416,3 +416,59 @@ def test_payroll_orders_by_calendar_date_and_counts_both_formats(database):
     initial, _ = bootstrap(database, "worker")
     items = initial.staffProfile.payrollSummary.bookingItems
     assert [row.bookingId for row in items] == ["b-3", "b-2", "b-1", "b-0"]
+
+
+@pytest.mark.parametrize("role", ["owner", "accountant", "admin"])
+def test_versioned_session_bounds_history_and_paginates_without_losing_clients(database, role, monkeypatch):
+    app, engine = database
+    monkeypatch.setattr(app, "_local_today", lambda: date(2026, 12, 29))
+    common = datetime(2023, 5, 3, tzinfo=UTC)
+    with Session(engine) as db:
+        for i in range(510):
+            db.add(app.Client(
+                id=f"c-{i}", name=f"Клиент {i}", phone=str(i),
+                updated_at=common, created_at=common,
+                deleted_at=common if i == 509 else None,
+            ))
+            day = "03.05.2023" if i > 1 else ("2026-12-29" if i else "28.12.2026")
+            db.add(app.Expense(id=f"e-{i}", title="химия", amount=10, category="прочее", date=day))
+            db.add(app.Income(id=f"i-{i}", source="прочее", amount=10, created_by_id="owner", date=day))
+        db.commit()
+
+    legacy, _ = bootstrap(database, role, compact=True, defer_history=True)
+    data, _ = bootstrap(database, role, compact=True, defer_history=True, session_version=2)
+    assert not legacy.clientsDeferred and len(legacy.clients) == 511
+    assert data.clientsDeferred and data.clientCount == 511 and data.clients == []
+    assert len(data.model_dump_json().encode()) < 50_000
+    if role != "admin":
+        assert len(legacy.expenses) == len(legacy.incomes) == 510
+        for items in (data.expenses, data.incomes):
+            assert 10 <= len(items) <= 12
+            assert {"2026-12-29", "28.12.2026"} <= {row.date for row in items}
+    else:
+        assert data.expenses == data.incomes == []
+
+    session = {"actorId": role, "role": role, "displayName": role}
+    with Session(engine) as db:
+        actual = []
+        cursor = None
+        for _ in range(4):
+            page = app.get_session_clients(session_data=session, db=db, after_id=cursor, limit=200)
+            assert page.clientCount == data.clientCount
+            assert page.session == data.session and len(page.clients) <= 200
+            actual.extend(page.clients)
+            cursor = page.nextAfterId
+            if not cursor:
+                break
+        assert actual == legacy.clients
+        with pytest.raises(app.HTTPException) as exc:
+            app.get_session_clients(session_data=session, db=db, after_id="c-509", limit=1)
+        assert exc.value.status_code == 409
+
+
+@pytest.mark.parametrize("role", ["client", "worker"])
+def test_directory_denies_non_staff_clients_and_workers(database, role):
+    app, engine = database
+    with Session(engine) as db, pytest.raises(app.HTTPException) as exc:
+        app.get_session_clients(session_data={"role": role, "actorId": role}, db=db, limit=100)
+    assert exc.value.status_code == 403

@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { motion } from 'motion/react';
+import { useWriteOffHistory } from '../../shared/useWriteOffHistory';
+import { useStockReceipt } from '../../shared/useStockReceipt';
 import { AlertCircle, Box, History, Plus, X } from 'lucide-react';
 import { useApp, type StockCategory } from '../../../context/AppContext';
 import { Button, Dialog, FormRow, Input, Money, Sheet, toast } from '../../atmosfera';
@@ -96,10 +98,8 @@ export function AdminStockPage() {
   const {
     stockItems,
     stockCategories,
-    addStockItem,
     deleteStockItem,
     writeOffStock,
-    getWriteOffHistory,
     addStockCategory,
     updateStockCategory,
     deleteStockCategory,
@@ -110,8 +110,8 @@ export function AdminStockPage() {
   const [showWriteOff, setShowWriteOff] = useState<string | null>(null);
   const [writeOffQty, setWriteOffQty] = useState('1');
   const [writingOff, setWritingOff] = useState(false);
-  const [writeOffHistory, setWriteOffHistory] = useState<any[]>([]);
   const [showWriteOffHistory, setShowWriteOffHistory] = useState(false);
+  const { writeOffHistory, historyStatus } = useWriteOffHistory(showWriteOffHistory);
   const [stockForm, setStockForm] = useState<StockForm>(EMPTY_STOCK_FORM);
   // Инлайн-переименование категорий (замена window.prompt)
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
@@ -128,23 +128,10 @@ export function AdminStockPage() {
   const categoryTree = useMemo(() => buildCategoryTree(stockCategories), [stockCategories]);
   const flattenedForSelect = useMemo(() => flattenCategories(stockCategories), [stockCategories]);
 
-  useEffect(() => {
-    if (showWriteOffHistory) {
-      getWriteOffHistory().then(setWriteOffHistory).catch(() => {});
-    }
-  }, [showWriteOffHistory]);
-
-  const handleAddStock = () => {
-    if (!stockForm.name || !stockForm.qty) return;
-    const qty = Number(stockForm.qty.replace(',', '.'));
-    const rawPrice = Number(stockForm.unitPrice.replace(',', '.'));
-    const unitPrice = stockForm.priceMode === 'total' && qty > 0 ? rawPrice / qty : rawPrice;
-    const selectedCat = stockCategories.find((c) => c.id === stockForm.categoryId);
-    addStockItem({ name: stockForm.name, qty, unit: stockForm.unit, unitPrice, category: selectedCat?.name || stockForm.category, categoryId: stockForm.categoryId || undefined });
+  const { addingStock, handleAddStock, receiptError, clearReceiptError } = useStockReceipt(stockForm, () => {
     setShowAddStock(false);
     setStockForm(EMPTY_STOCK_FORM);
-    toast({ type: 'success', title: `Товар "${stockForm.name}" добавлен на склад` });
-  };
+  });
 
   const handleWriteOff = async () => {
     if (!showWriteOff || writingOff) return;
@@ -453,7 +440,6 @@ export function AdminStockPage() {
         <button
           onClick={() => {
             setShowWriteOffHistory(!showWriteOffHistory);
-            if (!showWriteOffHistory) getWriteOffHistory().then(setWriteOffHistory).catch(() => {});
           }}
           className={`${glass} flex w-full items-center justify-between rounded-xl px-4 py-3 text-sm font-medium`}
         >
@@ -465,7 +451,9 @@ export function AdminStockPage() {
         </button>
         {showWriteOffHistory && (
           <div className="mt-2 space-y-2">
-            {writeOffHistory.length === 0 && (
+            {historyStatus === 'loading' && <p role="status" className="py-3 text-center text-xs">Загрузка списаний…</p>}
+            {historyStatus === 'failed' && <p role="alert" className="py-3 text-center text-xs text-red-500">Не удалось загрузить историю. Откройте её повторно.</p>}
+            {historyStatus === 'ready' && writeOffHistory.length === 0 && (
               <div className={`py-4 text-center text-xs ${sub}`}>Нет списаний</div>
             )}
             {writeOffHistory.map((w) => (
@@ -497,8 +485,10 @@ export function AdminStockPage() {
       </div>
 
       {/* Добавление товара  -  DS Sheet */}
-      <Sheet open={showAddStock} onClose={() => setShowAddStock(false)} title="Добавить товар">
-        <div className="space-y-3">
+      <Sheet open={showAddStock} onClose={() => {
+        if (!addingStock) { clearReceiptError(); setShowAddStock(false); }
+      }} title="Добавить товар">
+        <fieldset disabled={addingStock} className="space-y-3 min-w-0">
           <FormRow label="Название">
             <Input placeholder="Автошампунь..." value={stockForm.name} onChange={(e) => setStockForm((p) => ({ ...p, name: e.target.value }))} />
           </FormRow>
@@ -538,7 +528,7 @@ export function AdminStockPage() {
               value={stockForm.categoryId}
               onChange={(e) => {
                 const cat = stockCategories.find((c) => c.id === e.target.value);
-                setStockForm((p) => ({ ...p, categoryId: e.target.value, category: cat?.name || p.category }));
+                setStockForm((p) => ({ ...p, categoryId: e.target.value, category: cat?.name || '' }));
               }}
             >
               <option value=""> -  Без категории  - </option>
@@ -552,9 +542,10 @@ export function AdminStockPage() {
               <div className={`mt-1 text-xs ${sub}`}>Сначала создайте категорию в менеджере категорий</div>
             )}
           </FormRow>
-        </div>
+        </fieldset>
+        {receiptError && <p role="alert" className="mt-3 text-sm text-red-500">{receiptError}</p>}
         <div className="mt-5 pb-2">
-          <Button size="lg" disabled={!stockForm.name || !stockForm.qty} onClick={handleAddStock}>
+          <Button size="lg" disabled={addingStock || !stockForm.name.trim() || !stockForm.qty} onClick={handleAddStock}>
             Добавить на склад
           </Button>
         </div>

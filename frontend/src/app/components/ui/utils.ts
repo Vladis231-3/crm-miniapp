@@ -36,7 +36,7 @@ export function isFixedMasterService(
       const byId = services.find((s) => s.id === serviceId);
       if (byId) {
         if (norm(byId.name) === KNOWN) return true;
-        if (Boolean(byId.isFixedMaster)) return true;
+        if (byId.isFixedMaster) return true;
       }
     }
     // 3) совпадение по имени из списка (если serviceName — это имя, а не id)
@@ -44,7 +44,7 @@ export function isFixedMasterService(
       const byName = services.find((s) => norm(s.name) === norm(serviceName));
       if (byName) {
         if (norm(byName.name) === KNOWN) return true;
-        if (Boolean(byName.isFixedMaster)) return true;
+        if (byName.isFixedMaster) return true;
       }
     }
   }

@@ -6,6 +6,7 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
+    DDL,
     JSON,
     Boolean,
     DateTime,
@@ -18,6 +19,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    event,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import TypeDecorator
@@ -34,7 +36,10 @@ def utc_now() -> datetime:
 
 class Client(Base):
     __tablename__ = "clients"
-    __table_args__ = (Index("ix_clients_phone", "phone"),)
+    __table_args__ = (
+        Index("ix_clients_phone", "phone"),
+        Index("ix_clients_directory", "deleted_at", "updated_at", "created_at", "id"),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     telegram_id: Mapped[str | None] = mapped_column(
@@ -69,6 +74,9 @@ class Client(Base):
     deleted_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, default=None
     )
+
+    # Скрытие в справочнике. Не использовать как признак удаления.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     bookings: Mapped[list[Booking]] = relationship(back_populates="client")
 
@@ -119,7 +127,7 @@ class StaffUser(Base):
         DateTime(timezone=True), nullable=True
     )
     extra_roles: Mapped[list[str]] = mapped_column(_StaffRoles(), default=list)
-    default_percent: Mapped[float] = mapped_column(Numeric(7, 5), default=0)
+    default_percent: Mapped[float] = mapped_column(Numeric(8, 5, asdecimal=False), default=0)
     salary_base: Mapped[int] = mapped_column(Integer, default=0)
     salary_per_shift: Mapped[int] = mapped_column(Integer, default=DEFAULT_SHIFT_PAY)
     available: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -270,6 +278,7 @@ class Booking(Base):
     # T3: ключ идемпотентности создания (clientRequestId). Повтор с тем же
     # ключом возвращает существующую запись вместо дубликата.
     op_key: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
+    op_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
 
     # «Откуда о нас узнал» — на уровне визита (дублируется в карточку клиента).
 
@@ -317,7 +326,7 @@ class BookingWorker(Base):
     booking_id: Mapped[str] = mapped_column(String(64), ForeignKey("bookings.id", ondelete="CASCADE"))
     worker_id: Mapped[str] = mapped_column(String(64), ForeignKey("staff_users.id", ondelete="CASCADE"))
     worker_name: Mapped[str] = mapped_column(String(120))
-    percent: Mapped[int] = mapped_column(Integer)
+    percent: Mapped[float] = mapped_column(Numeric(8, 5, asdecimal=False))
     pay_type: Mapped[str] = mapped_column(String(16), default="percent")
     fixed_amount: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
     override_earned: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
@@ -396,6 +405,58 @@ class AdditionalServiceWorker(Base):
     worker: Mapped[StaffUser] = relationship()
 
 
+class PollingUpdate(Base):
+    """Учёт update_id без текста успешно обработанных сообщений."""
+    __tablename__ = "polling_updates"
+    __table_args__ = (Index("ix_polling_updates_status_updated", "status", "updated_at"),)
+
+    id: Mapped[str] = mapped_column(String(96), primary_key=True)
+    status: Mapped[str] = mapped_column(String(16))
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    lease: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    error_type: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    payload: Mapped[dict | None] = mapped_column(JSON, nullable=True, default=None)
+
+
+class ContactRequest(Base):
+    """Входящие заявки хранятся независимо от доставки Telegram и очистки уведомлений."""
+    __tablename__ = "contact_requests"
+    __table_args__ = (Index("ix_contact_requests_created", "created_at", "id"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    source: Mapped[str] = mapped_column(String(32))
+    name: Mapped[str] = mapped_column(String(100))
+    phone: Mapped[str] = mapped_column(String(32))
+    service: Mapped[str] = mapped_column(String(120))
+    message: Mapped[str] = mapped_column(Text)
+    delivery_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    op_key: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
+    op_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+# В Supabase у новых таблиц могут быть автоматические права для Data API.
+# Формы и очередь обслуживаются через FastAPI. Ограничиваем их при CREATE
+# в той же транзакции. Существующие таблицы и пользовательские политики
+# при повторном запуске не затрагиваются.
+_PRIVATE_INBOX = DDL("""
+DO $crm$
+BEGIN
+    IF pg_catalog.to_regrole('supabase_admin') IS NOT NULL
+       AND pg_catalog.to_regrole('anon') IS NOT NULL
+       AND pg_catalog.to_regrole('authenticated') IS NOT NULL THEN
+        REVOKE ALL ON TABLE %(fullname)s FROM PUBLIC, anon, authenticated;
+        ALTER TABLE %(fullname)s ENABLE ROW LEVEL SECURITY;
+    END IF;
+END;
+$crm$
+""").execute_if(dialect="postgresql")
+
+for _inbox in (ContactRequest, PollingUpdate):
+    event.listen(_inbox.__table__, "after_create", _PRIVATE_INBOX)
+
+
 class Notification(Base):
     __tablename__ = "notifications"
     __table_args__ = (
@@ -439,6 +500,9 @@ class StockCategory(Base):
 
 class StockItem(Base):
     __tablename__ = "stock_items"
+    __table_args__ = (Index("ux_stock_items_op_key", "op_key", unique=True),)
+    op_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    op_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     name: Mapped[str] = mapped_column(String(120))
@@ -475,6 +539,7 @@ class Expense(Base):
     booking_id: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
     # T3: ключ идемпотентности создания (clientRequestId), см. Booking.op_key.
     op_key: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
+    op_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now
     )
@@ -591,7 +656,14 @@ class AppSetting(Base):
     __tablename__ = "app_settings"
 
     key: Mapped[str] = mapped_column(String(120), primary_key=True)
-    value: Mapped[dict[str, Any]] = mapped_column(JSON)
+    # Формы и параметры сохраняют словарь, история проверок смены — список.
+    value: Mapped[dict[str, Any] | list[dict[str, Any]]] = mapped_column(JSON)
+
+    @property
+    def mapping(self) -> dict[str, Any]:
+        if not isinstance(self.value, dict):
+            raise TypeError(f"Ожидался словарь настроек {self.key}")
+        return self.value
 
 
 class UploadedFile(Base):
@@ -637,6 +709,7 @@ class Income(Base):
 
     # T3: ключ идемпотентности создания (clientRequestId), см. Booking.op_key.
     op_key: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
+    op_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
 
     created_by: Mapped[StaffUser] = relationship(back_populates="incomes")
 
@@ -719,6 +792,7 @@ class DepositTransaction(Base):
     created_by_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # T5: ключ идемпотентности (clientRequestId), см. Booking.op_key.
     op_key: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
+    op_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now
     )
@@ -769,6 +843,11 @@ class OwnerProfitShare(Base):
     )
     paid_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+    # У старых выплат связь может быть неизвестна. Не восстанавливаем её
+    # по близости времени или совпадению сумм.
+    payout_entry_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("payroll_entries.id"), nullable=True, index=True
     )
 
 
@@ -897,6 +976,7 @@ class Outbox(Base):
     __tablename__ = "outbox"
     __table_args__ = (
         Index("ix_outbox_status_retry", "status", "next_retry_at"),
+        Index("ix_outbox_booking_id", "booking_id"),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)

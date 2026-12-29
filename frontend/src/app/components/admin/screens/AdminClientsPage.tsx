@@ -15,9 +15,10 @@ import {
 import { getClientHistories, type ClientHistory } from '../../../utils/clientHistory';
 import { REFERRAL_SOURCES } from '../../../constants/referralSources';
 import { BookingSearchField } from '../../shared/BookingSearchField';
+import { ClientArchiveAction, useClientList } from '../../shared/ClientArchive';
 import { ClientVisitReport } from '../../shared/ClientVisitReport';
 import { searchBookings } from '../../../utils/bookingSearch';
-import { Button, Card, Dialog, FormRow, Input, Money, Sheet, StatTile, StatusBadge, Textarea } from '../../atmosfera';
+import { Button, Card, Dialog, FormRow, Input, Money, Sheet, StatTile, StatusBadge, Textarea, toast } from '../../atmosfera';
 
 type ClientSearchMode = 'phone' | 'plate' | 'name';
 
@@ -45,11 +46,10 @@ const incompleteDot = (
   <span className="absolute -right-1 -top-1 size-3.5 animate-pulse rounded-full bg-[var(--status-danger)] shadow-lg shadow-red-500/50 ring-2 ring-white dark:ring-gray-900" />
 );
 
-const ClientRow = memo(function ClientRow({ client, history, onSelect, onDelete }: {
+const ClientRow = memo(function ClientRow({ client, history, onSelect }: {
   client: RegisteredClient;
   history?: ClientHistory;
   onSelect: (id: string) => void;
-  onDelete: (client: { id: string; name: string }) => void;
 }) {
   const spent = history?.totalSpent ?? 0;
   const last = history?.lastVisit;
@@ -64,7 +64,7 @@ const ClientRow = memo(function ClientRow({ client, history, onSelect, onDelete 
       role="button"
       tabIndex={0}
       onKeyDown={(event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
+        if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
           event.preventDefault();
           onSelect(client.id);
         }
@@ -85,7 +85,7 @@ const ClientRow = memo(function ClientRow({ client, history, onSelect, onDelete 
           <div className={`text-xs ${sub}`}>{client.car || 'Автомобиль не указан'}</div>
           {client.plate && <div className={`font-mono text-xs ${sub}`}>{client.plate}</div>}
           {phone ? (
-            <a href={`tel:${phone}`} className="mt-0.5 flex items-center gap-1 text-xs text-[var(--primary-600)]">
+            <a href={`tel:${phone}`} onClick={event => event.stopPropagation()} className="mt-0.5 flex items-center gap-1 text-xs text-[var(--primary-600)]">
               <Phone size={10} strokeWidth={1.75} aria-hidden />
               {phone}
             </a>
@@ -97,16 +97,7 @@ const ClientRow = memo(function ClientRow({ client, history, onSelect, onDelete 
           </div>
         </div>
         <div className="flex items-center gap-2">
-          <button
-            onClick={(event) => {
-              event.stopPropagation();
-              onDelete({ id: client.id, name: client.name });
-            }}
-            className="rounded-xl bg-[var(--status-danger-soft)] p-2 text-[var(--status-danger)]"
-            aria-label={`Удалить клиента ${client.name}`}
-          >
-            <Trash2 size={16} strokeWidth={1.75} />
-          </button>
+          <ClientArchiveAction client={client} compact />
           <ChevronRight size={16} strokeWidth={1.75} className={sub} aria-hidden />
         </div>
       </div>
@@ -146,10 +137,12 @@ export function AdminClientsPage({ onAddPastBooking, onOpenBooking }: {
   const [historyQuery, setHistoryQuery] = useState('');
   const [cardDrafts, setCardDrafts] = useState<Record<string, { adminRating: number; adminNote: string; referralSource: string }>>({});
   const [savingCardId, setSavingCardId] = useState<string | null>(null);
+  const [deleteFailure, setDeleteFailure] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<{ id: string; name: string } | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [createForm, setCreateForm] = useState<CreateClientForm>(EMPTY_CREATE_FORM);
-  const [createErrors, setCreateErrors] = useState<{ name?: string; phone?: string; car?: string; plate?: string }>({});
+  const [createErrors, setCreateErrors] = useState<{ general?: string; name?: string; phone?: string; car?: string; plate?: string }>({});
   const [createSaving, setCreateSaving] = useState(false);
 
   const selectedClient = useMemo(
@@ -164,23 +157,26 @@ export function AdminClientsPage({ onAddPastBooking, onOpenBooking }: {
     setHistoryQuery('');
   }, []);
 
+  const { rows, tabs, archived, setArchived } = useClientList(registeredClients);
+  const [visibleCount, setVisibleCount] = useState(100);
+  useEffect(() => setVisibleCount(100), [archived, clientSearchQuery, clientSearchMode]);
   const filteredClients = useMemo(() => {
-    if (!clientSearchQuery.trim()) return registeredClients;
+    if (!clientSearchQuery.trim()) return rows;
     if (clientSearchMode === 'name') {
       const query = clientSearchQuery.trim().toLowerCase();
-      return registeredClients.filter((client) => client.name.toLowerCase().includes(query));
+      return rows.filter((client) => client.name.toLowerCase().includes(query));
     }
     if (clientSearchMode === 'phone') {
       const query = normalizePhoneSearchValue(clientSearchQuery);
-      return query ? registeredClients.filter((client) => normalizePhoneSearchValue(client.phone).includes(query)) : registeredClients;
+      return query ? rows.filter((client) => normalizePhoneSearchValue(client.phone).includes(query)) : rows;
     }
     const query = normalizePlateInput(clientSearchQuery);
-    if (!query) return registeredClients;
-    return registeredClients.filter((client) =>
+    if (!query) return rows;
+    return rows.filter((client) =>
       normalizePlateInput(client.plate || '').includes(query)
       || client.vehicles?.some((vehicle) => normalizePlateInput(vehicle.plate || '').includes(query)),
     );
-  }, [registeredClients, clientSearchQuery, clientSearchMode]);
+  }, [rows, clientSearchQuery, clientSearchMode]);
 
   const selectedHistory = selectedClient ? clientHistories.get(selectedClient.id) : undefined;
   const selectedClientBookings = selectedHistory?.bookings ?? [];
@@ -226,7 +222,13 @@ export function AdminClientsPage({ onAddPastBooking, onOpenBooking }: {
       setCreateForm(EMPTY_CREATE_FORM);
       setCreateErrors({});
       setShowCreate(false);
-      setSelectedClientId(created.id);
+      if (registeredClients.some(client => client.id === created.id && client.archivedAt)) {
+        toast({ type: 'success', title: 'Восстановили прежнюю карточку без изменений' });
+      }
+      setArchived(false);
+      selectClient(created.id);
+    } catch (error) {
+      setCreateErrors({ general: error instanceof Error ? error.message : 'Не удалось создать клиента' });
     } finally {
       setCreateSaving(false);
     }
@@ -267,6 +269,7 @@ export function AdminClientsPage({ onAddPastBooking, onOpenBooking }: {
         </div>
       </div>
 
+      {!selectedClient && registeredClients.length > 0 && tabs}
       {/* Поиск */}
       {!selectedClient && registeredClients.length > 0 && (
         <div className={`${glass} mb-4 rounded-2xl p-3`}>
@@ -307,19 +310,23 @@ export function AdminClientsPage({ onAddPastBooking, onOpenBooking }: {
       )}
 
       {/* Список */}
-      {!selectedClient && filteredClients.map((client) => (
+      {!selectedClient && filteredClients.slice(0, visibleCount).map((client) => (
         <ClientRow
           key={client.id}
           client={client}
           history={clientHistories.get(client.id)}
           onSelect={selectClient}
-          onDelete={setPendingDelete}
         />
       ))}
+      {!selectedClient && filteredClients.length > visibleCount && (
+        <button type="button" className="w-full rounded-xl border py-3 text-sm" onClick={() => setVisibleCount(n => n + 100)}>
+          Показать ещё · {visibleCount} из {filteredClients.length}
+        </button>
+      )}
       {!selectedClient && registeredClients.length > 0 && filteredClients.length === 0 && (
         <div className={`${glass} rounded-2xl p-6 text-center`}>
-          <div className="mb-1 font-medium">Ничего не найдено</div>
-          <div className={`text-sm ${sub}`}>Попробуйте другое имя, телефон или госномер</div>
+          <div className="mb-1 font-medium">{archived && !rows.length ? 'Архив пуст' : 'Ничего не найдено'}</div>
+          {rows.length > 0 && <div className={`text-sm ${sub}`}>Попробуйте другое имя, телефон или госномер</div>}
         </div>
       )}
 
@@ -361,15 +368,16 @@ export function AdminClientsPage({ onAddPastBooking, onOpenBooking }: {
                     <div className={`mt-1 text-sm ${sub}`}>Телефон не указан</div>
                   )}
                 </div>
-                <button
+                {!selectedClient.archivedAt && <button
                   onClick={() => setPendingDelete({ id: selectedClient.id, name: selectedClient.name })}
                   className="rounded-xl bg-[var(--status-danger-soft)] p-2 text-[var(--status-danger)]"
                   aria-label={`Удалить клиента ${selectedClient.name}`}
                 >
                   <Trash2 size={16} strokeWidth={1.75} />
-                </button>
+                </button>}
               </div>
 
+              <ClientArchiveAction client={selectedClient} />
               {selectedClient.adminNote && (
                 <div className="mb-4 rounded-xl border border-[color-mix(in_srgb,var(--status-warning)_25%,transparent)] bg-[var(--status-warning-soft)] px-3 py-2.5 text-sm text-[var(--status-warning)]">
                   <div className="mb-1 text-xs font-medium">⚑ Примечание:</div>
@@ -485,19 +493,29 @@ export function AdminClientsPage({ onAddPastBooking, onOpenBooking }: {
       {/* Удаление  -  DS Dialog вместо window.confirm */}
       <Dialog
         open={Boolean(pendingDelete)}
-        onClose={() => setPendingDelete(null)}
+        onClose={() => { if (!deleting) { setDeleteFailure(null); setPendingDelete(null); } }}
         title="Удалить клиента?"
         footer={
           <>
-            <Button variant="secondary" className="flex-1" onClick={() => setPendingDelete(null)}>
+            <Button variant="secondary" className="flex-1" disabled={deleting} onClick={() => { setDeleteFailure(null); setPendingDelete(null); }}>
               Отмена
             </Button>
             <Button
               variant="danger"
               className="flex-1"
+              disabled={deleting}
               onClick={async () => {
-                if (pendingDelete) await deleteClient(pendingDelete.id);
-                setPendingDelete(null);
+                if (!pendingDelete || deleting) return;
+                setDeleting(true);
+                setDeleteFailure(null);
+                try {
+                  await deleteClient(pendingDelete.id);
+                  setPendingDelete(null);
+                } catch (error) {
+                  setDeleteFailure(error instanceof Error ? error.message : 'Не удалось удалить клиента');
+                } finally {
+                  setDeleting(false);
+                }
               }}
             >
               Удалить
@@ -506,7 +524,8 @@ export function AdminClientsPage({ onAddPastBooking, onOpenBooking }: {
         }
       >
         Клиент «{pendingDelete?.name}» и его доступ в Mini App будут удалены.
-        История записей останется.
+        Удалить можно только профиль без записей, долга и депозита.
+        {deleteFailure && <p role="alert" className="mt-2 text-red-500">{deleteFailure}</p>}
       </Dialog>
 
       {/* Создание  -  DS Sheet */}
@@ -560,6 +579,7 @@ export function AdminClientsPage({ onAddPastBooking, onOpenBooking }: {
           </FormRow>
         </div>
         <div className="mt-5 pb-2">
+          {createErrors.general && <p role="alert" className="mb-2 text-sm text-red-500">{createErrors.general}</p>}
           <Button size="lg" loading={createSaving} onClick={() => { void handleCreateSubmit(); }}>
             Создать клиента
           </Button>

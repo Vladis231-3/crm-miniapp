@@ -5,10 +5,13 @@
   "author": "Atmosfera",
   "main": "src/main.js",
   "scripts": {
+    "prestart": "python ../../desktop/build.py",
     "start": "electron .",
-    "build": "electron-builder build --win portable",
+    "prebuild": "python ../../desktop/build.py",
+    "build": "electron-builder build --win portable --publish never",
+    "build:unsigned": "python ../../desktop/build.py && electron-builder build --win portable --publish never --config.win.signAndEditExecutable=false",
     "test": "node --test test/*.test.js",
-    "check": "node --check src/main.js && node --check src/url-policy.js"
+    "check": "node --check src/main.js && node --check src/url-policy.js && node --check src/backend-process.js"
   },
   "build": {
     "appId": "com.atmosfera.crm",
@@ -17,16 +20,33 @@
       "target": ["portable"]
     },
     "asar": false,
+    "files": ["src/**", "icon.ico", "package.json"],
     "extraResources": [
       {
-        "from": "../../desktop/build/atmosfera-backend",
+        "from": "../../desktop/dist/atmosfera-backend",
         "to": "backend",
-        "filter": ["**/*", "!**/.env", "!**/.env.*"]
+        "filter": ["**/*", "!**/.env", "!**/.env.*", "!data/**", "!**/*.sqlite*", "!**/*.db", "!**/*.log"]
       }
     ]
   },
   "devDependencies": {
-    "electron": "^33.0.0",
-    "electron-builder": "^25.0.0"
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "overrides": {
+    "app-builder-lib": {
+      "semver": "7.8.6",
+      "minimatch": "11.0.30",
+      "tar": "8.2.3"
+    },
+    "@electron/universal": {
+      "minimatch": "11.0.30"
+    },
+    "node-gyp": {
+      "tar": "8.2.3"
+    }
   }
 }

@@ -8,19 +8,15 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import unittest
 import urllib.parse
-from pathlib import Path
-from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if name in {"app", "backend.app", "bot"} or name.startswith(("app.", "backend.app.")):
-            del sys.modules[name]
+if __package__:
+    from .isolation import new_database_path, reset_app_modules
+else:
+    from isolation import new_database_path, reset_app_modules
 
 
 def build_init_data(telegram_id: str) -> str:
@@ -29,9 +25,7 @@ def build_init_data(telegram_id: str) -> str:
 
 class ContactAbuseTests(unittest.TestCase):
     def setUp(self) -> None:
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_suite_{uuid4().hex}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -88,7 +82,8 @@ class ContactAbuseTests(unittest.TestCase):
     def test_legit_contact_still_accepted(self) -> None:
         response = self.post_contact()
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertIn("отправлена", response.json()["message"])
+        self.assertEqual(response.json()["message"], "Заявка принята")
+        self.assertTrue(response.json()["id"].startswith("lead-"))
 
     def test_oversized_message_rejected_with_422(self) -> None:
         response = self.post_contact(message="x" * 2001)

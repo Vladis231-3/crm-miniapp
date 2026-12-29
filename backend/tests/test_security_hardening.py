@@ -7,6 +7,7 @@ import time
 from urllib.parse import urlencode
 
 import pytest
+
 from app.security import validate_telegram_init_data
 
 BOT_TOKEN = "123456:test-token"

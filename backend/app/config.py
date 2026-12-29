@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -10,14 +11,61 @@ from dotenv import load_dotenv
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT_DIR / "data"
-if os.getenv("VERCEL"):
-    default_data_dir = "/tmp"
-else:
-    default_data_dir = "/data" if os.getenv("AMVERA") else DATA_DIR.as_posix()
-PERSISTENT_DATA_DIR = Path(os.getenv("PERSISTENT_DATA_DIR", default_data_dir))
-DEFAULT_DB_PATH = PERSISTENT_DATA_DIR / "crm.sqlite3"
 
-load_dotenv(ROOT_DIR / ".env")
+
+def _default_data_dir() -> Path:
+    if os.getenv("VERCEL"):
+        return Path("/tmp")
+    if os.getenv("AMVERA"):
+        return Path("/data")
+    return DATA_DIR
+
+
+def _database_override() -> str | None:
+    return os.getenv("BACKEND_DATABASE_URL") or os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URL")
+
+
+def _storage_in_use(folder: Path) -> bool:
+    if not _database_override() and any(
+        (folder / f"crm.sqlite3{suffix}").exists() for suffix in ("", "-wal", "-shm", "-journal")
+    ):
+        return True
+    uploads = folder / "uploads"
+    return uploads.is_dir() and any(uploads.iterdir())
+
+
+def _load_storage_dir() -> Path:
+    # Старые версии вычисляли путь до чтения .env. Запоминаем только
+    # прежний каталог, чтобы при обновлении не скрыть уже созданные данные.
+    old_default = _default_data_dir()
+    inherited = os.getenv("PERSISTENT_DATA_DIR")
+    # На компьютерах с python-dotenv до 1.2 флаг сам по себе не работает.
+    if os.getenv("PYTHON_DOTENV_DISABLED", "").strip().lower() not in {"1", "true", "t", "yes", "y", "on"}:
+        load_dotenv(ROOT_DIR / ".env", override=False)
+    if inherited:
+        return Path(inherited).resolve()
+    configured = os.getenv("PERSISTENT_DATA_DIR", "").strip()
+    target = (ROOT_DIR / configured).resolve() if configured else _default_data_dir()
+    if target != old_default and _storage_in_use(old_default):
+        if _storage_in_use(target):
+            raise RuntimeError(
+                "Найдены данные и в прежнем каталоге CRM, и по пути из backend/.env. "
+                "Сверьте копии и явно укажите PERSISTENT_DATA_DIR в окружении процесса."
+            )
+        warnings.warn(
+            "Найдены данные прежней установки CRM. Сохранён прежний каталог данных. "
+            "Проверьте резервную копию и PERSISTENT_DATA_DIR перед переносом.",
+            RuntimeWarning, stacklevel=2,
+        )
+        target = old_default
+    if configured:
+        # Дочерние процессы uvicorn должны открыть тот же каталог.
+        os.environ["PERSISTENT_DATA_DIR"] = str(target)
+    return target
+
+
+PERSISTENT_DATA_DIR = _load_storage_dir()
+DEFAULT_DB_PATH = PERSISTENT_DATA_DIR / "crm.sqlite3"
 
 _STRONG_ENVIRONMENTS = {"production", "staging"}
 _WEAK_APP_SECRETS = {
@@ -212,10 +260,7 @@ def get_settings() -> Settings:
     raw_origins = os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
     origins = _parse_cors_origins(raw_origins, strong_environment=strong_environment)
     database_url = _normalize_database_url(
-        os.getenv("BACKEND_DATABASE_URL")
-        or os.getenv("DATABASE_URL")
-        or os.getenv("POSTGRES_URL")
-        or f"sqlite:///{DEFAULT_DB_PATH.as_posix()}"
+        _database_override() or f"sqlite:///{DEFAULT_DB_PATH.as_posix()}"
     )
     if strong_environment and os.getenv("VERCEL") and database_url.startswith("sqlite"):
         raise RuntimeError("Vercel production requires an external PostgreSQL DATABASE_URL")

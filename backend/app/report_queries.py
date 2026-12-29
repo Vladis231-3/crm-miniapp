@@ -1,7 +1,7 @@
 """Пакетное чтение данных для расчётов. Справочники живут только в рамках отчёта."""
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from itertools import islice
@@ -88,7 +88,7 @@ class ReportSplits:
     outsourcers: dict[str, str] = field(default_factory=dict)
 
 
-def load_report_splits(db: Session, bookings: list[Booking]) -> ReportSplits:
+def load_report_splits(db: Session, bookings: Sequence[Booking]) -> ReportSplits:
     """Фактические проводки по дате заказа, включая выплаты за пределами периода."""
     result = ReportSplits(load_split_catalog(db) if bookings else SplitCatalog({}, {}))
     for ids in id_batches(b.id for b in bookings):
@@ -97,7 +97,8 @@ def load_report_splits(db: Session, bookings: list[Booking]) -> ReportSplits:
             .where(PiggyBankTransaction.deleted_at.is_(None), PiggyBankTransaction.booking_id.in_(ids))
             .order_by(PiggyBankTransaction.created_at)
         ):
-            result.transactions.setdefault(tx.booking_id, []).append(tx)
+            if tx.booking_id is not None:
+                result.transactions.setdefault(tx.booking_id, []).append(tx)
         for share, name in db.execute(
             select(OwnerProfitShare, StaffUser.name)
             .join(StaffUser, StaffUser.id == OwnerProfitShare.owner_id)
@@ -107,7 +108,8 @@ def load_report_splits(db: Session, bookings: list[Booking]) -> ReportSplits:
             result.shares.setdefault(share.booking_id, []).append(share)
             result.owner_names[share.owner_id] = name
     for ids in id_batches({b.outsourcer_id for b in bookings if b.is_outsource and b.outsourcer_id}):
-        result.outsourcers.update(db.execute(
+        for key, name in db.execute(
             select(Outsourcer.id, Outsourcer.name).where(Outsourcer.id.in_(ids))
-        ).all())
+        ):
+            result.outsourcers[key] = name
     return result

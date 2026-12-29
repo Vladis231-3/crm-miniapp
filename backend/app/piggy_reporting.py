@@ -15,6 +15,16 @@ if TYPE_CHECKING:
     from .models import PiggyBankTransaction
 
 
+@dataclass(frozen=True, slots=True)
+class DailyAmount:
+    """Сводное движение вне периода детализации."""
+    date: str
+    resource_group: str
+    amount: Decimal
+    id: None = None
+    created_at: None = None
+
+
 @lru_cache(maxsize=4096)
 def piggy_day(value: str | None) -> date | None:
     if not value:
@@ -51,7 +61,7 @@ class PiggyPeriod:
 
 
 def period_balances(
-    ledger: Iterable[PiggyBankTransaction], groups: Iterable[str], start: date | None, end: date | None,
+    ledger: Iterable[PiggyBankTransaction | DailyAmount], groups: Iterable[str], start: date | None, end: date | None,
 ) -> dict[str, PiggyPeriod]:
     """Границы включительные. Правка прошлой даты меняет входящий остаток один раз."""
     totals = {group: PiggyPeriod() for group in groups}
@@ -68,6 +78,8 @@ def period_balances(
             if start and day < start:
                 period.opening += amount
                 continue
+        if isinstance(tx, DailyAmount):
+            raise TypeError("Для периода отчёта нужны отдельные проводки")
         kind = tx.transaction_type
         period.by_type[kind] = period.by_type.get(kind, Decimal(0)) + amount
     return totals

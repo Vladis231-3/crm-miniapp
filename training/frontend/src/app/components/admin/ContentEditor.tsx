@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { motion } from 'motion/react';
 import { Save, Plus, X, Image, Loader2, Upload, AlertCircle } from 'lucide-react';
 import { type ContentData, type ContentHero, type ContentAbout, type ContentService, type ContentWorks, type ContentStats } from '../../context/AppContext';
-import { apiRequest, apiUploadFile } from '../../api';
+import { TRAINING_API as API_BASE, apiRequest, apiUploadFile } from '../../api';
 import { ServiceSearchInput } from '../shared/ServiceSearchInput';
 
 interface ContentEditorProps {
@@ -19,7 +19,6 @@ type EditorTab = 'hero' | 'about' | 'services' | 'works';
 
 const EMPTY_SERVICE: ContentService = { title: '', subtitle: '', description: '', price: '', features: [], image: '', accent: '#2563eb', category: '' };
 const EMPTY_WORK: ContentWorks = { title: '', description: '', image_url: '' };
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
 
 function ImageUploader({ current, onUpload, label, glass, sub }: { current: string; onUpload: (url: string) => void; label: string; glass: string; sub: string }) {
   const [uploading, setUploading] = useState(false);

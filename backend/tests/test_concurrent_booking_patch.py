@@ -9,27 +9,17 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import threading
 import unittest
 import urllib.parse
-from datetime import datetime, timedelta
-from pathlib import Path
-from uuid import uuid4
+from datetime import timedelta
 
 from fastapi.testclient import TestClient
 
-
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if (
-            name == "app"
-            or name.startswith("app.")
-            or name == "backend.app"
-            or name.startswith("backend.app.")
-            or name == "bot"
-        ):
-            del sys.modules[name]
+if __package__:
+    from .isolation import branch_now, new_database_path, reset_app_modules
+else:
+    from isolation import branch_now, new_database_path, reset_app_modules
 
 
 def build_init_data(telegram_id: str) -> str:
@@ -41,9 +31,7 @@ class ConcurrentBookingPatchTests(unittest.TestCase):
     THREADS = 8
 
     def setUp(self) -> None:
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_suite_{uuid4().hex}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -86,9 +74,10 @@ class ConcurrentBookingPatchTests(unittest.TestCase):
         self.client = self.client_manager.__enter__()
 
     def _set_staff_telegram_ids(self) -> None:
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import StaffUser
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             staff = db.scalars(select(StaffUser)).all()
@@ -99,7 +88,7 @@ class ConcurrentBookingPatchTests(unittest.TestCase):
 
     @staticmethod
     def next_active_date() -> str:
-        candidate = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        candidate = branch_now().replace(hour=0, minute=0, second=0, microsecond=0)
         for offset in range(1, 8):
             next_date = candidate + timedelta(days=offset)
             if next_date.weekday() != 6:
@@ -156,12 +145,13 @@ class ConcurrentBookingPatchTests(unittest.TestCase):
         for status in statuses:
             self.assertEqual(status, 200, f"concurrent PATCH failed: {statuses}")
 
-        final_response = self.client.get(
-            f"/api/bookings/{booking_id}",
-            headers={"Authorization": self.admin_token},
-        )
-        if final_response.status_code == 200:
-            self.assertIn(final_response.json()["notes"], values)
+        from app.database import SessionLocal
+        from app.models import Booking
+
+        with SessionLocal() as db:
+            final = db.get(Booking, booking_id)
+            self.assertIsNotNone(final)
+            self.assertIn(final.notes, values)
 
 
 if __name__ == "__main__":

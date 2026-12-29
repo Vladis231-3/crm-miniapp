@@ -1,7 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { reconcileNotifications } from './notifications';
-import { apiDownload, apiRequest, getTelegramWebApp } from '../api';
-import { createSessionRequests, mergeBookingHistory, type BookingHistoryPage } from './sessionRequests';
+import { submitOnce } from '../utils/requestIntent';
+import { apiDownload, apiRequest, getTelegramWebApp, recoverSubmission } from '../api';
+import { createSessionRequests, mergeBookingHistory, type BookingHistoryPage, type ClientDirectoryPage } from './sessionRequests';
 import { formatDate, getScheduleDayIndex, getUpcomingDates, isPastTimeSlot, parseFlexibleDate } from '../utils/date';
 
 export type Role = 'client' | 'admin' | 'worker' | 'owner' | 'accountant';
@@ -9,6 +10,7 @@ export type BookingStatus = 'new' | 'confirmed' | 'scheduled' | 'in_progress' | 
 export type PaymentType = 'cash' | 'transfer' | 'invoice';
 
 export interface SessionInfo {
+  databaseResetEnabled?: boolean;
   role: Role;
   actorId: string;
   sessionId: string;
@@ -56,17 +58,9 @@ export interface ClientProfile {
   registered: boolean;
 }
 
-export interface ActiveSession {
-  id: string;
-  device: string;
-  ipAddress: string;
-  createdAt: Date;
-  lastSeenAt: Date;
-  current: boolean;
-}
-
 export interface RegisteredClient {
   id: string;
+  archivedAt?: string | null;
   name: string;
   phone: string;
   car: string;
@@ -274,6 +268,7 @@ export interface BookingSlotAvailability {
 
 export type BookingCreateInput = Omit<Booking, 'id' | 'createdAt' | 'services' | 'additionalServices' | 'materials' | 'materialsWrittenOff'> & {
   notifyWorkers?: boolean;
+  notifyClient?: boolean;
   services?: BookingServiceItem[];
   additionalServices?: AdditionalService[];
   materials?: BookingMaterial[];
@@ -283,12 +278,7 @@ export type BookingCreateInput = Omit<Booking, 'id' | 'createdAt' | 'services' |
   clientRequestId?: string;
 };
 
-/** T3: стабильный ключ операции; randomUUID с fallback для старых WebView. */
-export function newClientRequestId(): string {
-  const g = globalThis as unknown as { crypto?: { randomUUID?: () => string } };
-  if (g.crypto && typeof g.crypto.randomUUID === 'function') return g.crypto.randomUUID();
-  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-}
+export { newClientRequestId } from '../utils/requestIntent';
 
 export type BookingUpdateInput = Partial<Booking> & {
   notifyWorkers?: boolean;
@@ -575,6 +565,7 @@ export interface DepositSummaryItem {
 }
 
 export interface DepositWashInput {
+  customService?: boolean;
   clientId: string;
   car: string;
   plate: string;
@@ -615,6 +606,7 @@ export interface OwnerDatabaseResetPreview {
   boxesReset: number;
   scheduleReset: number;
   settingsReset: number;
+  tableCounts?: Record<string, number>;
 }
 
 export interface OwnerDatabaseResetStart {
@@ -744,6 +736,8 @@ export interface OwnerReminderDispatchResult {
   clientReminders: number;
   workerReminders: number;
   telegramDelivered: number;
+  telegramQueued: number;
+  telegramFailed: number;
 }
 
 export interface OwnerIntegrations {
@@ -861,6 +855,8 @@ export interface SettingsBundle {
 interface BootstrapPayload {
   session: SessionInfo;
   bookingHistoryFrom?: string | null;
+  clientCount?: number;
+  clientsDeferred?: boolean;
   clientProfile: ClientProfile | null;
   staffProfile: Worker | null;
   clients: Array<Omit<RegisteredClient, 'createdAt'> & { createdAt: string }>;
@@ -884,7 +880,6 @@ interface AppContextType {
   authLoading: boolean;
   error: string | null;
   session: SessionInfo | null;
-  activeSessions: ActiveSession[];
   isDark: boolean;
   toggleTheme: () => void;
   /** Сбросить ручной выбор темы и вернуться к схеме Telegram. */
@@ -893,6 +888,9 @@ interface AppContextType {
   clientProfile: ClientProfile;
   staffProfile: Worker | null;
   clients: RegisteredClient[];
+  clientCount: number;
+  clientsDeferred: boolean;
+  loadClientDirectory: () => Promise<void>;
   bookings: Booking[];
   notifications: Notification[];
   stockItems: StockItem[];
@@ -922,6 +920,7 @@ interface AppContextType {
   updateClientProfile: (profile: Partial<ClientProfile>) => Promise<void>;
   addClient: (client: ClientCreateInput) => Promise<RegisteredClient>;
   updateClientCard: (clientId: string, updates: Partial<Pick<RegisteredClient, 'name' | 'phone' | 'car' | 'plate' | 'plateType' | 'notes' | 'debtBalance' | 'adminRating' | 'adminNote' | 'referralSource'> & { vehicles?: Array<{ car: string; plate: string; plateType?: string; isMain?: boolean }> }>) => Promise<void>;
+  setClientArchived: (clientId: string, archived: boolean) => Promise<void>;
   deleteClient: (clientId: string) => Promise<void>;
   listDepositClients: () => Promise<DepositSummaryItem[]>;
   getDepositOverview: (clientId: string) => Promise<DepositOverview>;
@@ -1007,7 +1006,6 @@ interface AppContextType {
   refreshBootstrap: () => Promise<void>;
   bookingHistoryFrom: string | null;
   loadBookingHistory: () => Promise<void>;
-  refreshActiveSessions: () => Promise<void>;
   checkConsent: () => Promise<boolean>;
   submitConsent: () => Promise<void>;
 }
@@ -1122,32 +1120,50 @@ async function checkConsent() {
   return response.consented;
 }
 
+// --- Тема: persist ручного выбора (REDESIGN_PLAN.md §6.1) ---
+// null = авто (следовать за Telegram); 'dark' | 'light' = ручной выбор.
+const THEME_OVERRIDE_KEY = 'atmosfera-theme-override';
+const readThemeOverride = (): 'dark' | 'light' | null => {
+  try {
+    const raw = window.localStorage.getItem(THEME_OVERRIDE_KEY);
+    return raw === 'dark' || raw === 'light' ? raw : null;
+  } catch {
+    return null;
+  }
+};
+const writeThemeOverride = (value: 'dark' | 'light' | null) => {
+  try {
+    if (value === null) window.localStorage.removeItem(THEME_OVERRIDE_KEY);
+    else window.localStorage.setItem(THEME_OVERRIDE_KEY, value);
+  } catch {
+    /* приватный режим — выбор живёт до перезагрузки */
+  }
+};
+
+async function getWriteOffHistory(): Promise<StockWriteOff[]> {
+  return apiRequest<StockWriteOff[]>('/api/stock/write-off-history');
+}
+
+async function listShiftChecklists() {
+  const entries = await apiRequest<Array<Omit<ShiftChecklist, 'createdAt'> & { createdAt: string }>>('/api/shift-checklists');
+  return entries.map((entry) => ({ ...entry, createdAt: new Date(entry.createdAt) }));
+}
+
+async function listAdminShiftInspections() {
+  const entries = await apiRequest<Array<Omit<AdminShiftInspection, 'createdAt' | 'reviewedAt'> & { createdAt: string; reviewedAt?: string | null }>>('/api/admin/shift-inspections');
+  return entries.map((entry) => ({
+    ...entry,
+    createdAt: new Date(entry.createdAt),
+    reviewedAt: entry.reviewedAt ? new Date(entry.reviewedAt) : null,
+  }));
+}
+
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [authLoading, setAuthLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [session, setSession] = useState<SessionInfo | null>(null);
-  const [activeSessions, setActiveSessions] = useState<ActiveSession[]>([]);
   const [rolePreview, setRolePreview] = useState<RolePreviewState | null>(null);
-  // --- Тема: persist ручного выбора (REDESIGN_PLAN.md §6.1) ---
-  // null = авто (следовать за Telegram); 'dark' | 'light' = ручной выбор.
-  const THEME_OVERRIDE_KEY = 'atmosfera-theme-override';
-  const readThemeOverride = (): 'dark' | 'light' | null => {
-    try {
-      const raw = window.localStorage.getItem(THEME_OVERRIDE_KEY);
-      return raw === 'dark' || raw === 'light' ? raw : null;
-    } catch {
-      return null;
-    }
-  };
-  const writeThemeOverride = (value: 'dark' | 'light' | null) => {
-    try {
-      if (value === null) window.localStorage.removeItem(THEME_OVERRIDE_KEY);
-      else window.localStorage.setItem(THEME_OVERRIDE_KEY, value);
-    } catch {
-      /* приватный режим — выбор живёт до перезагрузки */
-    }
-  };
   const [isDark, setIsDark] = useState<boolean>(() => {
     const override = readThemeOverride();
     if (override !== null) return override === 'dark';
@@ -1156,6 +1172,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [clientProfile, setClientProfile] = useState<ClientProfile>(EMPTY_CLIENT_PROFILE);
   const [staffProfile, setStaffProfile] = useState<Worker | null>(null);
   const [clients, setClients] = useState<RegisteredClient[]>([]);
+  const [deferredClientCount, setDeferredClientCount] = useState<number | null>(null);
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [bookingHistoryFrom, setBookingHistoryFrom] = useState<string | null>(null);
   const [notifications, setNotifications] = useState<Notification[]>([]);
@@ -1198,6 +1215,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setClientProfile(normalized.clientProfile || EMPTY_CLIENT_PROFILE);
     setStaffProfile(normalized.staffProfile || null);
     setClients(normalized.clients);
+    setDeferredClientCount(bootstrap.clientsDeferred ? bootstrap.clientCount ?? 0 : null);
     setBookings(history ? mergeBookingHistory(normalized.bookings, history.map(normalizeBooking)) : normalized.bookings);
     setBookingHistoryFrom(history ? null : normalized.bookingHistoryFrom ?? null);
     setNotifications(normalized.notifications);
@@ -1224,8 +1242,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setRolePreview(normalized.rolePreview ?? null);
   }
 
-  const [sessionRequests] = useState(() => createSessionRequests<BootstrapPayload, BookingResponse>(
-    () => apiRequest<BootstrapPayload>('/api/auth/session?compact=true&defer_history=true'),
+  const [sessionRequests] = useState(() => createSessionRequests<BootstrapPayload, BookingResponse, BootstrapPayload['clients'][number]>(
+    () => apiRequest<BootstrapPayload>('/api/auth/session?compact=true&defer_history=true&session_version=2'),
     (before, afterId, role) => {
       const params = new URLSearchParams({ before });
       if (afterId) params.set('after_id', afterId);
@@ -1240,6 +1258,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setBookings(current => mergeBookingHistory(current, older));
       setBookingHistoryFrom(null);
     },
+    {
+      fetch: afterId => {
+        const params = new URLSearchParams({ limit: '500' });
+        if (afterId) params.set('after_id', afterId);
+        return apiRequest<ClientDirectoryPage<BootstrapPayload['clients'][number]>>(`/api/auth/session/clients?${params}`);
+      },
+      apply: rows => {
+        setClients(rows.map(row => ({ ...row, createdAt: new Date(row.createdAt) })));
+        setDeferredClientCount(null);
+      },
+    },
   ));
   const { refreshBootstrap, loadBookingHistory } = sessionRequests;
 
@@ -1247,7 +1276,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       setAuthLoading(true);
       setError(null);
-      const bootstrap = await apiRequest<BootstrapPayload>('/api/auth/role-preview?compact=true&defer_history=true', {
+      const bootstrap = await apiRequest<BootstrapPayload>('/api/auth/role-preview?compact=true&defer_history=true&session_version=2', {
         method: 'POST',
         body: { role: targetRole, actorId: actorId ?? null },
       });
@@ -1264,7 +1293,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       setAuthLoading(true);
       setError(null);
-      const bootstrap = await apiRequest<BootstrapPayload>('/api/auth/role-preview?compact=true&defer_history=true', {
+      const bootstrap = await apiRequest<BootstrapPayload>('/api/auth/role-preview?compact=true&defer_history=true&session_version=2', {
         method: 'POST',
         body: { role: null, actorId: null },
       });
@@ -1283,7 +1312,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     throw nextError;
   }
 
-  async function restoreSession() {
+  const restoreSession = useCallback(async () => {
     try {
       await sessionRequests.restore();
     } catch {
@@ -1291,13 +1320,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setLoading(false);
     }
-  }
+  }, [sessionRequests]);
 
-  async function refreshActiveSessions() {
-    setActiveSessions([]);
-  }
-
-  function applyTelegramTheme(tg: NonNullable<ReturnType<typeof getTelegramWebApp>>) {
+  const applyTelegramTheme = useCallback((tg: NonNullable<ReturnType<typeof getTelegramWebApp>>) => {
     // Ручной выбор темы перекрывает Telegram до сброса («Как в Telegram» в профиле).
     if (readThemeOverride() !== null) return;
     setIsDark(tg.colorScheme === 'dark');
@@ -1309,7 +1334,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         root.style.setProperty(cssVar, value);
       });
     }
-  }
+  }, []);
 
   useEffect(() => {
     const tg = getTelegramWebApp();
@@ -1327,20 +1352,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         tg.offEvent?.('themeChanged', onThemeChange);
       }
     };
-  }, []);
+  }, [applyTelegramTheme, restoreSession]);
 
   const logout = useCallback(async () => {
     sessionRequests.clear();
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' });
     } catch {
+      // Очищаем локальные данные даже при отсутствии сети.
     }
     setSession(null);
-    setActiveSessions([]);
     setRolePreview(null);
     setClientProfile(EMPTY_CLIENT_PROFILE);
     setStaffProfile(null);
     setClients([]);
+    setDeferredClientCount(null);
     setBookings([]);
     setBookingHistoryFrom(null);
     setNotifications([]);
@@ -1355,7 +1381,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setSettings(EMPTY_SETTINGS);
     setContent(EMPTY_CONTENT);
     setError(null);
-  }, []);
+  }, [sessionRequests]);
 
   async function loginClient(profile: { name: string; car?: string; plate?: string; registered?: boolean }) {
     try {
@@ -1379,7 +1405,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       setAuthLoading(true);
       setError(null);
-      const bootstrap = await apiRequest<BootstrapPayload>('/api/auth/staff/link?compact=true&defer_history=true', {
+      const bootstrap = await apiRequest<BootstrapPayload>('/api/auth/staff/link?compact=true&defer_history=true&session_version=2', {
         method: 'POST',
         body: { login, password },
       });
@@ -1397,7 +1423,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       setAuthLoading(true);
       setError(null);
-      const bootstrap = await apiRequest<BootstrapPayload>('/api/auth/switch-role?compact=true&defer_history=true', {
+      const bootstrap = await apiRequest<BootstrapPayload>('/api/auth/switch-role?compact=true&defer_history=true&session_version=2', {
         method: 'POST',
         body: { targetRole },
       });
@@ -1423,20 +1449,35 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
 
   async function addClient(client: ClientCreateInput) {
+    const commit = sessionRequests.beginChange();
     const created = await apiRequest<Omit<RegisteredClient, 'createdAt'> & { createdAt: string }>('/api/clients', { method: 'POST', body: client });
     const normalized = { ...created, createdAt: new Date(created.createdAt) };
-    setClients((current) => [normalized, ...current]);
+    commit();
+    setClients((current) => [normalized, ...current.filter(row => row.id !== normalized.id)]);
     return normalized;
   }
 
   async function updateClientCard(clientId: string, updates: Partial<Pick<RegisteredClient, 'name' | 'phone' | 'car' | 'plate' | 'plateType' | 'notes' | 'debtBalance' | 'adminRating' | 'adminNote' | 'referralSource'> & { vehicles?: Array<{ car: string; plate: string; plateType?: string; isMain?: boolean }> }>) {
+    const commit = sessionRequests.beginChange();
     const saved = await apiRequest<Omit<RegisteredClient, 'createdAt'> & { createdAt: string }>(`/api/clients/${clientId}/card`, { method: 'PATCH', body: updates });
     const normalized = { ...saved, createdAt: new Date(saved.createdAt) };
+    commit();
     setClients((current) => current.map((client) => (client.id === clientId ? normalized : client)));
   }
 
+  async function setClientArchived(clientId: string, archived: boolean) {
+    const commit = sessionRequests.beginChange();
+    const saved = await apiRequest<Pick<RegisteredClient, 'archivedAt'>>(`/api/clients/${clientId}/archive`, {
+      method: 'PATCH', body: { archived },
+    });
+    commit();
+    setClients(items => items.map(item => item.id === clientId ? { ...item, archivedAt: saved.archivedAt } : item));
+  }
+
   async function deleteClient(clientId: string) {
+    const commit = sessionRequests.beginChange();
     await apiRequest<{ message: string }>(`/api/clients/${clientId}`, { method: 'DELETE' });
+    commit();
     setClients((current) => current.filter((client) => client.id !== clientId));
   }
 
@@ -1455,7 +1496,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function updateDepositSubscription(clientId: string, patch: DepositSubscriptionPatch) {
+    const commit = sessionRequests.beginChange();
     const overview = await apiRequest<DepositOverview>(`/api/owner/deposits/${clientId}`, { method: 'PATCH', body: { clientId, ...patch } });
+    commit();
+    setClients(items => items.map(item => item.id === clientId
+      ? { ...item, ...patch, depositStartMonth: overview.depositStartMonth }
+      : item));
     return {
       ...overview,
       transactions: overview.transactions.map((txn) => ({ ...txn, createdAt: new Date(txn.createdAt) })),
@@ -1463,13 +1509,36 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }
 
+  function restoreAfterVisit(clientId: string, createdAt: number) {
+    // Ответ на повтор ранее проведённой операции не должен отменять более поздний архив.
+    setClients(items => items.map(item => item.id === clientId && item.archivedAt && Date.parse(item.archivedAt) <= createdAt
+      ? { ...item, archivedAt: null } : item));
+  }
+
   async function depositTopUp(clientId: string, amount: number, note?: string, date?: string) {
-    const txn = await apiRequest<DepositTransactionPayload>(`/api/owner/deposits/${clientId}/topup`, { method: 'POST', body: { clientId, amount, note: note ?? '', date: date ?? '' } });
+    const commit = sessionRequests.beginChange();
+    const body = { clientId, amount, note: note ?? '', date: date ?? '' };
+    const txn = await submitOnce(`topup:${session?.actorId}`, body, (clientRequestId) => {
+      const request = { ...body, clientRequestId };
+      return recoverSubmission(
+        () => apiRequest<DepositTransactionPayload>(`/api/owner/deposits/${clientId}/topup`, { method: 'POST', body: request }),
+        () => apiRequest<DepositTransactionPayload>(`/api/owner/deposits/${clientId}/topup/lookup`, { method: 'POST', body: request }),
+      );
+    });
+    commit();
+    restoreAfterVisit(clientId, new Date(txn.createdAt).getTime());
     return { ...txn, createdAt: new Date(txn.createdAt) };
   }
 
   async function depositAdjust(clientId: string, amount: number, note?: string) {
-    const overview = await apiRequest<DepositOverview>(`/api/owner/deposits/${clientId}/adjust`, { method: 'POST', body: { clientId, amount, note: note ?? '' } });
+    const body = { clientId, amount, note: note ?? '' };
+    const overview = await submitOnce(`adjust:${session?.actorId}`, body, (clientRequestId) => {
+      const request = { ...body, clientRequestId };
+      return recoverSubmission(
+        () => apiRequest<DepositOverview>(`/api/owner/deposits/${clientId}/adjust`, { method: 'POST', body: request }),
+        () => apiRequest<DepositOverview>(`/api/owner/deposits/${clientId}/adjust/lookup`, { method: 'POST', body: request }),
+      );
+    });
     return {
       ...overview,
       transactions: overview.transactions.map((txn) => ({ ...txn, createdAt: new Date(txn.createdAt) })),
@@ -1478,7 +1547,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function depositRecordWash(wash: DepositWashInput) {
-    const overview = await apiRequest<DepositOverview>(`/api/owner/deposits/${wash.clientId}/washes`, { method: 'POST', body: wash });
+    const commit = sessionRequests.beginChange();
+    const overview = await submitOnce(`wash:${session?.actorId}`, wash, (clientRequestId) => {
+      const request = { ...wash, clientRequestId };
+      return recoverSubmission(
+        () => apiRequest<DepositOverview>(`/api/owner/deposits/${wash.clientId}/washes`, { method: 'POST', body: request }),
+        () => apiRequest<DepositOverview>(`/api/owner/deposits/${wash.clientId}/washes/lookup`, { method: 'POST', body: request }),
+      );
+    });
+    commit();
+    const lastWashAt = overview.transactions.reduce((latest, txn) => txn.transaction_type === 'wash_deduction'
+      ? Math.max(latest, new Date(txn.createdAt).getTime()) : latest, 0);
+    restoreAfterVisit(wash.clientId, lastWashAt);
     return {
       ...overview,
       transactions: overview.transactions.map((txn) => ({ ...txn, createdAt: new Date(txn.createdAt) })),
@@ -1510,7 +1590,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       failed: failedCount,
     };
     return {
-      message: `Файл отправлен ${partial.delivered} из ${partial.delivered + failedCount} получателей Telegram. ${failedCount} — не получили файл.`,
+      message: `Отправлено в Telegram — ${partial.delivered} из ${partial.delivered + failedCount}. Ошибок отправки — ${failedCount}.`,
       fileName: fileNameFallback,
       telegramSent: partial.delivered > 0,
       telegramChatId: null,
@@ -1535,17 +1615,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function addBooking(booking: BookingCreateInput) {
-    // T3: ключ вызывающего побеждает — повтор той же формы replay'ится бэкендом.
-    const keyed = { clientRequestId: newClientRequestId(), ...booking };
-    const saved = sessionRequests.beginBookingChange();
-    const created = normalizeBooking(await apiRequest<BookingResponse>('/api/bookings', { method: 'POST', body: keyed }));
+    const saved = sessionRequests.beginChange();
+    const send = async (clientRequestId: string) => {
+      const body = { ...booking, clientRequestId };
+      return recoverSubmission(
+        () => apiRequest<BookingResponse>('/api/bookings', { method: 'POST', body }),
+        () => apiRequest<BookingResponse>('/api/bookings/lookup', { method: 'POST', body }),
+      );
+    };
+    const created = normalizeBooking(await (booking.clientRequestId
+      ? send(booking.clientRequestId)
+      : submitOnce(`booking:${session?.actorId}`, booking, send)));
     saved();
     setBookings((current) => [created, ...current.filter(row => row.id !== created.id)]);
     if (created.clientId) {
       setClients((current) => {
         const existingClient = current.find((client) => client.id === created.clientId);
+        if (existingClient?.archivedAt && Date.parse(existingClient.archivedAt) > created.createdAt.getTime()) return current;
         const nextClient = {
           id: created.clientId,
+          archivedAt: null,
           name: created.clientName,
           phone: created.clientPhone,
           car: created.car || '',
@@ -1569,7 +1658,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function updateBooking(id: string, updates: BookingUpdateInput, signal?: AbortSignal) {
-    const saved = sessionRequests.beginBookingChange();
+    const saved = sessionRequests.beginChange();
     const updated = normalizeBooking(await apiRequest<BookingResponse>(`/api/bookings/${id}`, { method: 'PATCH', body: updates, signal }));
     saved();
     setBookings((current) => current.map((booking) => (booking.id === id ? updated : booking)));
@@ -1584,14 +1673,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function deleteBooking(id: string) {
-    const saved = sessionRequests.beginBookingChange();
+    const saved = sessionRequests.beginChange();
     await apiRequest<{ message: string }>(`/api/bookings/${id}`, { method: 'DELETE' });
     saved();
     setBookings((current) => current.filter((booking) => booking.id !== id));
   }
 
   async function addBookingService(bookingId: string, service: Omit<BookingServiceItem, 'serviceId'> & { serviceId: string }) {
-    const saved = sessionRequests.beginBookingChange();
+    const saved = sessionRequests.beginChange();
     const updated = normalizeBooking(await apiRequest<BookingResponse>(`/api/bookings/${bookingId}/services`, { method: 'POST', body: service }));
     saved();
     setBookings((current) => current.map((booking) => (booking.id === bookingId ? updated : booking)));
@@ -1599,7 +1688,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function addBookingAdditionalService(bookingId: string, service: AddAdditionalServiceInput) {
-    const saved = sessionRequests.beginBookingChange();
+    const saved = sessionRequests.beginChange();
     const updated = normalizeBooking(await apiRequest<BookingResponse>(`/api/bookings/${bookingId}/additional-services`, { method: 'POST', body: service }));
     saved();
     setBookings((current) => current.map((booking) => (booking.id === bookingId ? updated : booking)));
@@ -1607,7 +1696,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function updateBookingAdditionalService(bookingId: string, additionalServiceId: string, updates: Partial<AddAdditionalServiceInput>) {
-    const saved = sessionRequests.beginBookingChange();
+    const saved = sessionRequests.beginChange();
     const updated = normalizeBooking(await apiRequest<BookingResponse>(`/api/bookings/${bookingId}/additional-services/${additionalServiceId}`, { method: 'PATCH', body: updates }));
     saved();
     setBookings((current) => current.map((booking) => (booking.id === bookingId ? updated : booking)));
@@ -1615,7 +1704,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function removeBookingAdditionalService(bookingId: string, additionalServiceId: string) {
-    const saved = sessionRequests.beginBookingChange();
+    const saved = sessionRequests.beginChange();
     const updated = normalizeBooking(await apiRequest<BookingResponse>(`/api/bookings/${bookingId}/additional-services/${additionalServiceId}`, { method: 'DELETE' }));
     saved();
     setBookings((current) => current.map((booking) => (booking.id === bookingId ? updated : booking)));
@@ -1689,8 +1778,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function addStockItem(item: Omit<StockItem, 'id'>) {
-    const created = await apiRequest<StockItem>('/api/stock-items', { method: 'POST', body: item });
-    setStockItems((current) => [...current, created]);
+    const created = await submitOnce(`stock:${session?.actorId}`, item, (clientRequestId) => {
+      const body = { ...item, clientRequestId };
+      return recoverSubmission(
+        () => apiRequest<StockItem>('/api/stock-items', { method: 'POST', body }),
+        () => apiRequest<StockItem>('/api/stock-items/lookup', { method: 'POST', body }),
+      );
+    });
+    setStockItems((current) => [...current.filter(row => row.id !== created.id), created]);
   }
 
   async function updateStockItem(id: string, updates: Partial<StockItem>) {
@@ -1701,10 +1796,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   async function writeOffStock(id: string, qty: number) {
     const updated = await apiRequest<StockItem>(`/api/stock-items/${id}/write-off`, { method: 'POST', body: { qty } });
     setStockItems((current) => current.map((item) => (item.id === id ? updated : item)));
-  }
-
-  async function getWriteOffHistory(): Promise<StockWriteOff[]> {
-    return apiRequest<StockWriteOff[]>('/api/stock/write-off-history');
   }
 
   async function deleteStockItem(id: string) {
@@ -1720,15 +1811,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   async function updateStockCategory(id: string, updates: Partial<StockCategory>) {
     const updated = await apiRequest<StockCategory>(`/api/stock-categories/${id}`, { method: 'PATCH', body: updates });
     setStockCategories((current) => current.map((cat) => (cat.id === id ? updated : cat)));
+    setStockItems((current) => current.map((item) =>
+      item.categoryId === id ? { ...item, category: updated.name } : item));
   }
 
   async function deleteStockCategory(id: string) {
     await apiRequest<{ message: string }>(`/api/stock-categories/${id}`, { method: 'DELETE' });
-    setStockCategories((current) => current.filter((cat) => cat.id !== id));
-    // Also clear categoryId from stock items referencing this category
-    setStockItems((current) => current.map((item) =>
-      item.categoryId === id ? { ...item, categoryId: undefined } : item
-    ));
+    const removed = new Set([id]);
+    for (const parent of removed) {
+      for (const cat of stockCategories) if (cat.parentId === parent) removed.add(cat.id);
+    }
+    setStockCategories(items => items.filter(cat => !removed.has(cat.id)));
+    setStockItems(items => items.map(item =>
+      item.categoryId && removed.has(item.categoryId) ? { ...item, categoryId: undefined, category: '' } : item));
   }
 
   async function addExpense(expense: Omit<Expense, 'id'>) {
@@ -1807,7 +1902,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // HTTP 207: отчёт доставлен не всем (тело — TelegramBroadcastPayload).
     if (typeof response.delivered === 'number' && Array.isArray(response.results)) {
       const failedCount = typeof response.failed === 'number' ? response.failed : response.results.filter((r) => !r.success).length;
-      return `Отчёт отправлен ${response.delivered} из ${response.delivered + failedCount} получателям Telegram. ${failedCount} — не получили файл.`;
+      return `Отчётов отправлено в Telegram — ${response.delivered} из ${response.delivered + failedCount}. Ошибок отправки — ${failedCount}.`;
     }
     return 'Не удалось получить статус отправки отчёта.';
   }
@@ -1927,26 +2022,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     await apiRequest<{ consented: boolean; consentedAt: string }>('/api/auth/consent', { method: 'POST' });
   }
 
-  async function listShiftChecklists() {
-    const entries = await apiRequest<Array<Omit<ShiftChecklist, 'createdAt'> & { createdAt: string }>>('/api/shift-checklists');
-    return entries.map((entry) => ({ ...entry, createdAt: new Date(entry.createdAt) }));
-  }
-
   async function submitShiftChecklist(payload: { phase: 'start' | 'end'; note?: string; items: Array<{ stockItemId: string; actualQty: number }> }) {
     const entry = await apiRequest<Omit<ShiftChecklist, 'createdAt'> & { createdAt: string }>('/api/shift-checklists', {
       method: 'POST',
       body: payload,
     });
     return { ...entry, createdAt: new Date(entry.createdAt) };
-  }
-
-  async function listAdminShiftInspections() {
-    const entries = await apiRequest<Array<Omit<AdminShiftInspection, 'createdAt' | 'reviewedAt'> & { createdAt: string; reviewedAt?: string | null }>>('/api/admin/shift-inspections');
-    return entries.map((entry) => ({
-      ...entry,
-      createdAt: new Date(entry.createdAt),
-      reviewedAt: entry.reviewedAt ? new Date(entry.reviewedAt) : null,
-    }));
   }
 
   async function submitAdminShiftInspection(payload: {
@@ -2107,14 +2188,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         { signal: options?.signal },
       );
       return response.slots;
-    } catch {
+    } catch (error) {
       if (options?.signal?.aborted) return [];
-      return getTimeSlotsForDate(date, { durationMinutes, resourceGroup: options?.resourceGroup }).map((time) => ({
-        time,
-        available: false,
-        freeBoxes: 0,
-        occupiedBoxes: 0,
-      }));
+      throw error;
     }
   }
 
@@ -2124,7 +2200,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       authLoading,
       error,
       session,
-      activeSessions,
       isDark,
       toggleTheme: () => setIsDark((current) => {
         const next = !current;
@@ -2141,6 +2216,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       clientProfile,
       staffProfile,
       clients,
+      clientCount: deferredClientCount ?? clients.length,
+      clientsDeferred: deferredClientCount !== null,
+      loadClientDirectory: sessionRequests.loadClientDirectory,
       bookings,
       notifications,
       stockItems,
@@ -2167,6 +2245,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       updateClientProfile,
       addClient,
       updateClientCard,
+      setClientArchived,
       deleteClient,
       addBooking,
       updateBooking,
@@ -2234,7 +2313,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       refreshBootstrap,
       bookingHistoryFrom,
       loadBookingHistory,
-      refreshActiveSessions,
       checkConsent,
       submitConsent,
       listDepositClients,

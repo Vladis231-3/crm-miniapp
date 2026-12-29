@@ -5,10 +5,10 @@ import {
   ArrowLeft, Phone, X, Check,
   CalendarClock, Wallet, UserRound
 } from 'lucide-react';
-import { useApp, Booking, type PaymentType, type Service } from '../../context/AppContext';
+import { useApp, Booking, type PaymentType } from '../../context/AppContext';
 import { SourceBadge } from '../shared/SourceBadge';
-import { FIXED_MASTER_EARNED, formatFixedMasterAmount, isFixedMasterService } from '../ui/utils';
-import { dopWorkerEarned, mainWorkerEarned } from '../../utils/moneySplit';
+import { formatFixedMasterAmount, isFixedMasterService } from '../ui/utils';
+import { useFinanceQuery } from '../../hooks/useFinanceQuery';
 import { WorkerTodayScreen } from './screens/WorkerTodayScreen';
 import { isWorkerTask } from './workerTasks';
 import { bookingStartTime, elapsedTime, runWhileVisible, withWorkerTimeout } from './workerTimers';
@@ -82,14 +82,14 @@ function bookingBasePrice(booking: Booking) {
   return Math.min(base, booking.mainBaseAmount ?? base);
 }
 
-// Доля мастера по основной услуге (та же логика, что во вкладке «Заработок»).
-// База = цена − допы(add) − работы в составе; котёл мастеров (masterPayType)
-// делится строго по весам, как на бэкенде. Точная сумма — salary-detail с бэка
-// (там ещё вычитаются материалы/subtract и жалобы).
-function bookingBaseWorkerEarned(booking: Booking, workerId: string, services: Service[]) {
-  const svc = services.find(s => s.id === booking.serviceId);
-  const legacyFixedAmount = isFixedMasterService(services, booking.serviceId, booking.service) ? FIXED_MASTER_EARNED : undefined;
-  return mainWorkerEarned(bookingBasePrice(booking), { ...svc, legacyFixedAmount }, booking.workers, workerId);
+interface TaskEarnings {
+  estimated: boolean;
+  base: number;
+  materialsCost: number;
+  subtractTotal: number;
+  mainEarned: number;
+  additionalEarned: number;
+  total: number;
 }
 
 function formatBookingInstant(value: string | Date | null | undefined) {
@@ -139,6 +139,10 @@ export function WorkerApp() {
   // (см. ab2554f) — без неё WorkerApp падает на первом рендере (ReferenceError).
   const [selectedCompletedOrder, setSelectedCompletedOrder] = useState<any>(null);
   const [showDetail, setShowDetail] = useState(false);
+  const earnings = useFinanceQuery<TaskEarnings>(
+    showDetail && selectedTask ? `/api/worker/bookings/${encodeURIComponent(selectedTask.id)}/earnings` : null,
+    selectedTask ?? undefined,
+  );
   const [showStartConfirm, setShowStartConfirm] = useState<Booking | null>(null);
   const [showFinishModal, setShowFinishModal] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
@@ -366,7 +370,6 @@ export function WorkerApp() {
                           ) : isMyService && as.workers.filter(w => w.workerId === workerId).map(w => (
                             <div key={w.workerId} className="flex justify-between items-center mt-0.5">
                               <span className={`text-xs ${sub}`}>Ваша доля: {w.payType === 'fixed' ? `${(w.fixedAmount || 0).toLocaleString('ru')} ₽` : `${w.percent}%`}</span>
-                              <span className="text-xs font-medium text-green-500">+{dopWorkerEarned(as.price, w, as.workers).toLocaleString('ru')} ₽</span>
                             </div>
                           ))}
                         </div>
@@ -388,38 +391,39 @@ export function WorkerApp() {
                   </span>
                 </div>
               </div>
-              {(() => {
-                const myBaseLink = selectedTask.workers.find(w => w.workerId === workerId);
-                const myAdditionalServices = (selectedTask.additionalServices || []).filter(as => as.workers.some(w => w.workerId === workerId));
-                if (!myBaseLink && myAdditionalServices.length === 0) return null;
-                const baseEarned = bookingBaseWorkerEarned(selectedTask, workerId, services);
-                const additionalEarned = myAdditionalServices.reduce((sum, as) => sum + as.workers.filter(w => w.workerId === workerId).reduce((s, w) => s + dopWorkerEarned(as.price, w, as.workers), 0), 0);
-                const total = baseEarned + additionalEarned;
-                return (
-                  <div className={`${glass} rounded-2xl p-4 mb-3`}>
-                    <div className={`text-xs font-medium ${sub} mb-2`}>ВАШ ДОХОД</div>
-                    {myBaseLink && (
-                      <div className="flex justify-between items-center text-sm py-0.5">
-                        <span>{myBaseLink.payType === 'fixed' ? 'Основная услуга · фикс' : isFixedMasterService(services, selectedTask.serviceId, selectedTask.service) ? 'Основная услуга · фикс' : `Основная услуга · ${myBaseLink.percent || 0}%`}</span>
-                        <span className="font-medium text-green-500">+{baseEarned.toLocaleString('ru')} ₽</span>
-                      </div>
+              <div className={`${glass} rounded-2xl p-4 mb-3`}>
+                <div className={`text-xs font-medium ${sub} mb-2`}>ВАШ ДОХОД</div>
+                {earnings.error ? (
+                  <div className="text-sm" role="alert">
+                    Не удалось загрузить расчёт.
+                    <button className="ml-2 underline" onClick={earnings.reload}>Повторить</button>
+                  </div>
+                ) : !earnings.data ? (
+                  <p className={`text-sm ${sub}`} role="status">Загрузка расчёта…</p>
+                ) : (
+                  <>
+                    {earnings.data.estimated && (
+                      <p className={`mb-2 text-xs ${sub}`}>Предварительный расчёт. Сумма может измениться при правке заказа или состава мастеров.</p>
                     )}
-                    {myAdditionalServices.map(as => {
-                      const earned = as.workers.filter(w => w.workerId === workerId).reduce((s, w) => s + dopWorkerEarned(as.price, w, as.workers), 0);
-                      return (
-                        <div key={as.id} className="flex justify-between items-center text-sm py-0.5">
-                          <span>{as.name}</span>
-                          <span className="font-medium text-green-500">+{earned.toLocaleString('ru')} ₽</span>
-                        </div>
-                      );
-                    })}
+                    {[
+                      ['Материалы', earnings.data.materialsCost],
+                      ['Доп. услуги с вычетом', earnings.data.subtractTotal],
+                      ['База основной услуги', earnings.data.base],
+                      ['Вам за основные работы', earnings.data.mainEarned],
+                      ['Вам за доп. услуги', earnings.data.additionalEarned],
+                    ].map(([label, amount], index) => amount || index === 2 ? (
+                      <div key={label} className={`flex justify-between gap-2 text-sm py-0.5 ${index < 3 ? sub : ''}`}>
+                        <span>{label}</span>
+                        <span className="whitespace-nowrap">{amount.toLocaleString('ru')} ₽</span>
+                      </div>
+                    ) : null)}
                     <div className="flex justify-between items-center pt-2.5 mt-2 border-t text-sm font-semibold" style={{ borderColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)' }}>
                       <span>Итого за заказ</span>
-                      <span style={{ color: accent }}>+{total.toLocaleString('ru')} ₽</span>
+                      <span style={{ color: accent }}>+{earnings.data.total.toLocaleString('ru')} ₽</span>
                     </div>
-                  </div>
-                );
-              })()}
+                  </>
+                )}
+              </div>
               {(selectedTask.materials || []).length > 0 && (
                 <div className={`${glass} rounded-2xl p-4 mb-3`}>
                   <div className="flex justify-between items-center mb-2">

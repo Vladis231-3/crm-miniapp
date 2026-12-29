@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 from sqlalchemy import event, select
 
-from tests.test_booking_logic import reset_app_modules
+from .isolation import reset_app_modules
 
 
 @pytest.fixture

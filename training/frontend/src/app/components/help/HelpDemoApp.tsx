@@ -2,6 +2,7 @@ import React, { Component, useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import { Shield, Eye, GraduationCap } from 'lucide-react';
 import { AppContext, type AppContextType, type Role } from '../../context/AppContext';
+import { TRAINING_API } from '../../api';
 import { ClientApp } from '../client/ClientApp';
 import { AdminApp } from '../admin/AdminApp';
 import { WorkerApp } from '../worker/WorkerApp';
@@ -43,7 +44,7 @@ function useHelpMockContext(helpRole: HelpRole, isDark: boolean, toggleTheme: ()
     activeSessions: [],
     isDark,
     toggleTheme,
-    logout: () => { window.location.href = window.location.pathname; },
+    logout: () => { window.location.href = '/'; },
     clientProfile: { name: 'Гость (демо)', phone: '+7 (900) 000-00-00', car: 'Toyota Camry', plate: 'A123BC 16', vehicles: [{ car: 'Toyota Camry', plate: 'A123BC 16', isMain: true }], registered: true },
     staffProfile: helpWorkers.find(w => w.id === (helpRole === 'admin' ? 'admin-1' : helpRole === 'worker' ? 'w1' : 'owner-1')) || helpWorkers[0],
     clients: helpClients as any,
@@ -164,17 +165,6 @@ class HelpErrorBoundary extends Component<{ children: React.ReactNode }, { error
   }
 }
 
-export function isHelpMode(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    const params = new URLSearchParams(window.location.search);
-    if (params.has('help') || params.has('training') || params.get('demo') === '1') return true;
-    if (window.location.pathname === '/help' || window.location.pathname.endsWith('/help')) return true;
-    if (window.location.href.includes('help=1') || window.location.href.includes('help')) return true;
-  } catch {}
-  return false;
-}
-
 export function HelpDemoApp() {
   const [helpRole, setHelpRole] = useState<HelpRole>('client');
   const [isDark, setIsDark] = useState(false);
@@ -222,8 +212,8 @@ export function HelpDemoApp() {
           <div className="flex items-center gap-1.5">
             <Eye size={12} className="opacity-60" />
             <span className="text-[11px] opacity-70">/help</span>
-            <button onClick={() => { window.location.href = window.location.pathname; }} className={`ml-2 px-2.5 py-1 rounded-lg text-xs font-medium ${isDark ? 'bg-white/10 hover:bg-white/20' : 'bg-white border border-amber-200 hover:bg-amber-100'}`}>
-              Выйти из демо
+            <button onClick={() => { window.location.href = '/'; }} className={`ml-2 px-2.5 py-1 rounded-lg text-xs font-medium ${isDark ? 'bg-white/10 hover:bg-white/20' : 'bg-white border border-amber-200 hover:bg-amber-100'}`}>
+              {TRAINING_API ? 'Выйти из демо' : 'Начать заново'}
             </button>
           </div>
         </div>
@@ -233,6 +223,7 @@ export function HelpDemoApp() {
           {roles.map(r => (
             <button
               key={r.id}
+              aria-pressed={helpRole === r.id}
               onClick={() => setHelpRole(r.id)}
               className={`shrink-0 flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border transition-all ${helpRole === r.id ? 'text-white border-transparent shadow' : isDark ? 'border-white/10 bg-white/5 text-white/70 hover:bg-white/10' : 'border-black/10 bg-white hover:bg-gray-50'}`}
               style={helpRole === r.id ? { background: isDark ? '#6E76F2' : '#4F46E5' } : {}}
@@ -257,7 +248,7 @@ export function HelpDemoApp() {
 
         <div className={`px-4 py-3 text-center text-[11px] border-t ${isDark ? 'bg-[#131316] border-white/5 text-white/40' : 'bg-gray-50 border-black/5 text-gray-500'}`}>
           <GraduationCap size={12} className="inline mr-1" />
-          Демо-данные: 2 клиента, 3 записи, 2 мастера. Сохранение отключено. Для работы с реальными данными — войдите через Telegram.
+          В демо доступны 2 клиента, 3 записи и 2 мастера. Изменения не попадут в рабочую CRM.
         </div>
       </div>
     </AppContext.Provider>

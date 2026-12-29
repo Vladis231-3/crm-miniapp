@@ -1,35 +1,16 @@
 @echo off
+setlocal
 chcp 65001 >nul
-title Atmosfera CRM — установка и запуск
-
-echo ============================================
-echo   Atmosfera CRM - Нативное приложение
-echo ============================================
-echo.
-
-:: Проверка Node.js
-where node >nul 2>&1
-if %errorlevel% neq 0 (
-    echo [ОШИБКА] Node.js не найден. Установите с nodejs.org
-    pause
-    exit /b 1
-)
-
-:: Установка зависимостей Python
-echo [1/3] Проверка Python-зависимостей...
-cd /d "%~dp0..\..\..\shiny-falcon\backend"
-pip install -r requirements.txt 2>nul
-echo Готово.
-
-:: Установка npm пакетов Electron
-echo [2/3] Установка Electron...
-cd /d "%~dp0"
-call npm install
-echo Готово.
-
-:: Запуск
-echo [3/3] Запуск приложения...
-echo.
+pushd "%~dp0" || exit /b 1
+node -e "const [major,minor]=process.versions.node.split('.').map(Number);process.exit(major>22 || (major===22 && minor>=12) ? 0 : 1)"
+if errorlevel 1 goto failed
+call npm ci --no-fund --no-audit
+if errorlevel 1 goto failed
 call npm start
-
-pause
+if errorlevel 1 goto failed
+popd
+exit /b 0
+:failed
+echo Ошибка запуска. Проверьте Node.js 22.12 или новее, Python 3.12 и сообщения выше.
+popd
+exit /b 1

@@ -2,6 +2,7 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+
 from app.date_utils import parse_date_param
 from app.finance import prorated_monthly_salary, salary_base_for_period
 

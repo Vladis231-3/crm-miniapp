@@ -16,8 +16,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from backend.migrations._common import table_exists  # noqa: E402
-from backend.app.database import engine  # noqa: E402
+from backend.app.database import engine
+from backend.migrations._common import table_exists
 
 INDEXES: list[tuple[str, str, list[str]]] = [
     ("ix_clients_phone", "clients", ["phone"]),
@@ -66,7 +66,7 @@ def upgrade() -> list[str]:
 
 def check_models_in_sync() -> list[str]:
     """Сверка: все 19 индексов миграции есть в __table_args__ с теми же колонками."""
-    from backend.app import models as _models  # noqa: F401
+    from backend.app import models as _models
 
     by_name: dict[str, tuple[str, tuple[str, ...]]] = {}
     for cls in _models.Base.__subclasses__():

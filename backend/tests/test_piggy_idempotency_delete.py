@@ -7,24 +7,16 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import unittest
 import urllib.parse
-from pathlib import Path
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if (
-            name == "app"
-            or name.startswith(("app.", "backend.app."))
-            or name == "backend.app"
-            or name == "bot"
-        ):
-            del sys.modules[name]
+if __package__:
+    from .isolation import new_database_path, reset_app_modules
+else:
+    from isolation import new_database_path, reset_app_modules
 
 
 def build_init_data(telegram_id: str) -> str:
@@ -36,9 +28,7 @@ class PiggyIdempotencyDeleteTests(unittest.TestCase):
     WORKER_TG_ID = "777963"
 
     def setUp(self) -> None:
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_suite_{uuid4().hex}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -75,9 +65,10 @@ class PiggyIdempotencyDeleteTests(unittest.TestCase):
             self.db_path.unlink()
 
     def _set_staff_telegram_ids(self) -> None:
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import StaffUser
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             owner = db.scalar(select(StaffUser).where(StaffUser.login == "owner"))
@@ -136,9 +127,10 @@ class PiggyIdempotencyDeleteTests(unittest.TestCase):
         self.assertEqual(after["balance"], before["balance"] - 1000)
 
     def test_delete_adjust_restores_balance(self) -> None:
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import StaffUser
-        from sqlalchemy import select
 
         before = self._piggy_bank()
         r = self.client.post(

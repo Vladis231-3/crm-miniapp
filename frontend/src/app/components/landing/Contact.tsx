@@ -1,4 +1,4 @@
-import { useState, useEffect, forwardRef } from 'react';
+import { useState, useEffect, useRef, forwardRef } from 'react';
 import { Phone, MapPin, Clock, Send, CheckCircle, AlertCircle } from 'lucide-react';
 import { apiRequest } from '../../api';
 
@@ -12,19 +12,28 @@ export const Contact = forwardRef<HTMLElement, ContactProps>(function Contact({ 
   const [error, setError] = useState('');
   const [form, setForm] = useState({ name: '', phone: '', service: preselectedService, message: '' });
 
+  const pending = useRef<{ draft: typeof form; id: string } | null>(null);
+
   useEffect(() => {
     if (preselectedService) setForm((f) => ({ ...f, service: preselectedService }));
   }, [preselectedService]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (sending) return;
     setError('');
     setSending(true);
+    if (pending.current?.draft !== form) {
+      const id = globalThis.crypto?.randomUUID?.() ?? Date.now().toString(36) + Math.random().toString(36).slice(2);
+      pending.current = { draft: form, id };
+    }
     try {
-      await apiRequest('/api/contact', {
+      const receipt = await apiRequest<{ id: string }>('/api/contact', {
         method: 'POST',
-        body: JSON.stringify({ name: form.name, phone: form.phone, service: form.service, message: form.message }),
+        body: { ...form, source: 'crm', clientRequestId: pending.current.id },
       });
+      if (!receipt?.id) throw new Error('Нет подтверждения приёма');
+      pending.current = null;
       setSubmitted(true);
     } catch {
       setError('Не удалось отправить заявку. Попробуйте позже.');
@@ -82,7 +91,7 @@ export const Contact = forwardRef<HTMLElement, ContactProps>(function Contact({ 
             {submitted ? (
               <div className="h-full flex flex-col items-center justify-center text-center py-12">
                 <CheckCircle size={48} className="text-green-500 mb-4" />
-                <h3 style={{ fontWeight: 700, fontSize: '1.2rem', color: '#0f172a' }}>Заявка отправлена!</h3>
+                <h3 style={{ fontWeight: 700, fontSize: '1.2rem', color: '#0f172a' }}>Заявка принята!</h3>
                 <p className="text-gray-500 mt-2" style={{ fontSize: '0.9rem' }}>Мы свяжемся с вами в ближайшее время.</p>
                 <button onClick={() => { setSubmitted(false); setForm({ name: '', phone: '', service: preselectedService, message: '' }); }}
                   className="mt-6 px-6 py-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors cursor-pointer border-none"
@@ -93,21 +102,21 @@ export const Contact = forwardRef<HTMLElement, ContactProps>(function Contact({ 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
                   <div>
                     <label className="block text-gray-700 mb-1.5" style={{ fontSize: '0.82rem', fontWeight: 600 }}>Имя *</label>
-                    <input required type="text" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })}
+                    <input required disabled={sending} maxLength={100} type="text" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })}
                       placeholder="Иван Петров"
                       className="w-full bg-white border border-gray-200 rounded-xl px-4 py-2.5 text-gray-900 placeholder-gray-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition-all"
                       style={{ fontSize: '0.875rem' }} />
                   </div>
                   <div>
                     <label className="block text-gray-700 mb-1.5" style={{ fontSize: '0.82rem', fontWeight: 600 }}>Телефон *</label>
-                    <input required type="tel" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                    <input required disabled={sending} maxLength={32} type="tel" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })}
                       placeholder="+7 (999) 123-45-67"
                       className="w-full bg-white border border-gray-200 rounded-xl px-4 py-2.5 text-gray-900 placeholder-gray-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition-all"
                       style={{ fontSize: '0.875rem' }} />
                   </div>
                 </div>
                 {error && (
-                  <div className="flex items-center gap-2 text-red-500 text-xs">
+                  <div role="alert" className="flex items-center gap-2 text-red-500 text-xs">
                     <AlertCircle size={13} /> {error}
                   </div>
                 )}

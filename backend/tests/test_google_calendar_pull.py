@@ -3,19 +3,17 @@
 from __future__ import annotations
 
 import os
-import sys
 import unittest
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from sqlalchemy import select
 
-
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if name in {"app", "backend.app"} or name.startswith(("app.", "backend.app.")):
-            del sys.modules[name]
+if __package__:
+    from .isolation import new_database_path, reset_app_modules
+else:
+    from isolation import new_database_path, reset_app_modules
 
 
 def _event(
@@ -46,9 +44,7 @@ def _event(
 
 class GoogleCalendarPullTests(unittest.TestCase):
     def setUp(self) -> None:
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_gc_pull_{os.urandom(4).hex()}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -170,10 +166,9 @@ class GoogleCalendarPullTests(unittest.TestCase):
                 "nextSyncToken": "tok-1",
             }
         ]
-        with self._patch_calendar_request(pages):
-            with self.session() as db:
-                result = pull_calendar_changes(db, self.settings)
-                db.commit()
+        with self._patch_calendar_request(pages), self.session() as db:
+            result = pull_calendar_changes(db, self.settings)
+            db.commit()
 
         self.assertTrue(result["ok"])
         self.assertEqual(result["created"], 1)
@@ -202,7 +197,6 @@ class GoogleCalendarPullTests(unittest.TestCase):
 
     def test_pull_updates_booking_time_by_crm_booking_id(self) -> None:
         from app.google_calendar import pull_calendar_changes
-
         from app.models import Booking, Client
 
         with self.session() as db:
@@ -237,10 +231,9 @@ class GoogleCalendarPullTests(unittest.TestCase):
                 "nextSyncToken": "tok-1",
             }
         ]
-        with self._patch_calendar_request(pages):
-            with self.session() as db:
-                result = pull_calendar_changes(db, self.settings)
-                db.commit()
+        with self._patch_calendar_request(pages), self.session() as db:
+            result = pull_calendar_changes(db, self.settings)
+            db.commit()
 
         self.assertTrue(result["ok"])
         self.assertEqual(result["updated"], 1)
@@ -258,7 +251,6 @@ class GoogleCalendarPullTests(unittest.TestCase):
 
     def test_pull_cancels_booking_when_event_deleted(self) -> None:
         from app.google_calendar import pull_calendar_changes
-
         from app.models import Booking, Client
 
         with self.session() as db:
@@ -285,10 +277,9 @@ class GoogleCalendarPullTests(unittest.TestCase):
 
         self._save_tokens()
         pages = [{"items": [_event("g-2", cancelled=True)], "nextSyncToken": "tok-1"}]
-        with self._patch_calendar_request(pages):
-            with self.session() as db:
-                result = pull_calendar_changes(db, self.settings)
-                db.commit()
+        with self._patch_calendar_request(pages), self.session() as db:
+            result = pull_calendar_changes(db, self.settings)
+            db.commit()
 
         self.assertTrue(result["ok"])
         self.assertEqual(result["cancelled"], 1)
@@ -301,7 +292,6 @@ class GoogleCalendarPullTests(unittest.TestCase):
         """События, созданные старым кодом (без extendedProperties), обновляются
         по google_event_id и не дублируются."""
         from app.google_calendar import pull_calendar_changes
-
         from app.models import Booking, Client
 
         with self.session() as db:
@@ -330,10 +320,9 @@ class GoogleCalendarPullTests(unittest.TestCase):
         pages = [
             {"items": [_event("g-3", start="2026-08-13T11:00:00+03:00", end="2026-08-13T11:30:00+03:00")], "nextSyncToken": "tok-1"}
         ]
-        with self._patch_calendar_request(pages):
-            with self.session() as db:
-                result = pull_calendar_changes(db, self.settings)
-                db.commit()
+        with self._patch_calendar_request(pages), self.session() as db:
+            result = pull_calendar_changes(db, self.settings)
+            db.commit()
 
         self.assertEqual(result["created"], 0)
         self.assertEqual(result["updated"], 1)
@@ -348,10 +337,9 @@ class GoogleCalendarPullTests(unittest.TestCase):
 
         self._save_tokens()
         pages = [{"items": [], "nextSyncToken": "tok-1"}]
-        with self._patch_calendar_request(pages):
-            with self.session() as db:
-                pull_calendar_changes(db, self.settings)
-                db.commit()
+        with self._patch_calendar_request(pages), self.session() as db:
+            pull_calendar_changes(db, self.settings)
+            db.commit()
 
         # Второй запуск: запрос должен идти с syncToken и БЕЗ timeMin/timeMax.
         captured: list[dict] = []
@@ -360,10 +348,12 @@ class GoogleCalendarPullTests(unittest.TestCase):
             captured.append(dict(params or {}))
             return {"items": [], "nextSyncToken": "tok-2"}
 
-        with patch("app.google_calendar._calendar_request", side_effect=fake_second):
-            with self.session() as db:
-                pull_calendar_changes(db, self.settings)
-                db.commit()
+        with (
+            patch('app.google_calendar._calendar_request', side_effect=fake_second),
+            self.session() as db,
+        ):
+            pull_calendar_changes(db, self.settings)
+            db.commit()
 
         kwargs = captured[0]
         self.assertEqual(kwargs.get("syncToken"), "tok-1")
@@ -387,10 +377,12 @@ class GoogleCalendarPullTests(unittest.TestCase):
                 raise next_item
             return next_item
 
-        with patch("app.google_calendar._calendar_request", side_effect=fake_rescan):
-            with self.session() as db:
-                result = pull_calendar_changes(db, self.settings)
-                db.commit()
+        with (
+            patch('app.google_calendar._calendar_request', side_effect=fake_rescan),
+            self.session() as db,
+        ):
+            result = pull_calendar_changes(db, self.settings)
+            db.commit()
 
         self.assertTrue(result["ok"])
         self.assertEqual(len(captured), 2)
@@ -405,7 +397,6 @@ class GoogleCalendarPullTests(unittest.TestCase):
         """Событие с чужим crmBookingId (подделанным или от другой записи)
         не должно перезаписывать чужую запись."""
         from app.google_calendar import pull_calendar_changes
-
         from app.models import Booking, Client
 
         with self.session() as db:
@@ -442,10 +433,9 @@ class GoogleCalendarPullTests(unittest.TestCase):
                 "nextSyncToken": "tok-1",
             }
         ]
-        with self._patch_calendar_request(pages):
-            with self.session() as db:
-                result = pull_calendar_changes(db, self.settings)
-                db.commit()
+        with self._patch_calendar_request(pages), self.session() as db:
+            result = pull_calendar_changes(db, self.settings)
+            db.commit()
 
         self.assertTrue(result["ok"])
         self.assertEqual(result["updated"], 0)
@@ -1023,7 +1013,7 @@ class GoogleCalendarPullTests(unittest.TestCase):
                     payment_type="cash",
                     source="bot",
                     google_event_id="g-edit",
-                    google_updated_at=datetime(2026, 8, 14, 10, 0, tzinfo=timezone.utc),
+                    google_updated_at=datetime(2026, 8, 14, 10, 0, tzinfo=UTC),
                 )
             )
             db.commit()
@@ -1099,7 +1089,7 @@ class GoogleCalendarPullTests(unittest.TestCase):
                     source="bot",
                     google_event_id="g-edit2",
                     # Владелец правил запись в CRM ПОСЛЕ правки события в Google.
-                    google_updated_at=datetime(2026, 8, 15, 9, 0, tzinfo=timezone.utc),
+                    google_updated_at=datetime(2026, 8, 15, 9, 0, tzinfo=UTC),
                 )
             )
             db.commit()
@@ -1165,7 +1155,7 @@ class GoogleCalendarPullTests(unittest.TestCase):
                     payment_type="cash",
                     source="bot",
                     google_event_id="g-edit3",
-                    google_updated_at=datetime(2026, 8, 14, 10, 0, tzinfo=timezone.utc),
+                    google_updated_at=datetime(2026, 8, 14, 10, 0, tzinfo=UTC),
                 )
             )
             db.commit()

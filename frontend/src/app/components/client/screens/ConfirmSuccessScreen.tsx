@@ -4,6 +4,7 @@ import { Button, Card, Money, SummaryRows } from '../../atmosfera';
 
 export interface ConfirmSuccessScreenProps {
   serviceName: string;
+  status?: string;
   date: string;
   time: string | null;
   price: number;
@@ -19,6 +20,7 @@ export interface ConfirmSuccessScreenProps {
  */
 export function ConfirmSuccessScreen({
   serviceName,
+  status,
   date,
   time,
   price,
@@ -45,7 +47,9 @@ export function ConfirmSuccessScreen({
       </motion.div>
       <h2 className="mb-2 text-center text-xl font-semibold">Заявка отправлена!</h2>
       <p className="mb-6 text-center text-sm text-[var(--fg-secondary,#5A6072)]">
-        Администратор подтвердит время  -  уведомление придёт в Telegram и здесь
+        {status === 'admin_review' || status === 'new'
+          ? 'Заявка на рассмотрении. Дождитесь подтверждения администратора.'
+          : 'Проверьте текущее состояние в разделе «Мои записи».'}
       </p>
       <Card className="mb-6 w-full p-4">
         <SummaryRows

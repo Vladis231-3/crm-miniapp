@@ -8,31 +8,19 @@
 from __future__ import annotations
 
 import os
-import sys
 import unittest
-from pathlib import Path
-from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if (
-            name == "app"
-            or name.startswith("app.")
-            or name == "backend.app"
-            or name.startswith("backend.app.")
-            or name == "bot"
-        ):
-            del sys.modules[name]
+if __package__:
+    from .isolation import new_database_path, reset_app_modules
+else:
+    from isolation import new_database_path, reset_app_modules
 
 
 class LifespanShutdownTests(unittest.TestCase):
     def setUp(self) -> None:
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_suite_{uuid4().hex}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -68,7 +56,7 @@ class LifespanShutdownTests(unittest.TestCase):
                 pass
 
     def test_lifespan_shutdown_sets_stop_flags(self) -> None:
-        import app.main as main
+        from app import main
 
         with TestClient(main.app):
             self.assertFalse(main._shutdown_event.is_set())

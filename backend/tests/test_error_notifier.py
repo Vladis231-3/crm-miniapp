@@ -10,26 +10,24 @@
 
 import contextlib
 import logging
-import os
 import sys
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-os.environ.setdefault("APP_SECRET", "test-secret")
-os.environ.setdefault("TELEGRAM_BOT_TOKEN", "123456:test-bot-token")
-for _key in (
-    "ERROR_NOTIFY_ENABLED",
-    "ERROR_NOTIFY_COOLDOWN_SECONDS",
-    "ERROR_NOTIFY_MAX_PER_HOUR",
-):
-    os.environ.pop(_key, None)
-
+import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from app import error_notifier as en
+
+
+@pytest.fixture(autouse=True)
+def enable_test_notifier(monkeypatch):
+    # Нотификатор включён только в этом наборе с подменённым транспортом.
+    for key in ("ERROR_NOTIFY_ENABLED", "ERROR_NOTIFY_COOLDOWN_SECONDS", "ERROR_NOTIFY_MAX_PER_HOUR"):
+        monkeypatch.delenv(key, raising=False)
 
 
 @contextlib.contextmanager

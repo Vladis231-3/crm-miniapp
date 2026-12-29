@@ -5,35 +5,23 @@ Validates: Requirements 2.3
 from __future__ import annotations
 
 import os
-import sys
 import unittest
-from pathlib import Path
 from unittest.mock import patch
-from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if (
-            name == "app"
-            or name.startswith("app.")
-            or name == "backend.app"
-            or name.startswith("backend.app.")
-            or name == "bot"
-        ):
-            del sys.modules[name]
+if __package__:
+    from .isolation import new_database_path, reset_app_modules
+else:
+    from isolation import new_database_path, reset_app_modules
 
 
 class BroadcastEdgeCaseTests(unittest.TestCase):
     """Tests for Telegram broadcast edge cases (Requirement 2.3)."""
 
     def setUp(self) -> None:
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_suite_{uuid4().hex}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -108,8 +96,7 @@ class BroadcastEdgeCaseTests(unittest.TestCase):
     def set_owner_telegram_chat_ids(self, *, all_good: bool) -> int:
         """Привязывает уникальные telegram_chat_id всем владельцам.
 
-        Число владельцев не фиксировано: в dev-сиде это creator_owner + owner,
-        но утечка PERMANENT_TELEGRAM_OWNERS из других тест-файлов добавляет ещё.
+        В изолированной тестовой базе два владельца, creator_owner и owner.
         Владелец с login='owner' (под ним ходит тест) всегда получает
         доставляемый id; при all_good=False остальные получают 'падающий'
         префикс 66.. (доставка для них упадёт в тестовом send-моке).
@@ -122,9 +109,7 @@ class BroadcastEdgeCaseTests(unittest.TestCase):
             owners = db.scalars(
                 select(StaffUser).where(StaffUser.role == "owner")
             ).all()
-            self.assertGreaterEqual(
-                len(owners), 2, f"expected at least 2 owners, found {len(owners)}"
-            )
+            self.assertEqual(len(owners), 2)
             for index, owner in enumerate(owners):
                 if all_good or owner.login == "owner":
                     owner.telegram_chat_id = f"55{index:02d}"

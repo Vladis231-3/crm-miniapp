@@ -75,6 +75,7 @@ export function WorkerProfileScreen({
   const [historyQuery, setHistoryQuery] = useState('');
   const [profileSaved, setProfileSaved] = useState(false);
   const [telegramLinkCode, setTelegramLinkCode] = useState<{ code: string; expiresAt: Date } | null>(null);
+  const [shiftLoadError, setShiftLoadError] = useState(false);
   const [shiftChecklists, setShiftChecklists] = useState<any[]>([]);
   const [shiftChecklistDraft, setShiftChecklistDraft] = useState<Record<string, string>>({});
   const [shiftChecklistNote, setShiftChecklistNote] = useState('');
@@ -103,8 +104,13 @@ export function WorkerProfileScreen({
   }, [settings, workerId]);
 
   useEffect(() => {
-    if (section === 'shift') void listShiftChecklists().then(setShiftChecklists);
-  }, [section]);
+    if (section !== 'shift') return;
+    setShiftLoadError(false);
+    let active = true;
+    void listShiftChecklists().then(rows => { if (active) setShiftChecklists(rows); })
+      .catch(() => { if (active) setShiftLoadError(true); });
+    return () => { active = false; };
+  }, [section, listShiftChecklists]);
 
   // ── Derived (формулы 1-в-1 из родителя) ──
   const allMyTasks = useMemo(() => bookings.filter(task => isWorkerTask(task, workerId)), [bookings, workerId]);
@@ -452,6 +458,7 @@ export function WorkerProfileScreen({
           </div>
         </div>
         <div className="space-y-2">
+          {shiftLoadError && <p role="alert">Не удалось обновить историю смен.</p>}
           {shiftChecklists.map((entry) => (
             <div key={entry.id} className={`${glass} rounded-2xl p-4`}>
               <div className="mb-2 flex items-center justify-between">

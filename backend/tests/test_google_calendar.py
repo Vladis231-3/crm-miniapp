@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+
 from app import google_calendar as gc
 from app.config import get_settings
 
@@ -495,8 +496,8 @@ def test_one_broken_calendar_does_not_block_others(fake_db, settings):
 
     with patch.object(gc, "_calendar_request", side_effect=flaky_request):
         event_id, ok = gc.sync_booking_to_calendar(fake_db, settings, booking, action="upsert")
-    # Второй календарь сработал -> ok=True; основной идентификатор пуст.
-    assert ok is True
+    # Результат исправного подключения сохраняется, сбой другого требует повтора.
+    assert ok is False
     assert event_id is None
     assert booking.google_event_ids == {"gc-anna": "evt-anna"}
 

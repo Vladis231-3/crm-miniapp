@@ -17,27 +17,18 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import threading
 import unittest
 import urllib.parse
-from datetime import datetime, timedelta
-from pathlib import Path
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if (
-            name == "app"
-            or name.startswith("app.")
-            or name == "backend.app"
-            or name.startswith("backend.app.")
-            or name == "bot"
-        ):
-            del sys.modules[name]
+if __package__:
+    from .isolation import branch_now, new_database_path, reset_app_modules
+else:
+    from isolation import branch_now, new_database_path, reset_app_modules
 
 
 def build_init_data(telegram_id: str) -> str:
@@ -49,9 +40,7 @@ class SlotGuardTests(unittest.TestCase):
     OWNER_TG_ID = "777074"
 
     def setUp(self) -> None:
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_suite_{uuid4().hex}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -103,9 +92,10 @@ class SlotGuardTests(unittest.TestCase):
         self.client = self.client_manager.__enter__()
 
     def _set_staff_telegram_ids(self) -> None:
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import StaffUser
-        from sqlalchemy import select
 
         mapping = {"admin": self.ADMIN_TG_ID, "owner": self.OWNER_TG_ID}
         with SessionLocal() as db:
@@ -117,7 +107,7 @@ class SlotGuardTests(unittest.TestCase):
 
     @staticmethod
     def next_active_date() -> str:
-        candidate = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        candidate = branch_now().replace(hour=0, minute=0, second=0, microsecond=0)
         for offset in range(1, 8):
             next_date = candidate + timedelta(days=offset)
             if next_date.weekday() != 6:
@@ -147,9 +137,10 @@ class SlotGuardTests(unittest.TestCase):
         return body
 
     def slot_count(self, time: str) -> int:
+        from sqlalchemy import func, select
+
         from app.database import SessionLocal
         from app.models import Booking
-        from sqlalchemy import func, select
 
         with SessionLocal() as db:
             return (
@@ -364,7 +355,7 @@ class SlotGuardTests(unittest.TestCase):
                         status="scheduled",
                         box="Бокс 1",
                         payment_type="cash",
-                        created_at=datetime.now(),
+                        created_at=datetime.now(UTC),
                     )
                 )
             db.commit()
@@ -396,7 +387,7 @@ class SlotGuardTests(unittest.TestCase):
                 status="scheduled",
                 box="Бокс 1",
                 payment_type="cash",
-                created_at=datetime.now(),
+                created_at=datetime.now(UTC),
             )
             db.add(clash)
             from sqlalchemy.exc import IntegrityError
@@ -411,9 +402,10 @@ class SlotGuardTests(unittest.TestCase):
         self.assertIn(SLOT_UNIQUE_ID, get_applied_versions(engine))
 
     def test_expense_double_submit_single_row(self) -> None:
+        from sqlalchemy import func, select
+
         from app.database import SessionLocal
         from app.models import Expense
-        from sqlalchemy import func, select
 
         key = f"op-{uuid4().hex}"
         body = {
@@ -445,9 +437,10 @@ class SlotGuardTests(unittest.TestCase):
         self.assertEqual(count, 1)
 
     def test_income_double_submit_single_row(self) -> None:
+        from sqlalchemy import func, select
+
         from app.database import SessionLocal
         from app.models import Income
-        from sqlalchemy import func, select
 
         key = f"op-{uuid4().hex}"
         body = {
@@ -492,9 +485,10 @@ class SlotGuardTests(unittest.TestCase):
         self.assertEqual([(row["qty"], row["totalCost"]) for row in entries], [(2, 200)])
 
     def test_stock_writeoff_clamp_preserved(self) -> None:
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import StockItem
-        from sqlalchemy import select
 
         item = self.client.post(
             "/api/stock-items",

@@ -6,26 +6,31 @@
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..google_calendar import pull_calendar_changes
+from ..main import (
+    _all_active_owners,
+    _load_owner_summary_batch,
+    _notify_owner_summary,
+    _now,
+    _run_reminders,
+    _send_summary_document,
+    _setting,
+    _upsert_setting,
+    settings,
+)
 from ..outbox import process_outbox_batch
 from ..schemas import OwnerReminderDispatchPayload
 from ..security import secure_equals
-from ..main import (
-    _all_active_owners,
-    _dispatch_booking_reminders,
-    _dispatch_return_visit_reminders,
-    _load_owner_summary_batch,
-    _notify_owner_summary,
-    _send_summary_document,
-    logger,
-    settings,
-)
+from ..vercel_jobs import wake_after_write
 
-router = APIRouter()
+logger = logging.getLogger(__name__)
+router: APIRouter = APIRouter()
 
 @router.get("/api/cron/google-sync")
 def run_google_calendar_sync_cron(
@@ -34,7 +39,7 @@ def run_google_calendar_sync_cron(
 ) -> dict:
     """Cron-эндпоинт Vercel: обратная синхронизация Google Calendar -> CRM.
 
-    Вызывается каждые 5 минут (vercel.json -> crons). Защищён CRON_SECRET:
+    Суточный запуск дополняется Vercel Queues. Защищён CRON_SECRET:
     запрос без секрета получает 503/401, как и остальные cron-эндпоинты.
     """
     if not settings.cron_secret:
@@ -49,6 +54,7 @@ def run_google_calendar_sync_cron(
         )
     result = pull_calendar_changes(db, settings)
     db.commit()
+    wake_after_write()
     return result
 
 
@@ -71,6 +77,10 @@ def run_outbox_cron(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid cron secret",
         )
+    from ..polling import retry_webhooks
+
+    wake_after_write()
+    retry_webhooks()
     return process_outbox_batch(limit=20)
 
 
@@ -94,16 +104,7 @@ def run_reminders_cron(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid cron secret",
         )
-    dispatch = _dispatch_booking_reminders(db)
-    return_visits = _dispatch_return_visit_reminders(db)
-    db.commit()
-    return OwnerReminderDispatchPayload(
-        message=dispatch.message,
-        targetDate=dispatch.targetDate,
-        clientReminders=dispatch.clientReminders + return_visits,
-        workerReminders=dispatch.workerReminders,
-        telegramDelivered=dispatch.telegramDelivered + return_visits,
-    )
+    return _run_reminders(db, automatic=True)
 
 
 @router.get("/api/cron/reports")
@@ -130,6 +131,9 @@ def run_reports_cron(
     owners = _all_active_owners(db)
     recipients = [owner for owner in owners if owner.telegram_chat_id]
     if not recipients:
+        return {"owners": 0, "reportsSent": 0, "reportsFailed": 0}
+    prefs = _setting(db, "owner_notification_settings", {})
+    if not (prefs.get("telegramBot", True) and prefs.get("dailyReport", True)):
         return {"owners": 0, "reportsSent": 0, "reportsFailed": 0}
     try:
         batch = _load_owner_summary_batch(db, "daily", last_closed_day=True)
@@ -164,5 +168,7 @@ def run_reports_cron(
     # Не держим блокировку SQLite на запись в ожидании ответов Telegram.
     for report in reports:
         _notify_owner_summary(db, owners, report)
+    if sent and failed == 0:
+        _upsert_setting(db, "daily_report_last_success", {"at": _now().isoformat()})
     db.commit()
     return {"owners": len(recipients), "reportsSent": sent, "reportsFailed": failed}

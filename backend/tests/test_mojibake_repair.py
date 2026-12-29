@@ -11,18 +11,19 @@ import sys
 import unittest
 import urllib.parse
 from pathlib import Path
-from uuid import uuid4
 
 from sqlalchemy import select
+
+if __package__:
+    from .isolation import new_database_path, reset_app_modules
+else:
+    from isolation import new_database_path, reset_app_modules
+
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
 
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if name.startswith("app") or name in {"bot", "main"}:
-            sys.modules.pop(name, None)
 
 
 def build_init_data(telegram_id: str) -> str:
@@ -93,9 +94,7 @@ class MojibakeEndpointTests(unittest.TestCase):
     OWNER_TG_ID = "889113"
 
     def setUp(self) -> None:
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_suite_{uuid4().hex}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -177,13 +176,21 @@ class MojibakeEndpointTests(unittest.TestCase):
         from app.models import Service
 
         self._break_one_service()
-        # A serverless worker can receive its first request without a startup event.
-        with patch.object(main, "_text_repair_attempted", False), patch.object(
+        # A new deployment can receive the first request before lifespan.
+        from app.migrations_extra import TEXT_REPAIR_ID
+        from app.models import SchemaMigration
+
+        with SessionLocal.begin() as db:
+            db.delete(db.get(SchemaMigration, TEXT_REPAIR_ID))
+        with patch.object(main, "_database_ready", False), patch.object(
             main, "_repair_text_data", wraps=main._repair_text_data
         ) as repair:
             for _ in range(2):
                 response = self.client.get("/api/debug/db", headers=self.auth_headers(self.owner_token))
                 self.assertEqual(response.status_code, 200, response.text)
+            # A second cold start on the same database must not rescan all rows.
+            main._database_ready = False
+            main.ensure_database_ready()
             repair.assert_called_once()
         with SessionLocal() as db:
             self.assertIsNotNone(db.scalar(select(Service.id).where(Service.name == "Выручка за мойку")))

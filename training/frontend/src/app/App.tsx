@@ -38,7 +38,8 @@ import { AdminApp } from './components/admin/AdminApp';
 import { WorkerApp } from './components/worker/WorkerApp';
 import { OwnerApp } from './components/owner/OwnerApp';
 import { TrainingAssistant } from './components/shared/TrainingAssistant/TrainingAssistant';
-import { HelpDemoApp, isHelpMode } from './components/help/HelpDemoApp';
+import { HelpDemoApp } from './components/help/HelpDemoApp';
+import { isHelpMode } from './api';
 import {
   normalizePersonName,
   normalizePlateInput,
@@ -747,7 +748,8 @@ function LandingWrapper() {
 }
 
 export default function App() {
-  // /help — фронт без БД, только заглушки (не требует регистрации, не тянет реальные данные)
+  const path = usePath();
+  // Учебный режим всегда изолирован от рабочего API.
   if (isHelpMode()) {
     return (
       <ErrorBoundary>
@@ -756,22 +758,12 @@ export default function App() {
     );
   }
 
-  const path = usePath();
-
   if (path === '/works') {
     return <WorksPage />;
   }
 
   if (path === '/about') {
     return <LandingWrapper />;
-  }
-
-  if (path === '/help') {
-    return (
-      <ErrorBoundary>
-        <HelpDemoApp />
-      </ErrorBoundary>
-    );
   }
 
   return (

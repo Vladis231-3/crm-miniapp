@@ -11,30 +11,21 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import unittest
 import urllib.parse
-from datetime import datetime, timedelta
-from pathlib import Path
-from uuid import uuid4
+from datetime import timedelta
 
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+if __package__:
+    from .isolation import branch_now, new_database_path, reset_app_modules
+else:
+    from isolation import branch_now, new_database_path, reset_app_modules
+
+
 from app.models import StaffUser
 from app.security import hash_password
-
-
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if (
-            name == "app"
-            or name.startswith("app.")
-            or name == "backend.app"
-            or name.startswith("backend.app.")
-            or name == "bot"
-        ):
-            del sys.modules[name]
 
 
 def build_init_data(telegram_id: str) -> str:
@@ -47,9 +38,7 @@ class OwnerMasterTests(unittest.TestCase):
     OWNER_TG_2 = "77710102"
 
     def setUp(self) -> None:
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_owner_masters_{uuid4().hex}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -348,7 +337,7 @@ class OwnerMasterTests(unittest.TestCase):
         self.assertEqual(not_owner.status_code, 404, not_owner.text)
 
     def _next_active_date(self) -> str:
-        candidate = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        candidate = branch_now().replace(hour=0, minute=0, second=0, microsecond=0)
         for offset in range(1, 8):
             next_date = candidate + timedelta(days=offset)
             if next_date.weekday() != 6:

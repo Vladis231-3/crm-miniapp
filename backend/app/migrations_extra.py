@@ -431,6 +431,134 @@ def upgrade_additional_worker_index() -> str:
     return "applied"
 
 
+def upgrade_request_fingerprints() -> str:
+    """Только добавляем nullable-колонки. Не перезаписываем прежние ключи."""
+    from sqlalchemy import inspect
+
+    from .database import engine
+
+    with engine.begin() as connection:
+        inspector = inspect(connection)
+        if "op_key" not in {col["name"] for col in inspector.get_columns("stock_items")}:
+            connection.exec_driver_sql("ALTER TABLE stock_items ADD COLUMN op_key VARCHAR(64)")
+        connection.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS ux_stock_items_op_key ON stock_items (op_key)")
+        for table in ("bookings", "expenses", "incomes", "deposit_transactions", "stock_items"):
+            if "op_fingerprint" not in {col["name"] for col in inspector.get_columns(table)}:
+                connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN op_fingerprint VARCHAR(64)")
+    return "applied"
+
+
+def upgrade_contact_requests() -> str:
+    from .database import engine
+    from .models import ContactRequest
+
+    ContactRequest.metadata.tables[ContactRequest.__tablename__].create(bind=engine, checkfirst=True)
+    return "applied"
+
+
+def upgrade_polling_updates() -> str:
+    from .database import engine
+    from .models import PollingUpdate
+
+    PollingUpdate.metadata.tables[PollingUpdate.__tablename__].create(bind=engine, checkfirst=True)
+    return "applied"
+
+
+def upgrade_directory_indexes() -> str:
+    from .database import engine
+
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS ix_clients_directory "
+            "ON clients (deleted_at, updated_at, created_at, id)"
+        )
+        connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_outbox_booking_id ON outbox (booking_id)")
+    return "applied"
+
+
+TEXT_REPAIR_ID = "2026-12-29-text-repair-015"
+REFERENCE_DATA_ID = "2026-12-29-reference-data-016"
+
+
+def upgrade_text_repair() -> str:
+    """Сканировать старые данные один раз на базу, включая serverless."""
+    from .database import session_scope
+    from .main import _repair_text_data
+
+    with session_scope() as db:
+        _repair_text_data(db)
+    return "applied"
+
+
+def upgrade_reference_data() -> str:
+    """Первый запуск без lifespan должен повториться при сбое после DDL.
+
+    Маркер появится только после commit справочников и владельцев. Холодный
+    старт другого процесса проверяет этот же маркер под общим локом.
+    """
+    from .main import _initialize_reference_data
+
+    _initialize_reference_data()
+    return "applied"
+
+
+def upgrade_payout_basis() -> str:
+    """Прямая связь новой оплаченной доли с проводкой выплаты. Старые суммы не меняются."""
+    from sqlalchemy import inspect
+
+    from .database import engine
+
+    with engine.begin() as connection:
+        columns = inspect(connection).get_columns("owner_profit_shares")
+        if "payout_entry_id" not in {col["name"] for col in columns}:
+            connection.exec_driver_sql(
+                "ALTER TABLE owner_profit_shares ADD COLUMN payout_entry_id "
+                "VARCHAR(64) REFERENCES payroll_entries (id)"
+            )
+        connection.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS ix_owner_profit_shares_payout_entry_id "
+            "ON owner_profit_shares (payout_entry_id)"
+        )
+    return "applied"
+
+
+def upgrade_client_archive() -> str:
+    """Старые карточки остаются активными."""
+    from sqlalchemy import inspect
+
+    from .database import engine
+
+    with engine.begin() as connection:
+        if "archived_at" not in {col["name"] for col in inspect(connection).get_columns("clients")}:
+            kind = "TIMESTAMP WITH TIME ZONE" if connection.dialect.name == "postgresql" else "DATETIME"
+            connection.exec_driver_sql(f"ALTER TABLE clients ADD COLUMN archived_at {kind}")
+    return "applied"
+
+
+def upgrade_percent_precision() -> str:
+    """NUMERIC(7,5) хранит 99.99999, но не 100. Прошлые начисления не пересчитываем."""
+    from sqlalchemy import Integer, Numeric, inspect
+
+    from .database import engine
+
+    if engine.dialect.name == "postgresql":
+        with engine.begin() as conn:
+            inspector = inspect(conn)
+            for table, field in (("booking_workers", "percent"), ("staff_users", "default_percent")):
+                kind = next(c["type"] for c in inspector.get_columns(table) if c["name"] == field)
+                if isinstance(kind, Integer):
+                    # Для старых INTEGER сохраняем и значения за пределами 0..100.
+                    target = "NUMERIC"
+                elif isinstance(kind, Numeric) and kind.precision == 7 and kind.scale == 5:
+                    target = "NUMERIC(8,5)"
+                else:
+                    continue
+                conn.exec_driver_sql(
+                    f"ALTER TABLE {table} ALTER COLUMN {field} TYPE {target} USING {field}::numeric"
+                )
+    return "applied"
+
+
 EXTRA_MIGRATIONS: list[tuple[str, Callable[[], str | None]]] = [
     (SLOT_UNIQUE_ID, upgrade_slot_unique_index),
     (OPKEY_ID, upgrade_op_keys),
@@ -442,4 +570,14 @@ EXTRA_MIGRATIONS: list[tuple[str, Callable[[], str | None]]] = [
     ("2026-11-29-deposit-month-wash-snapshot-008", upgrade_deposit_month_wash_snapshot),
     ("2026-11-29-payment-accounting-009", upgrade_payment_accounting),
     ("2026-12-14-additional-worker-index-010", upgrade_additional_worker_index),
+    ("2026-12-29-request-fingerprints-011", upgrade_request_fingerprints),
+    ("2026-12-29-contact-requests-012", upgrade_contact_requests),
+    ("2026-12-29-polling-updates-013", upgrade_polling_updates),
+    ("2026-12-29-directory-indexes-014", upgrade_directory_indexes),
+    # Исправление текста и инициализация справочников читают ORM-модель Client.
+    ("2026-12-29-client-archive-018", upgrade_client_archive),
+    ("2026-12-29-worker-percent-019", upgrade_percent_precision),
+    (TEXT_REPAIR_ID, upgrade_text_repair),
+    (REFERENCE_DATA_ID, upgrade_reference_data),
+    ("2026-12-29-payout-basis-017", upgrade_payout_basis),
 ]

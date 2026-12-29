@@ -71,7 +71,7 @@ declare global {
 
 type RequestOptions = {
   method?: string;
-  body?: unknown;
+  body?: object;
   signal?: AbortSignal;
 };
 
@@ -102,7 +102,7 @@ function getEncodeMap(encoding: string): Map<string, number> {
       const ch = chars[i];
       if (!map.has(ch)) map.set(ch, i);
     }
-  } catch {}
+  } catch { /* Кодировка недоступна в этой версии WebView. */ }
   for (let i = 0; i < 0x80; i++) {
     const ch = String.fromCharCode(i);
     if (!map.has(ch)) map.set(ch, i);
@@ -153,7 +153,7 @@ function cyrCount(s: string): number {
 function looksLikeFixedMojibake(s: string): boolean {
   if (cyrCount(s) > 0) return true;
   if (s.includes('\u20BD') || s.includes('\u20AC') || s.includes('\u2116')) return true;
-  if (/[‑–—―‘’‚‛“”„‟…«» ]/.test(s)) return true;
+  if (/[‑–—―‘’‚‛“”„‟…«»\u00A0]/.test(s)) return true;
   if (/[☀-➿⬀-⯿]/.test(s)) return true;
   if (s.includes('\uFE0F')) return true; // variation selector VS16 — признак эмодзи
   if (/[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(s)) return true;
@@ -180,7 +180,7 @@ function repairStep(value: string): string | null {
 }
 
 function repairMojibake(value: string): string {
-  if (!value || !/[^\u0000-\u007F]/.test(value)) return value;
+  if (!value || !/[\u0080-\uFFFF]/.test(value)) return value;
   let current = value;
   for (let i = 0; i < 3; i++) {
     const step = repairStep(current);
@@ -195,7 +195,7 @@ function repairNested<T>(value: T): T {
   // конца обработки текущего ответа и не удерживает длинные комментарии.
   const cache = new Map<string, string>();
   function fix(text: string): string {
-    if (!/[^\u0000-\u007F]/.test(text)) return text;
+    if (!/[\u0080-\uFFFF]/.test(text)) return text;
     const cached = cache.get(text);
     if (cached !== undefined) return cached;
     const fixed = repairMojibake(text);
@@ -243,6 +243,7 @@ async function getErrorDetail(response: Response) {
       detail = messages.join('\n');
     }
   } catch {
+    // Не-JSON ответ прокси. Возвращаем сообщение с HTTP-кодом.
   }
   return detail;
 }
@@ -264,7 +265,9 @@ function getDownloadFileName(response: Response, fallback: string) {
     // Пробуем percent-decode (если %D0%...), затем чиним mojibake. ASCII остаётся как есть.
     try {
       if (/%[0-9A-Fa-f]{2}/.test(raw)) return repairMojibake(decodeURIComponent(raw));
-    } catch {}
+    } catch {
+      return repairMojibake(raw);
+    }
     return repairMojibake(raw);
   }
   return fallback;
@@ -293,10 +296,10 @@ export function setupTelegramWebApp() {
 
   try {
     tg.ready?.();
-  } catch {}
+  } catch { /* Старые клиенты Telegram могут отклонять необязательные команды. */ }
   try {
     tg.expand?.();
-  } catch {}
+  } catch { /* Старые клиенты Telegram могут отклонять необязательные команды. */ }
 
   // Отключаем вертикальный свайп закрытия (iPhone). Если API недоступен — включаем подтверждение закрытия.
   try {
@@ -305,18 +308,41 @@ export function setupTelegramWebApp() {
     } else if (typeof tg.enableClosingConfirmation === 'function') {
       tg.enableClosingConfirmation();
     }
-  } catch {}
+  } catch { /* Старые клиенты Telegram могут отклонять необязательные команды. */ }
 
   // Синхронизация цветов шапки с темой (не критично, но приятно на iPhone)
   try {
     const isDark = tg.colorScheme === 'dark';
     tg.setHeaderColor?.(isDark ? '#131316' : '#f7f7f8');
     tg.setBackgroundColor?.(isDark ? '#131316' : '#f7f7f8');
-  } catch {}
+  } catch { /* Старые клиенты Telegram могут отклонять необязательные команды. */ }
 }
 
 export function isInsideTelegram(): boolean {
   return Boolean(window.Telegram?.WebApp?.initData);
+}
+
+export class ApiError extends Error {
+  constructor(public readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+/** Сервер мог провести операцию до обрыва связи. Восстанавливаем ответ
+ * отдельным запросом с теми же данными, без второй команды на запись. */
+export async function recoverSubmission<T>(post: () => Promise<T>, lookup: () => Promise<T>): Promise<T> {
+  try {
+    return await post();
+  } catch (error) {
+    if (error instanceof ApiError && error.status < 500 && error.status !== 408) throw error;
+    try {
+      return await lookup();
+    } catch (lookupError) {
+      if (lookupError instanceof ApiError && lookupError.status === 404) throw error;
+      if (lookupError instanceof ApiError && lookupError.status === 409) throw lookupError;
+      throw new Error('Не удалось проверить сохранение. Повторите с теми же данными или проверьте историю операций.', { cause: lookupError });
+    }
+  }
 }
 
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -326,7 +352,8 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     'Content-Type': 'application/json',
   };
 
-  const initData = getInitData();
+  const publicContact = path === '/api/contact' && method === 'POST';
+  const initData = publicContact ? '' : getInitData();
   if (initData) {
     headers.Authorization = initData;
   }
@@ -334,6 +361,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   const response = await fetch(`${API_BASE_URL}${path}`, {
     method,
     headers,
+    credentials: publicContact ? 'omit' : 'same-origin',
     signal: options.signal,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -344,22 +372,22 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
       // 401 от проверки пароля владельца (execute/purge очистки данных и др.)
       // раньше маскировался под «сессия устарела». Показываем серверный текст как есть.
       if (/парол/i.test(detail)) {
-        throw new Error(detail);
+        throw new ApiError(response.status, detail);
       }
-      throw new Error(
+      throw new ApiError(response.status,
         'Сессия устарела: закройте миниапп и откройте его заново, затем повторите действие. ' +
           'Если вы долго не пользовались  -  это нормально.' +
           (detail && detail !== `Ошибка сервера (${response.status})` ? ` Детали: ${detail}` : ''),
       );
     }
     if (response.status === 403) {
-      throw new Error(
+      throw new ApiError(response.status,
         'Нет доступа (403): роль или сессия не позволяет выполнить действие. ' +
           'Обновите миниапп; если не помогло — войдите заново.' +
           (detail && detail !== `Ошибка сервера (${response.status})` ? ` Детали: ${detail}` : ''),
       );
     }
-    throw new Error(detail);
+    throw new ApiError(response.status, detail);
   }
 
   const raw = (await response.json()) as T;

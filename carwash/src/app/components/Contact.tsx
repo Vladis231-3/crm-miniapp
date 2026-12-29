@@ -1,4 +1,4 @@
-import { useState, useEffect, forwardRef } from "react";
+import { useState, useEffect, useRef, forwardRef } from "react";
 import { Phone, MapPin, Clock, Send, CheckCircle } from "lucide-react";
 import type { ServiceTitle } from "./Services";
 
@@ -25,9 +25,38 @@ export const Contact = forwardRef<HTMLElement, ContactProps>(function Contact(
     }
   }, [preselectedService]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const pending = useRef<{ draft: typeof form; id: string } | null>(null);
+  const [sending, setSending] = useState(false);
+  const [submitError, setSubmitError] = useState("");
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSubmitted(true);
+    if (sending) return;
+    setSubmitError("");
+    setSending(true);
+    if (pending.current?.draft !== form) {
+      const id = globalThis.crypto?.randomUUID?.() ?? Date.now().toString(36) + Math.random().toString(36).slice(2);
+      pending.current = { draft: form, id };
+    }
+    try {
+      const base = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
+      const response = await fetch(base + "/api/contact", {
+        method: "POST",
+        credentials: "omit",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source: "carwash", name: form.name, phone: form.phone, service: form.service,
+          clientRequestId: pending.current.id,
+          message: ["Email: " + form.email, form.message].filter(Boolean).join("\n"),
+        }),
+      });
+      if (!response.ok || !(await response.json()).id) throw new Error("Missing receipt");
+      pending.current = null;
+      setSubmitted(true);
+    } catch {
+      setSubmitError("We couldn’t confirm your request. Please try again or call us.");
+    } finally {
+      setSending(false);
+    }
   };
 
   return (
@@ -140,10 +169,10 @@ export const Contact = forwardRef<HTMLElement, ContactProps>(function Contact(
               <div className="h-full flex flex-col items-center justify-center text-center py-12">
                 <CheckCircle size={48} className="text-green-500 mb-4" />
                 <h3 style={{ fontWeight: 700, fontSize: "1.2rem", color: "#0f172a" }}>
-                  Booking Request Sent!
+                  Request Received!
                 </h3>
                 <p className="text-gray-500 mt-2" style={{ fontSize: "0.9rem" }}>
-                  We'll confirm your appointment within 2 business hours.
+                  We'll contact you to confirm availability.
                 </p>
                 <button
                   onClick={() => { setSubmitted(false); setForm({ name: "", email: "", phone: "", service: preselectedService, message: "" }); }}
@@ -174,7 +203,7 @@ export const Contact = forwardRef<HTMLElement, ContactProps>(function Contact(
                     <input
                       required
                       type="text"
-                      value={form.name}
+                      maxLength={100} disabled={sending} value={form.name}
                       onChange={(e) => setForm({ ...form, name: e.target.value })}
                       placeholder="John Smith"
                       className="w-full bg-white border border-gray-200 rounded-xl px-4 py-2.5 text-gray-900 placeholder-gray-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition-all"
@@ -191,7 +220,7 @@ export const Contact = forwardRef<HTMLElement, ContactProps>(function Contact(
                     <input
                       required
                       type="email"
-                      value={form.email}
+                      maxLength={254} disabled={sending} value={form.email}
                       onChange={(e) => setForm({ ...form, email: e.target.value })}
                       placeholder="john@example.com"
                       className="w-full bg-white border border-gray-200 rounded-xl px-4 py-2.5 text-gray-900 placeholder-gray-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition-all"
@@ -210,7 +239,7 @@ export const Contact = forwardRef<HTMLElement, ContactProps>(function Contact(
                     </label>
                     <input
                       type="tel"
-                      value={form.phone}
+                      maxLength={32} disabled={sending} value={form.phone}
                       onChange={(e) => setForm({ ...form, phone: e.target.value })}
                       placeholder="(555) 000-0000"
                       className="w-full bg-white border border-gray-200 rounded-xl px-4 py-2.5 text-gray-900 placeholder-gray-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition-all"
@@ -226,7 +255,7 @@ export const Contact = forwardRef<HTMLElement, ContactProps>(function Contact(
                     </label>
                     <select
                       required
-                      value={form.service}
+                      disabled={sending} value={form.service}
                       onChange={(e) => setForm({ ...form, service: e.target.value })}
                       className="w-full bg-white rounded-xl px-4 py-2.5 text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-100 transition-all cursor-pointer"
                       style={{
@@ -257,7 +286,7 @@ export const Contact = forwardRef<HTMLElement, ContactProps>(function Contact(
                   </label>
                   <textarea
                     rows={4}
-                    value={form.message}
+                    maxLength={1700} disabled={sending} value={form.message}
                     onChange={(e) => setForm({ ...form, message: e.target.value })}
                     placeholder="Tell us about your vehicle, preferred date/time, or any special requests…"
                     className="w-full bg-white border border-gray-200 rounded-xl px-4 py-2.5 text-gray-900 placeholder-gray-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition-all resize-none"
@@ -265,13 +294,15 @@ export const Contact = forwardRef<HTMLElement, ContactProps>(function Contact(
                   />
                 </div>
 
+                {submitError && <p role="alert" className="text-red-600 text-sm">{submitError}</p>}
                 <button
+                  disabled={sending}
                   type="submit"
                   className="w-full bg-blue-600 hover:bg-blue-700 text-white py-3.5 rounded-xl transition-colors duration-200 flex items-center justify-center gap-2 cursor-pointer border-none"
                   style={{ fontWeight: 700, fontSize: "0.95rem" }}
                 >
                   <Send size={16} />
-                  Request Appointment
+                  {sending ? "Sending…" : "Request Appointment"}
                 </button>
               </form>
             )}

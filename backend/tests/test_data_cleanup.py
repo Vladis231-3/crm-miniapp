@@ -5,18 +5,19 @@ import os
 import sys
 import unittest
 import urllib.parse
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from uuid import uuid4
+
+if __package__:
+    from .isolation import new_database_path, reset_app_modules
+else:
+    from isolation import new_database_path, reset_app_modules
+
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
 
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if name.startswith("app") or name in {"bot", "main"}:
-            sys.modules.pop(name, None)
 
 
 def build_init_data(telegram_id: str) -> str:
@@ -30,9 +31,7 @@ class DataCleanupTests(unittest.TestCase):
     def setUp(self) -> None:
         from fastapi.testclient import TestClient
 
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_cleanup_{uuid4().hex}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -90,7 +89,7 @@ class DataCleanupTests(unittest.TestCase):
         from app.database import SessionLocal
         from app.models import Client, Expense, Income, PiggyBankTransaction
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         with SessionLocal() as db:
             db.add(Client(id="c-clean-1", name="Тест Клиент", phone="+70000000001", car="Kia", plate="", created_at=now))
             db.add(Expense(id="e-clean-1", title="Тест расход", amount=500, category="Прочее", date="01.01.2020", created_at=now))
@@ -213,7 +212,7 @@ class DataCleanupTests(unittest.TestCase):
 
         self._seed_operational()
         owner = self.auth_headers(self.owner_token)
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         with SessionLocal() as db:
             db.add(
                 Booking(
@@ -261,7 +260,7 @@ class DataCleanupTests(unittest.TestCase):
 
         self._seed_operational()
         owner = self.auth_headers(self.owner_token)
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         with SessionLocal() as db:
             db.add(
                 Booking(

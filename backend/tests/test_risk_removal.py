@@ -13,26 +13,17 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import unittest
 import urllib.parse
-from datetime import datetime, timezone
-from pathlib import Path
+from datetime import UTC, datetime
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if (
-            name == "app"
-            or name.startswith("app.")
-            or name == "backend.app"
-            or name.startswith("backend.app.")
-            or name == "bot"
-        ):
-            del sys.modules[name]
+if __package__:
+    from .isolation import new_database_path, reset_app_modules
+else:
+    from isolation import new_database_path, reset_app_modules
 
 
 def build_init_data(telegram_id: str) -> str:
@@ -44,9 +35,7 @@ class RiskRemovalTests(unittest.TestCase):
     OWNER_TG_ID = "777002"
 
     def setUp(self) -> None:
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_risk_removal_{uuid4().hex}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -103,7 +92,7 @@ class RiskRemovalTests(unittest.TestCase):
 
     @staticmethod
     def _today() -> str:
-        return datetime.now(timezone.utc).strftime("%d.%m.%Y")
+        return datetime.now(UTC).strftime("%d.%m.%Y")
 
     def _create_client(self) -> tuple[str, str]:
         from app.database import SessionLocal

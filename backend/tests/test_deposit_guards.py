@@ -11,26 +11,17 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import unittest
 import urllib.parse
 from decimal import Decimal
-from pathlib import Path
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if (
-            name == "app"
-            or name.startswith("app.")
-            or name == "backend.app"
-            or name.startswith("backend.app.")
-            or name == "bot"
-        ):
-            del sys.modules[name]
+if __package__:
+    from .isolation import branch_now, new_database_path, reset_app_modules
+else:
+    from isolation import branch_now, new_database_path, reset_app_modules
 
 
 def build_init_data(telegram_id: str) -> str:
@@ -41,9 +32,7 @@ class DepositGuardTests(unittest.TestCase):
     OWNER_TG_ID = "777074"
 
     def setUp(self) -> None:
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_suite_{uuid4().hex}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -94,9 +83,10 @@ class DepositGuardTests(unittest.TestCase):
         self.client = self.client_manager.__enter__()
 
     def _set_owner_telegram_id(self) -> None:
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import StaffUser
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             owner = db.scalar(select(StaffUser).where(StaffUser.login == "owner"))
@@ -131,9 +121,10 @@ class DepositGuardTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
 
     def _txn_count(self, op_key: str) -> int:
+        from sqlalchemy import func, select
+
         from app.database import SessionLocal
         from app.models import DepositTransaction
-        from sqlalchemy import func, select
 
         with SessionLocal() as db:
             return (
@@ -181,15 +172,15 @@ class DepositGuardTests(unittest.TestCase):
         self.assertEqual(self._txn_count(key), 1)
 
     def test_settle_double_sequential_400_and_quantized(self) -> None:
-        from datetime import datetime
+
+        from sqlalchemy import select
 
         from app.database import SessionLocal
         from app.models import DepositMonth
-        from sqlalchemy import select
 
         client_id = self._create_client()
         self._activate(client_id, monthly=3333)
-        month = datetime.now().strftime("%m.%Y")
+        month = branch_now().strftime("%m.%Y")
         first = self.client.post(
             f"/api/owner/deposits/{client_id}/settle-month",
             headers={"Authorization": self.owner_token},

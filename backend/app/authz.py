@@ -26,10 +26,8 @@ def authorize_role(session_data: dict | None, allowed: set[str], *, action: str)
     actor = (session_data or {}).get("actorId")
     if role in allowed:
         return
-    try:
-        enforce = bool(get_settings().authz_enforce)
-    except Exception:  # pragma: no cover - конфиг всегда доступен на практике
-        enforce = False
+    # Сбой чтения настроек не должен отключать проверку прав.
+    enforce = bool(get_settings().authz_enforce)
     logger.warning(
         "SECURITY-AUTHZ permissive-deny action=%s role=%s actor=%s",
         action,

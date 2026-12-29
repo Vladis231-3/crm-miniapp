@@ -10,18 +10,20 @@ import os
 import sys
 import unittest
 import urllib.parse
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from uuid import uuid4
+
+if __package__:
+    from .isolation import branch_now, new_database_path, reset_app_modules
+else:
+    from isolation import branch_now, new_database_path, reset_app_modules
+
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
 
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if name.startswith("app") or name in {"bot", "main"}:
-            sys.modules.pop(name, None)
 
 
 def build_init_data(telegram_id: str) -> str:
@@ -35,9 +37,7 @@ class MoneyFlowEndpointTests(unittest.TestCase):
     OWNER_TG_ID = "889013"
 
     def setUp(self) -> None:
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_suite_{uuid4().hex}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -104,7 +104,7 @@ class MoneyFlowEndpointTests(unittest.TestCase):
 
     @staticmethod
     def next_active_date() -> str:
-        candidate = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        candidate = branch_now().replace(hour=0, minute=0, second=0, microsecond=0)
         for offset in range(1, 8):
             next_date = candidate + timedelta(days=offset)
             if next_date.weekday() != 6:
@@ -112,7 +112,7 @@ class MoneyFlowEndpointTests(unittest.TestCase):
         raise AssertionError("Unable to find active schedule day")
 
     def create_completed_booking(self, *, price: int = 1200, payment_type: str = "cash", settled: bool = True) -> dict:
-        candidate = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        candidate = branch_now().replace(hour=0, minute=0, second=0, microsecond=0)
         times = ["08:00", "09:00", "11:00", "12:00", "13:00", "14:00", "15:00", "16:00", "10:00"]
         create_response = None
         booking = None
@@ -190,7 +190,7 @@ class MoneyFlowEndpointTests(unittest.TestCase):
         self.assertEqual(response.status_code, 422, response.text)
 
     def test_piggy_adjustments_include_signed_amount_and_details(self) -> None:
-        date = datetime.now().strftime("%d.%m.%Y")
+        date = branch_now().strftime("%d.%m.%Y")
         period = {"date_from": date, "date_to": date}
         baseline = self.get_money_flow(**period)["summary"]
 
@@ -280,7 +280,7 @@ class MoneyFlowEndpointTests(unittest.TestCase):
     # ── Доходы / расходы ──
 
     def test_income_and_expense_entries(self) -> None:
-        today = datetime.now().strftime("%d.%m.%Y")
+        today = branch_now().strftime("%d.%m.%Y")
         baseline = self.get_money_flow()
         income = self.client.post(
             "/api/owner/incomes",
@@ -412,7 +412,7 @@ class MoneyFlowEndpointTests(unittest.TestCase):
 
     def test_period_filtering_excludes_other_dates(self) -> None:
         booking = self.create_completed_booking(price=1200)
-        old_date = (datetime.now() - timedelta(days=365)).strftime("%d.%m.%Y")
+        old_date = (branch_now() - timedelta(days=365)).strftime("%d.%m.%Y")
 
         data = self.get_money_flow(date_from=booking["date"], date_to=booking["date"])
         self.assertTrue(any(e["bookingId"] == booking["id"] for e in data["entries"]))
@@ -427,7 +427,6 @@ class MoneyFlowEndpointTests(unittest.TestCase):
 
 from fastapi.testclient import TestClient
 from sqlalchemy import select
-
 
 if __name__ == "__main__":
     unittest.main()

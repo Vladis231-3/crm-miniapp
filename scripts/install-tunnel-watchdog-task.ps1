@@ -1,12 +1,19 @@
 $ErrorActionPreference = "Stop"
 
-$taskName = "Concept1 Tunnel Watchdog"
-$scriptPath = "C:\Users\Vlad\Desktop\concept1.0\scripts\run-tunnel-watchdog.ps1"
-$workDir = "C:\Users\Vlad\Desktop\concept1.0"
+$workDir = Split-Path -Parent $PSScriptRoot
+$scriptPath = Join-Path $PSScriptRoot "run-tunnel-watchdog.ps1"
+$sha = [System.Security.Cryptography.SHA256]::Create()
+try {
+    $key = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($workDir.ToLowerInvariant()))).Substring(0, 11)
+} finally {
+    $sha.Dispose()
+}
+$taskName = "Concept1 Tunnel Watchdog $key"
 
 $action = New-ScheduledTaskAction `
     -Execute "powershell.exe" `
-    -Argument "-ExecutionPolicy Bypass -File `"$scriptPath`""
+    -WorkingDirectory $workDir `
+    -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$scriptPath`""
 
 $triggerAtLogon = New-ScheduledTaskTrigger -AtLogOn
 $triggerOnStart = New-ScheduledTaskTrigger -AtStartup
@@ -20,7 +27,7 @@ $settings = New-ScheduledTaskSettingsSet `
     -ExecutionTimeLimit (New-TimeSpan -Days 3650) `
     -StartWhenAvailable
 
-$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest
+$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
 
 Register-ScheduledTask `
     -TaskName $taskName `
@@ -28,7 +35,7 @@ Register-ScheduledTask `
     -Trigger @($triggerAtLogon, $triggerOnStart) `
     -Settings $settings `
     -Principal $principal `
-    -Description "Keeps localhost.run tunnel alive, updates WEBAPP_URL, and restarts bot polling when URL changes." `
+    -Description "Maintains CRM tunnel and polling processes for this project." `
     -Force | Out-Null
 
 Start-ScheduledTask -TaskName $taskName

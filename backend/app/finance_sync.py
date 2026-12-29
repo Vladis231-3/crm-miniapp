@@ -16,12 +16,16 @@ MIRROR_RESOURCE_GROUPS = {"wash", "detailing"}
 PAIR_RESOURCE_GROUPS = {"wash", "detailing", "general"}
 
 
+def is_salary_category(category: str | None) -> bool:
+    return (category or "").strip().casefold() in {"зарплата", "зарплаты"}
+
+
 def is_piggy_budget_expense(expense: Expense) -> bool:
     """Обычный расход бюджета, без ЗП и материалов, уже учтённых в заказе."""
     return (
         expense.deleted_at is None
         and not expense.booking_id
-        and (expense.category or "").strip().casefold() not in {"зарплата", "зарплаты"}
+        and not is_salary_category(expense.category)
     )
 
 

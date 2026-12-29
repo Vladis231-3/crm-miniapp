@@ -3,9 +3,8 @@ from __future__ import annotations
 
 import os
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
-from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine, select
@@ -13,11 +12,14 @@ from sqlalchemy.orm import Session
 
 # ВАЖНО: до импорта app.* привязываем конфиг к временной БД,
 # чтобы импорт app.database не создал соединение с реальным crm.sqlite3.
-_TMP_DB = (
-    Path(__file__).resolve().parents[1]
-    / "data"
-    / f"test_payroll_dates_{uuid.uuid4().hex}.sqlite3"
-)
+
+if __package__:
+    from .isolation import TEST_DATA_DIR
+else:
+    from isolation import TEST_DATA_DIR
+
+
+_TMP_DB = TEST_DATA_DIR / f"test_payroll_dates_{uuid.uuid4().hex}.sqlite3"
 os.environ["DATABASE_URL"] = f"sqlite:///{_TMP_DB.as_posix()}"
 
 from app.database import Base
@@ -31,8 +33,8 @@ def _local_noon_utc(year: int, month: int, day: int) -> datetime:
     Полдень гарантирует, что локальная дата проведения не сместится
     ни при каком часовом поясе машины (|offset| <= 12).
     """
-    local_tz = datetime.now().astimezone().tzinfo or timezone.utc
-    return datetime(year, month, day, 12, 0, tzinfo=local_tz).astimezone(timezone.utc)
+    local_tz = datetime.now().astimezone().tzinfo or UTC
+    return datetime(year, month, day, 12, 0, tzinfo=local_tz).astimezone(UTC)
 
 
 def _entry(

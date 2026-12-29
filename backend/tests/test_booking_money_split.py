@@ -2,27 +2,18 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import unittest
 import urllib.parse
-from datetime import datetime, timedelta
-from pathlib import Path
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if (
-            name == "app"
-            or name.startswith("app.")
-            or name == "backend.app"
-            or name.startswith("backend.app.")
-            or name == "bot"
-        ):
-            del sys.modules[name]
+if __package__:
+    from .isolation import branch_now, new_database_path, reset_app_modules
+else:
+    from isolation import branch_now, new_database_path, reset_app_modules
 
 
 def build_init_data(telegram_id: str) -> str:
@@ -36,9 +27,7 @@ class BookingMoneySplitTests(unittest.TestCase):
     OWNER_TG_ID = "777013"
 
     def setUp(self) -> None:
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_suite_{uuid4().hex}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -110,7 +99,7 @@ class BookingMoneySplitTests(unittest.TestCase):
 
     @staticmethod
     def next_active_date() -> str:
-        candidate = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        candidate = branch_now().replace(hour=0, minute=0, second=0, microsecond=0)
         for offset in range(1, 8):
             next_date = candidate + timedelta(days=offset)
             if next_date.weekday() != 6:
@@ -251,7 +240,12 @@ class BookingMoneySplitTests(unittest.TestCase):
 
     def test_money_split_update_changes_all_parts(self) -> None:
         from app.database import SessionLocal
-        from app.models import BookingWorker, Expense, OwnerProfitShare, PiggyBankTransaction
+        from app.models import (
+            BookingWorker,
+            Expense,
+            OwnerProfitShare,
+            PiggyBankTransaction,
+        )
 
         booking = self.create_booking(status="completed")
         split = self.get_split(booking["id"], self.owner_token)
@@ -271,10 +265,23 @@ class BookingMoneySplitTests(unittest.TestCase):
                     note="test",
                     resource_group="wash",
                     booking_id=booking["id"],
-                    created_at=datetime.now(),
+                    created_at=datetime.now(UTC),
                 )
             )
             db.commit()
+
+        over = self.client.put(
+            f"/api/owner/bookings/{booking['id']}/money-split",
+            headers=self.auth_headers(self.owner_token),
+            json={
+                "workers": [{"linkId": link_id, "overrideEarned": 500}],
+                "materialsCost": 100, "piggyDeposit": 200,
+                "owners": [{"ownerId": owner_ids[0], "amount": 300}, {"ownerId": owner_ids[1], "amount": 200}],
+            },
+        )
+        self.assertEqual(over.status_code, 400, over.text)
+        self.assertIn("материалы", over.json()["detail"])
+        self.assertEqual(self.get_split(booking["id"], self.owner_token), split)
 
         response = self.client.put(
             f"/api/owner/bookings/{booking['id']}/money-split",
@@ -282,9 +289,8 @@ class BookingMoneySplitTests(unittest.TestCase):
             json={
                 "workers": [{"linkId": link_id, "overrideEarned": 500}],
                 "materialsCost": 100,
-                # P2-15: мастера + копилка + владельцы = 500 + 200 + 500 = 1200 =
-                # чек записи; больше чека ручной сплит не принимает.
-                "piggyDeposit": 200,
+                # 100 материалов + 500 мастеру + 100 в копилку + 500 владельцам.
+                "piggyDeposit": 100,
                 "owners": [{"ownerId": owner_ids[0], "amount": 300}, {"ownerId": owner_ids[1], "amount": 200}],
             },
         )
@@ -295,7 +301,7 @@ class BookingMoneySplitTests(unittest.TestCase):
         self.assertEqual(updated["workers"][0]["earned"], 500)
         self.assertEqual(updated["materialsCost"], 100)
         self.assertEqual(updated["materialsCostOverride"], 100)
-        self.assertEqual(updated["piggyDeposit"], 200)
+        self.assertEqual(updated["piggyDeposit"], 100)
         self.assertEqual(updated["ownersTotal"], 500)
         by_owner = {share["ownerId"]: share["amount"] for share in updated["ownerShares"]}
         self.assertEqual(by_owner.get(owner_ids[0]), 300)
@@ -320,7 +326,7 @@ class BookingMoneySplitTests(unittest.TestCase):
             )
             self.assertIsNotNone(deposit)
             assert deposit is not None
-            self.assertEqual(deposit.amount, 200)
+            self.assertEqual(deposit.amount, 100)
 
             shares = db.scalars(select(OwnerProfitShare).where(OwnerProfitShare.booking_id == booking["id"])).all()
             by_owner_db = {share.owner_id: share.amount for share in shares}
@@ -340,6 +346,7 @@ class BookingMoneySplitTests(unittest.TestCase):
         updated = response.json()
 
         self.assertIsNone(updated["materialsCostOverride"])
+        self.assertEqual(updated["piggyDeposit"], split["piggyDepositAuto"])
         self.assertEqual(updated["piggyDeposit"], updated["piggyDepositAuto"])
         self.assertEqual(updated["ownersTotal"], updated["ownersTotalAuto"])
         self.assertEqual(updated["masterTotal"], updated["masterTotalAuto"])
@@ -858,9 +865,10 @@ class BookingMoneySplitTests(unittest.TestCase):
         self.assertEqual(totalDistributed, expectedTotal, "сверка классики с доп услугой сходится")
 
     def test_toggling_payment_settled_does_not_duplicate_piggy_deposits(self) -> None:
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import PiggyBankTransaction
-        from sqlalchemy import select
 
         def deposit_count(booking_id: str) -> int:
             with SessionLocal() as db:
@@ -901,9 +909,10 @@ class BookingMoneySplitTests(unittest.TestCase):
         )
 
     def test_money_split_add_service_remainder_to_piggy_and_owners(self) -> None:
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import PiggyBankTransaction, Service
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             svc = db.get(Service, "s1")
@@ -1170,11 +1179,12 @@ class BookingMoneySplitTests(unittest.TestCase):
         self.assertEqual(reoutsourced["workers"], [], "аутсорс очищает назначенных мастеров")
 
     def test_service_mode_weights_respect_complaints(self) -> None:
-        from datetime import timedelta, timezone
+        from datetime import timedelta
+
+        from sqlalchemy import select
 
         from app.database import SessionLocal
         from app.models import Penalty, Service, StaffUser
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             svc = db.get(Service, "s1")
@@ -1199,8 +1209,8 @@ class BookingMoneySplitTests(unittest.TestCase):
                         reason="тест",
                         amount=0,
                         score=5,
-                        active_until=datetime.now(timezone.utc) + timedelta(days=7),
-                        created_at=datetime.now(timezone.utc) - timedelta(hours=1),
+                        active_until=datetime.now(UTC) + timedelta(days=7),
+                        created_at=datetime.now(UTC) - timedelta(hours=1),
                     )
                 )
             db.commit()
@@ -1249,9 +1259,10 @@ class BookingMoneySplitTests(unittest.TestCase):
         self.assertEqual(by_worker.get("w2"), 2000)
 
     def test_single_active_owner_gets_full_share(self) -> None:
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import OwnerProfitShare, StaffUser
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             owners = db.scalars(
@@ -1282,9 +1293,10 @@ class BookingMoneySplitTests(unittest.TestCase):
         self.assertEqual(rows[0].amount, 552)
 
     def test_money_split_rest_piggy_mode(self) -> None:
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import PiggyBankTransaction, Service
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             svc = db.get(Service, "s1")

@@ -11,32 +11,21 @@ See commit 0e511420 (unit_price changed from Float to Numeric(18, 2)).
 from __future__ import annotations
 
 import os
-import sys
 from decimal import Decimal
-from pathlib import Path
 from uuid import uuid4
 
 import pytest
 
-
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if (
-            name == "app"
-            or name.startswith("app.")
-            or name == "backend.app"
-            or name.startswith("backend.app.")
-            or name == "bot"
-        ):
-            del sys.modules[name]
+if __package__:
+    from .isolation import TEST_DATA_DIR, reset_app_modules
+else:
+    from isolation import TEST_DATA_DIR, reset_app_modules
 
 
 @pytest.fixture()
 def app_env() -> None:
-    data_dir = Path(__file__).resolve().parents[1] / "data"
-    data_dir.mkdir(parents=True, exist_ok=True)
     os.environ["DATABASE_URL"] = (
-        f"sqlite:///{(data_dir / f'test_export_{uuid4().hex}.sqlite3').as_posix()}"
+        f"sqlite:///{(TEST_DATA_DIR / f'test_export_{uuid4().hex}.sqlite3').as_posix()}"
     )
     os.environ["APP_ENV"] = "development"
     os.environ["APP_SECRET"] = "test-secret"

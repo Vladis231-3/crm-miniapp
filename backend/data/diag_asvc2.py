@@ -1,5 +1,6 @@
 ﻿import re
 from pathlib import Path
+
 import psycopg
 
 ENV_PATH = Path(r"C:\Users\Admin\Desktop\concept1.0\backend\.env")

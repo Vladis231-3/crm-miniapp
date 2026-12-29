@@ -16,6 +16,11 @@ def money_int(value: object) -> int:
     return int(money(value).quantize(Decimal(1), rounding=ROUND_HALF_UP))
 
 
+def period_profit(net: object, income: object, expenses: object) -> Decimal:
+    """Net уже учитывает материалы и аутсорс завершённых заказов."""
+    return money(money(net) + money(income) - money(expenses))
+
+
 def prorated_monthly_salary(monthly_salary: object, date_from: date, date_to: date) -> Decimal:
     """Prorate a monthly salary over inclusive calendar dates, month by month."""
     if date_from > date_to:

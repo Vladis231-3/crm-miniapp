@@ -9,37 +9,24 @@ add-доп с нуля, outsource-доп с нуля, credit, связка split
 """
 
 import os
-import sys
 import unittest
-from datetime import datetime, timedelta
-from pathlib import Path
-from uuid import uuid4
+from datetime import timedelta
 
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if (
-            name == "app"
-            or name.startswith("app.")
-            or name == "backend.app"
-            or name.startswith("backend.app.")
-            or name == "bot"
-        ):
-            del sys.modules[name]
-
-
 S1 = ("s1", "Мойка базовая", "Бокс 1")
 S2 = ("s2", "Полировка стекла", "Детейлинг зона")
+
+if __package__:
+    from .isolation import branch_now, new_database_path, reset_app_modules
+else:
+    from isolation import branch_now, new_database_path, reset_app_modules
 
 
 class MoneyMatrixTests(unittest.TestCase):
     def setUp(self) -> None:
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_suite_{uuid4().hex}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -94,7 +81,7 @@ class MoneyMatrixTests(unittest.TestCase):
 
     @staticmethod
     def next_active_date() -> str:
-        candidate = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        candidate = branch_now().replace(hour=0, minute=0, second=0, microsecond=0)
         for offset in range(1, 8):
             next_date = candidate + timedelta(days=offset)
             if next_date.weekday() != 6:
@@ -427,9 +414,10 @@ class MoneyMatrixTests(unittest.TestCase):
 
     def test_general_without_custom_has_no_phantom_owners(self) -> None:
         """H2: общая услуга без кастома — доли не персистятся, карточка показывает 0."""
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import OwnerProfitShare
-        from sqlalchemy import select
 
         self.reset_services()
         self.cfg("s1", resource_group="general")
@@ -511,9 +499,10 @@ class MoneyMatrixTests(unittest.TestCase):
 
     def test_owner_weights_split(self) -> None:
         """Веса владельцев: 70/30 вместо legacy 50/50; пусто = legacy."""
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import OwnerProfitShare, StaffUser
-        from sqlalchemy import select
 
         self.reset_services()
         with SessionLocal() as db:
@@ -530,7 +519,7 @@ class MoneyMatrixTests(unittest.TestCase):
         # (низкая находка аудита: раньше третий и следующие получали 0).
         self.assertEqual(len(shares), 3)
         self.assertEqual(sum(shares.values()), 4600)
-        self.assertEqual(sorted(shares.values())[-1] - sorted(shares.values())[0], 1)
+        self.assertEqual(max(shares.values()) - min(shares.values()), 1)
 
         put = self.client.put(
             "/api/settings/owner/payout", headers=self.auth_headers(self.owner_token),
@@ -905,6 +894,7 @@ class MoneyMatrixTests(unittest.TestCase):
         """Кредит: в карточке копилки 0 (проводок нет), мастера/выручка как обычно."""
         self.reset_services()
         booking = self.complete(self.make_booking(*S1, 10000, payment_type="credit")["id"])
+        self.assertEqual(booking["paymentType"], "credit")
         piggy = self.piggy_bank()
         self.assertEqual(piggy["wash"]["totalMaster"], 3000)
         self.assertEqual(piggy["wash"]["totalPiggy"], 0)

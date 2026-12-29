@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from itertools import groupby
@@ -13,6 +13,7 @@ from .finance import money
 
 if TYPE_CHECKING:
     from .models import PiggyBankTransaction
+    from .piggy_reporting import DailyAmount
     from .schemas import PiggyBankTransactionPayload
 
 
@@ -20,13 +21,13 @@ def saturday_of(day: date) -> date:
     return day - timedelta(days=(day.weekday() - 5) % 7)
 
 
-def _created_at(tx: PiggyBankTransaction) -> datetime:
+def _created_at(tx: PiggyBankTransaction | DailyAmount) -> datetime:
     # В журнале встречаются и aware, и naive значения.
     return tx.created_at.replace(tzinfo=None) if isinstance(tx.created_at, datetime) else datetime.min  # noqa: DTZ901
 
 
 def weekly_balances(
-    transactions: list[PiggyBankTransaction],
+    transactions: Iterable[PiggyBankTransaction | DailyAmount],
     visible: list[PiggyBankTransactionPayload],
     groups: tuple[str, ...],
     today: date,
@@ -40,7 +41,7 @@ def weekly_balances(
     current = saturday_of(today)
     by_id = {row.id: row for row in visible}
     totals: dict[tuple[str, date], Decimal] = defaultdict(Decimal)
-    entries: dict[tuple[str, date], list[tuple[date, datetime, PiggyBankTransaction]]] = defaultdict(list)
+    entries: dict[tuple[str, date], list[tuple[date, datetime, PiggyBankTransaction | DailyAmount]]] = defaultdict(list)
     withdrawals = dict.fromkeys(groups, 0.0)
     needed: set[tuple[str, date]] = set()
     for row in visible:
@@ -83,7 +84,7 @@ def weekly_balances(
                     if tx.amount < 0:
                         spent += float(-tx.amount)
                 for _, _, tx in batch:
-                    payload = by_id.get(tx.id)
+                    payload = by_id.get(tx.id) if tx.id is not None else None
                     if payload is not None:
                         payload.weekStart = start_label
                         payload.weekStartBalance = opening

@@ -12,7 +12,6 @@
 from __future__ import annotations
 
 import os
-import sys
 import tempfile
 import threading
 import time
@@ -20,17 +19,10 @@ import unittest
 from pathlib import Path
 from uuid import uuid4
 
-
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if (
-            name == "app"
-            or name.startswith("app.")
-            or name == "backend.app"
-            or name.startswith("backend.app.")
-            or name == "bot"
-        ):
-            del sys.modules[name]
+if __package__:
+    from .isolation import new_database_path, reset_app_modules
+else:
+    from isolation import new_database_path, reset_app_modules
 
 
 def make_engine(path: Path):
@@ -65,6 +57,32 @@ class RunnerUnitTests(unittest.TestCase):
             self.tmp.rmdir()
         except OSError:
             pass
+
+    def test_inbox_privacy_is_applied_when_creating_postgresql_tables(self) -> None:
+        from sqlalchemy import create_mock_engine
+
+        from app.models import ContactRequest, PollingUpdate
+
+        def statements(url: str) -> str:
+            issued = []
+
+            def record(statement, *args, **kwargs):
+                issued.append(str(statement.compile(dialect=conn.dialect)))
+
+            conn = create_mock_engine(url, record)
+            for model in (ContactRequest, PollingUpdate):
+                model.__table__.create(conn)
+            return "\n".join(issued)
+
+        ddl = statements("postgresql+psycopg://")
+        self.assertIn("to_regrole('supabase_admin')", ddl)
+        for table in ("contact_requests", "polling_updates"):
+            guard = f"REVOKE ALL ON TABLE {table} FROM PUBLIC, anon, authenticated"
+            self.assertLess(ddl.index(f"CREATE TABLE {table}"), ddl.index(guard))
+            self.assertIn(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY", ddl)
+        sqlite = statements("sqlite://")
+        self.assertNotIn("REVOKE", sqlite)
+        self.assertNotIn("ROW LEVEL SECURITY", sqlite)
 
     def test_baseline_applies_once_then_skips(self) -> None:
         from app.runtime_migrations import get_applied_versions, run_startup_migrations
@@ -129,6 +147,69 @@ class RunnerUnitTests(unittest.TestCase):
         self.assertEqual(calls, ["run"])
         engine.dispose()
 
+    def test_shared_sqlite_uses_the_open_database_directory_for_locking(self) -> None:
+        from unittest.mock import patch
+
+        from app import config
+        from app.runtime_migrations import migration_lock, run_startup_migrations
+
+        first = make_engine(self.db_path)
+        second = make_engine(self.db_path)
+        calls = []
+        try:
+            with migration_lock(self.db_path.parent, timeout_s=2):
+                for i, engine in enumerate((first, second)):
+                    with (
+                        patch.object(config, 'PERSISTENT_DATA_DIR', self.tmp / str(i)),
+                        self.assertRaises(TimeoutError),
+                    ):
+                        run_startup_migrations(lambda i=i: calls.append(i), engine=engine, lock_timeout_s=0)
+            self.assertEqual(calls, [])
+            run_startup_migrations(lambda: calls.append(1), engine=first)
+            run_startup_migrations(lambda: calls.append(2), engine=second)
+            self.assertEqual(calls, [1])
+        finally:
+            first.dispose()
+            second.dispose()
+
+    def test_long_migration_keeps_its_lock_across_clock_jump(self) -> None:
+        from unittest.mock import patch
+
+        from app.runtime_migrations import migration_lock
+
+        # Вторая копия видит файл старше порога. Первый запуск всё ещё работает.
+        with (
+            migration_lock(self.lock_dir, timeout_s=1),
+            patch("time.time", return_value=time.time() + 3600),
+            self.assertRaises(TimeoutError),
+            migration_lock(self.lock_dir, timeout_s=0, stale_after_s=600),
+        ):
+            self.fail("Две миграции одновременно получили доступ к схеме")
+
+    def test_stopped_process_releases_migration_lock_without_ten_minute_wait(self) -> None:
+        import subprocess
+        import sys
+
+        from app.runtime_migrations import LOCK_FILENAME, migration_lock
+
+        child = """
+import os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from app.runtime_migrations import migration_lock
+
+with migration_lock(Path(sys.argv[2]), timeout_s=1):
+    os._exit(42)
+"""
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", child, str(Path(__file__).resolve().parents[1]), str(self.lock_dir)],
+            cwd=self.tmp, timeout=30, check=False,
+        )
+        self.assertEqual(result.returncode, 42)
+        with migration_lock(self.lock_dir, timeout_s=0, stale_after_s=600):
+            pass
+        self.assertFalse((self.lock_dir / LOCK_FILENAME).exists())
+
     def test_stale_lock_is_stolen(self) -> None:
         from app.runtime_migrations import LOCK_FILENAME, migration_lock
 
@@ -144,10 +225,12 @@ class RunnerUnitTests(unittest.TestCase):
     def test_lock_timeout_is_loud(self) -> None:
         from app.runtime_migrations import migration_lock
 
-        with migration_lock(self.lock_dir, timeout_s=10):
-            with self.assertRaises(TimeoutError):
-                with migration_lock(self.lock_dir, timeout_s=2, stale_after_s=600):
-                    pass
+        with (
+            migration_lock(self.lock_dir, timeout_s=10),
+            self.assertRaises(TimeoutError),
+            migration_lock(self.lock_dir, timeout_s=2, stale_after_s=600),
+        ):
+            pass
 
     def test_plan_is_read_only_preflight(self) -> None:
         from app.runtime_migrations import get_applied_versions, plan
@@ -235,11 +318,11 @@ class ConfigGateTests(unittest.TestCase):
 
 class SeedGateTests(unittest.TestCase):
     def test_production_seed_creates_no_demo_staff(self) -> None:
+        from sqlalchemy import func, select
         from sqlalchemy.orm import sessionmaker
 
         from app.models import Base, StaffUser
         from app.seed import seed_database
-        from sqlalchemy import func, select
 
         tmp = Path(tempfile.mkdtemp(prefix="seed_"))
         try:
@@ -272,11 +355,8 @@ class SeedGateTests(unittest.TestCase):
 class StartupIntegrationTests(unittest.TestCase):
     def setUp(self) -> None:
         import os
-        from pathlib import Path as _Path
 
-        data_dir = _Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_suite_{uuid4().hex}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -304,12 +384,9 @@ class StartupIntegrationTests(unittest.TestCase):
     def tearDown(self) -> None:
         if hasattr(self, "client_manager"):
             self.client_manager.__exit__(None, None, None)
-        try:
-            from app.database import engine as _eng
+        from app.database import engine
 
-            _eng.dispose()
-        except Exception:  # noqa: BLE001
-            pass
+        engine.dispose()
         reset_app_modules()
         if self.db_path.exists():
             try:
@@ -320,9 +397,9 @@ class StartupIntegrationTests(unittest.TestCase):
 
     def test_startup_records_baseline_version(self) -> None:
         from app.database import SessionLocal
+        from app.database import engine as _eng
         from app.models import SchemaMigration
         from app.runtime_migrations import BASELINE_ID, get_applied_versions
-        from app.database import engine as _eng
 
         with SessionLocal() as db:
             row = db.get(SchemaMigration, BASELINE_ID)

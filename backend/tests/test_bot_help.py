@@ -40,9 +40,6 @@ def _run_update(runtime: BotRuntime, update: dict) -> list[tuple[str, dict]]:
     # Поэтому патчим непосредственно этот словарь.
     bot_globals = process_telegram_update.__globals__
 
-    def fake_public_send(chat_id, text, **_kwargs) -> None:
-        calls.append(("sendMessage", {"chat_id": chat_id, "text": text}))
-
     with patch.dict(
         bot_globals,
         {

@@ -60,8 +60,6 @@ def validate_telegram_init_data(
 ) -> dict[str, Any]:
     if not init_data:
         raise ValueError("initData is required")
-    if not skip_validation and not bot_token:
-        raise ValueError("TELEGRAM_BOT_TOKEN is not configured")
     if max_age_seconds <= 0 or future_skew_seconds < 0:
         raise ValueError("initData time limits are invalid")
 
@@ -76,6 +74,8 @@ def validate_telegram_init_data(
     received_hash = pairs.pop("hash", None)
 
     if not skip_validation:
+        if not bot_token:
+            raise ValueError("TELEGRAM_BOT_TOKEN is not configured")
         if not received_hash:
             raise ValueError("initData hash is missing")
 

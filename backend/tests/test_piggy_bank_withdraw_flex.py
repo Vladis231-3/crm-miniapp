@@ -21,24 +21,16 @@ from __future__ import annotations
 import io
 import json
 import os
-import sys
 import unittest
 import urllib.parse
-from pathlib import Path
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if (
-            name == "app"
-            or name.startswith(("app.", "backend.app."))
-            or name == "backend.app"
-            or name == "bot"
-        ):
-            del sys.modules[name]
+if __package__:
+    from .isolation import new_database_path, reset_app_modules
+else:
+    from isolation import new_database_path, reset_app_modules
 
 
 def build_init_data(telegram_id: str) -> str:
@@ -51,9 +43,7 @@ class PiggyBankWithdrawFlexTests(unittest.TestCase):
     WORKER_TG_ID = "777953"
 
     def setUp(self) -> None:
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_suite_{uuid4().hex}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -95,9 +85,10 @@ class PiggyBankWithdrawFlexTests(unittest.TestCase):
     # ------------------------------------------------------------------
 
     def _set_staff_telegram_ids(self) -> None:
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import StaffUser
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             owner = db.scalar(select(StaffUser).where(StaffUser.login == "owner"))
@@ -219,9 +210,10 @@ class PiggyBankWithdrawFlexTests(unittest.TestCase):
             before["remainingInPiggyBank"] - 2500,
         )
 
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import Expense
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             expense = db.scalar(
@@ -233,9 +225,10 @@ class PiggyBankWithdrawFlexTests(unittest.TestCase):
             self.assertEqual(float(expense.amount), 2500)
     def test_piggy_source_creates_no_payroll_entries(self) -> None:
         """Снятие из копилки не должно трогать зарплату (без удержаний)."""
+        from sqlalchemy import func, select
+
         from app.database import SessionLocal
         from app.models import PayrollEntry
-        from sqlalchemy import func, select
 
         with SessionLocal() as db:
             payroll_before = db.scalar(select(func.count(PayrollEntry.id)))
@@ -260,9 +253,10 @@ class PiggyBankWithdrawFlexTests(unittest.TestCase):
 
         Без «кто взял» долг назначается текущему пользователю (fallback на actor).
         """
+        from sqlalchemy import func, select
+
         from app.database import SessionLocal
         from app.models import Expense, PayrollEntry, PiggyBankTransaction, StaffUser
-        from sqlalchemy import func, select
 
         with SessionLocal() as db:
             owner = db.scalar(select(StaffUser).where(StaffUser.telegram_chat_id == self.OWNER_TG_ID))
@@ -331,9 +325,10 @@ class PiggyBankWithdrawFlexTests(unittest.TestCase):
         self.assertEqual(tx["source"], "own")
 
     def test_custom_expense_category_honored(self) -> None:
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import Expense
-        from sqlalchemy import select
 
         status_code, _ = self._withdraw(
             resourceGroup="wash",

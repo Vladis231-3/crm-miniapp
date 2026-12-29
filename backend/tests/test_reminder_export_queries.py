@@ -9,7 +9,7 @@ import pytest
 from openpyxl import load_workbook
 from sqlalchemy import event, select
 
-from tests.test_booking_logic import reset_app_modules
+from .isolation import reset_app_modules
 
 
 @pytest.fixture
@@ -196,9 +196,11 @@ def test_upcoming_reminders_load_clients_workers_and_services_in_batches(store):
     db.expunge_all()
     queries.clear()
     sent = main._dispatch_booking_reminders(db, target_date=day)
-    assert (sent.clientReminders, sent.workerReminders, sent.telegramDelivered) == (20, 20, 40)
+    assert (sent.clientReminders, sent.workerReminders, sent.telegramQueued, sent.telegramDelivered) == (20, 20, 40, 0)
     assert len(queries) <= 6
     assert all("Полировка" in msg for msg in db.scalars(select(models.Notification.message)))
+    jobs = db.scalars(select(models.Outbox)).all()
+    assert len(jobs) == 40 and all(job.status == "pending" for job in jobs)
     assert main._dispatch_booking_reminders(db, target_date=day).clientReminders == 0
 
 
@@ -214,10 +216,10 @@ def test_hourly_window_includes_midnight_and_legacy_dates(store, monkeypatch):
     db.add(models.AppSetting(key="owner_notification_settings", value={"bookingReminderHours": 1}))
     db.add(models.Client(id="c", name="Имя", phone=""))
     for day, time in [
-        ("1.1.2030", "23:20"), ("2030-01-02", "00:40"), ("02.01.2030", "00:41"),
+        ("1.1.2030", "23:20"), ("2030-01-02", "00:00"), ("02.01.2030", "00:01"), ("02.01.2030", "00:40"),
         ("03.01.2030", "00:00"), ("invalid", "00:01"),
     ]:
-        booking = _booking(models, "c", time, day, "scheduled")
+        booking = _booking(models, "c", f"{day}-{time}", day, "scheduled")
         booking.time = time
         db.add(booking)
     db.commit()
@@ -226,7 +228,7 @@ def test_hourly_window_includes_midnight_and_legacy_dates(store, monkeypatch):
     assert main._dispatch_booking_reminders(db).clientReminders == 2
     assert len(queries) <= 7
     messages = db.scalars(select(models.Notification.message)).all()
-    assert {time for time in ("23:20", "00:40") if any(time in msg for msg in messages)} == {"23:20", "00:40"}
+    assert {time for time in ("23:20", "00:00") if any(time in msg for msg in messages)} == {"23:20", "00:00"}
 
 
 def test_last_completed_visit_is_unique_and_filtered_before_ranking(store):

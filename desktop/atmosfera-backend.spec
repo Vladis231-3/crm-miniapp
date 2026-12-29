@@ -1,7 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 # PyInstaller spec для десктоп-бэкенда Atmosfera CRM.
-# Сборка: pyinstaller desktop/atmosfera-backend.spec \
-#           --distpath desktop/build --workpath desktop/build/work --noconfirm
+# Сборка: python desktop/build.py
 
 import os
 from PyInstaller.utils.hooks import collect_submodules
@@ -10,7 +9,7 @@ block_cipher = None
 
 PROJECT_ROOT = os.path.abspath(os.path.join(SPECPATH, '..'))
 BACKEND_DIR = os.path.join(PROJECT_ROOT, 'backend')
-FRONTEND_DIST = os.path.join(PROJECT_ROOT, 'frontend', 'dist')
+FRONTEND_DIST = os.environ.get('ATMOSFERA_FRONTEND_DIST') or os.path.join(PROJECT_ROOT, 'frontend', 'dist')
 
 # Динамически/условно импортируемые модули — PyInstaller их не видит сам.
 hiddenimports = []
@@ -32,7 +31,11 @@ hiddenimports += ['email.mime.multipart', 'email.mime.text', 'email.mime.base'] 
 # run_frozen.py подхватит .env, положенный рядом с exe на машине
 # пользователя (см. _bootstrap_env).
 datas = []
+if os.environ.get('ATMOSFERA_MANIFEST'):
+    datas.append((os.environ['ATMOSFERA_MANIFEST'], '.'))
 datas.append((FRONTEND_DIST, os.path.join('frontend', 'dist')))
+datas.append((os.path.join(BACKEND_DIR, 'app', 'assets', 'fonts', 'NotoSans-Regular.ttf'),
+              os.path.join('app', 'assets', 'fonts')))
 
 a = Analysis(
     [os.path.join(SPECPATH, 'run_frozen.py')],

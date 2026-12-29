@@ -1,46 +1,65 @@
-## Vercel deployment
+# «Атмосфера CRM» на Vercel Hobby
 
-This project can run on Vercel only in webhook mode.
+Рабочая конфигурация находится в корне репозитория. Приложение использует внешнюю PostgreSQL, вебхук Telegram, четыре ежедневных задания и отложенные проверки Vercel Queues. Для лабораторных проверок подойдут отдельная база и тестовый бот. Скрипты проверки в репозитории публикацию не выполняют.
 
-### Required production changes
+**Область применения тарифа.** По [пункту 4 условий Vercel](https://vercel.com/legal/terms) Hobby предназначен для личного или некоммерческого использования. Для CRM действующего бизнеса перед публикацией проверьте, какой тариф допускает такое использование. Приведённая ниже проверка подтверждает техническую совместимость сборки и расписания.
 
-- Set `APP_ENV=production` and `ALLOW_DEMO_SEED_DATA=false`.
-- Use an external Postgres database in `DATABASE_URL`; startup fails safely if production falls back to SQLite.
-- Set `UPLOADS_ENABLED=false`. The serverless filesystem is ephemeral, so uploads require an external object-storage integration that this repository does not currently provide.
-- Keep `RUN_EMBEDDED_BOT=false`.
-- Set `TELEGRAM_DELIVERY_MODE=webhook`.
-- Set `SYNC_TELEGRAM_WEBHOOK=true`.
-- Set `WEBAPP_URL` to the final Vercel production domain.
-- Set `CORS_ORIGINS` to the same Vercel domain if you call the API cross-origin.
+## Перед обновлением
 
-### Recommended env values
+1. Сохраните параметры проекта, домен и идентификатор предыдущего выпуска. Проверьте, какая переменная выбирает базу. Приоритет идёт от `BACKEND_DATABASE_URL` к `DATABASE_URL` и затем к `POSTGRES_URL`. Не меняйте рабочую базу при переносе значений. Значения секрета приложения и идентификаторы владельцев сохраните.
+2. Создайте согласованный снимок PostgreSQL вместе с вложениями и восстановите его в отдельную базу. Для проверки используйте [порядок резервирования и сверки](docs/BACKUP_RESTORE.md). Не подключайте к копии рабочий бот, почту и календарь. Для Preview выделите свои параметры. Проверяйте и переменные, которые Vercel или интеграция с БД добавляют автоматически.
+3. Проверьте миграции и повторный запуск на восстановленной копии. Обновление не пытается определять основание старых выплат по сумме или времени. Исторические расхождения требуют отдельной сверки. Операции сброса для обновления не нужны.
+4. После проверки назначьте окно, в котором не будут параллельно менять записи и проводить выплаты. До переключения сделайте свежую резервную копию. Сохраняйте доступ к прежней версии и точке восстановления.
 
-```env
-APP_ENV=production
-ALLOW_DEMO_SEED_DATA=false
-UPLOADS_ENABLED=false
-APP_SECRET=<set-in-platform-secret-store>
-DATABASE_URL=<external-postgresql-url>
-TELEGRAM_BOT_TOKEN=123456:token
-WEBAPP_URL=https://your-project.vercel.app
-TELEGRAM_DELIVERY_MODE=webhook
-SYNC_TELEGRAM_WEBHOOK=true
-TELEGRAM_WEBHOOK_PATH=/api/telegram/webhook
-RUN_EMBEDDED_BOT=false
-ALLOW_INSECURE_CLIENT_AUTH=false
-```
+## Параметры проекта
 
-### Deploy steps
+Root Directory — корень репозитория. Framework Preset — FastAPI. Оставьте команды и пути сборки из `vercel.json`, не заменяйте Output Directory на `frontend/dist`. При сборке `npm ci` и Vite готовят клиент, статические файлы попадают в `.vercel/output/static`. Обработчик API `api.index:app` и подписчик `crm_queue` определены в `pyproject.toml`. Сборка использует Python 3.12. `requirements.txt` в корне включает SDK очереди.
 
-1. Push the repository to GitHub.
-2. Import the repository into Vercel.
-3. Add the environment variables above in the Vercel project settings.
-4. Deploy the project.
-5. Open `https://your-project.vercel.app/api/health` and verify it returns `{"message":"ok"}`.
-6. Send `/start` to the Telegram bot.
+Задайте секреты через параметры окружения Vercel для выбранной среды. Не добавляйте их в Git, в переменные с префиксом `VITE_` или в логи.
 
-### Notes
+| Параметр | Значение для рабочей CRM |
+|---|---|
+| `APP_ENV`, `ALLOW_DEMO_SEED_DATA`, `ALLOW_INSECURE_CLIENT_AUTH` | `production`, `false`, `false` |
+| `APP_SECRET` | Существующий стойкий секрет, минимум 32 символа. Для нового проекта используйте уникальное случайное значение |
+| `DATABASE_URL` или имеющий приоритет адрес | Строка подключения к выделенной внешней PostgreSQL с TLS. `DATABASE_SSLMODE=require` либо более строгая настройка провайдера |
+| `TELEGRAM_BOT_TOKEN`, `PERMANENT_TELEGRAM_OWNERS` | Рабочий бот и проверенный список владельцев. Формат без секретов приведён в [примере настроек](backend/.env.example) |
+| `WEBAPP_URL`, `CORS_ORIGINS` | Фактический HTTPS-адрес мини-приложения и список разрешённых источников без пути |
+| `TELEGRAM_DELIVERY_MODE`, `TELEGRAM_WEBHOOK_PATH` | `webhook`, `/api/telegram/webhook` |
+| `SYNC_TELEGRAM_WEBHOOK`, `RUN_EMBEDDED_BOT` | `true` для регистрации при старте и `false` для встроенного polling. У Preview отдельный бот либо отключённая регистрация без рабочего токена |
+| `CRON_SECRET` | Отдельный случайный секрет ежедневных заданий. Без него маршруты cron возвращают 503 |
+| `APP_TIMEZONE` | Часовой пояс студии. По умолчанию `Europe/Moscow` |
+| `CRM_DELAYED_JOBS`, `OUTBOX_GOOGLE_ENABLED`, `OUTBOX_TG_ENABLED` | `true`, `true`, `true` |
+| `UPLOADS_ENABLED` | `false`. Файловое хранилище функции временное. Загрузка новых файлов по этой схеме отключена |
+| `ALLOW_DATABASE_RESET`, `AUTHZ_ENFORCE` | `false`, `true`. Сброс полностью удаляет рабочие операции при его явном включении и подтверждении |
+| `VITE_API_BASE_URL` | Пустое значение, если UI и API доступны на одном домене |
+| `GOOGLE_CALENDAR_CLIENT_ID`, `GOOGLE_CALENDAR_CLIENT_SECRET`, `GOOGLE_CALENDAR_REDIRECT_URI` | При использовании Google Calendar задайте существующие параметры OAuth. Путь ответа `/api/owner/integrations/google/callback` |
 
-- Vercel does not work well with long-running polling bots. This repo now uses Telegram webhook mode for production.
-- Local SQLite is not suitable for Vercel production because the filesystem is ephemeral.
-- If you need to force webhook registration after a domain change, call `POST /api/telegram/webhook/sync` as an owner after login.
+Для работы отложенной очереди нужны доступные функции Vercel Queues и системные переменные Vercel. Обработчик включается при `VERCEL=1` и `VERCEL_ENV=production`. Не имитируйте эту среду на машине с рабочими ключами.
+
+### Доступ к новым таблицам в Supabase
+
+При создании `contact_requests` и `polling_updates` в PostgreSQL с ролями `supabase_admin`, `anon`, `authenticated` сервер в той же транзакции включает защиту строк (RLS) и снимает права `PUBLIC`, `anon` и `authenticated` на эти две таблицы. Используйте серверное подключение владельца создаваемых таблиц. CRM обращается к ним через FastAPI. Повторный запуск оставляет права существующих таблиц без изменений. Если таблицы уже созданы, проверьте отдельно [настройки Data API и права доступа](https://supabase.com/docs/guides/api/securing-your-api).
+
+## Расписание и повторы
+
+На [Hobby каждый cron может запускаться раз в сутки в пределах указанного часа UTC](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing). Приведены значения из репозитория. Время фактического запуска меняется внутри часа.
+
+| Путь | Расписание UTC | Задача |
+|---|---|---|
+| `/api/cron/outbox` | `0 7 * * *` | Обработать очередь и повторы входящих событий |
+| `/api/cron/google-sync` | `30 8 * * *` | Сверить календарь |
+| `/api/cron/reminders` | `0 17 * * *` | Проверить напоминания и запланировать следующие |
+| `/api/cron/reports` | `0 21 * * *` | Отправить включённые ежедневные отчёты |
+
+[Отложенные сообщения](https://vercel.com/docs/queues/python-sdk) используют тему `crm-dispatch` и группу `crm-dispatch-v1`. Во внешнюю очередь передаются только две метки времени. Телефоны, тексты и задания хранятся в PostgreSQL. После сохранения записи и при ежедневных проверках приложение планирует ближайшую проверку. Срок округляется вверх до целой минуты. Пока Google подключён, интервал проверки календаря через очередь составляет около пяти минут. Работа цепочки одного запуска ограничена 26 часами. Отсчёт новых суток для очереди начинается в 17:00 UTC, чтобы вечерний cron мог продлить обработку независимо от более ранних проверок. Если меняете час задания напоминаний, синхронно обновите `REMINDERS_CRON_HOUR_UTC` в `backend/app/vercel_jobs.py` и повторите проверку выпуска. При задержке напоминание актуально только до начала визита.
+
+[Vercel Queues доступна как бета-версия](https://vercel.com/docs/queues). Расходы API и функций зависят от трафика. Проверяйте [лимиты очереди для своего плана](https://vercel.com/docs/queues/pricing) и фактическую доставку. Если `CRM_DELAYED_JOBS=false`, нет доступа к очереди или закончился лимит, останутся ежедневные вызовы и попытки после сохранения. Тогда короткий интервал до визита может быть пропущен.
+
+## Проверка выпуска
+
+1. До публикации выполните `python audit/scripts/check_deployment.py` с зависимостями корневого `requirements.txt`. Он проверяет конфигурацию и SDK с подменённым транспортом.
+2. После публикации проверьте `/api/health` и загрузку интерфейса. Запрос здоровья сам по себе не проверяет работу базы. Откройте мини-приложение через Telegram, проверьте вход владельца, справочник, отчёт, историю, баланс и открытие ранее сохранённого вложения.
+3. Сверьте адрес вебхука после смены домена. При необходимости владелец может повторно зарегистрировать его через `POST /api/telegram/webhook/sync`. Не запускайте polling с тем же ботом. Один бот должен обслуживать одну среду.
+4. В Vercel проверьте четыре cron и функцию подписчика. В настройках уведомлений владельца откройте «Состояние доставки». Проверьте время запуска очереди, возраст ожидающих заданий, время ошибки, счётчик входящих Telegram и время последнего успешного отчёта. Входящие события после исчерпания попыток остаются в `polling_updates` со статусом `failed` для разбора. Не отправляйте их повторно без сверки проведённых действий.
+5. На тестовой среде с отдельными интеграциями проверьте один визит, напоминание и перенос. Для Google сверяйте каждое подключение. Подтверждение записи и фактическая доставка Telegram учитываются по отдельности. Внешний провайдер иногда успевает принять запрос до разрыва связи.
+6. Повторите сверку финансовых строк на копии после миграций. При неожиданном расхождении приостановите ввод и следуйте [плану отката](docs/BACKUP_RESTORE.md). Не запускайте очистку, восстановление поверх работающей БД или повторную выдачу денег.

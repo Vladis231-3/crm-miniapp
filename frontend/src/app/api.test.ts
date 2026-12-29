@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { apiRequest } from './api';
+import { ApiError, apiRequest, recoverSubmission } from './api';
 
 function garble(text: string, encoding = 'windows-1251') {
   return new TextDecoder(encoding).decode(new TextEncoder().encode(text));
@@ -40,5 +40,34 @@ describe('API response text', () => {
   it('decodes server error messages too', async () => {
     respond({ detail: garble('Ошибка записи') }, 422);
     await expect(apiRequest('/test')).rejects.toThrow('Ошибка записи');
+  });
+});
+
+
+describe('recovering a lost response', () => {
+  it.each([401, 403, 409, 422, 429])('keeps API error %s without a second request', async status => {
+    respond({ detail: 'Не проведено' }, status);
+    const lookup = vi.fn();
+    await expect(recoverSubmission(() => apiRequest('/test'), lookup)).rejects.toMatchObject({ status });
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it.each([new TypeError('offline'), new ApiError(503, 'unavailable'), new ApiError(408, 'timeout')])(
+    'reads the saved result after %s without a second submit', async error => {
+      const first = vi.fn().mockRejectedValue(error);
+      const lookup = vi.fn().mockResolvedValue({ id: 'existing' });
+      await expect(recoverSubmission(first, lookup)).resolves.toEqual({ id: 'existing' });
+      expect(first).toHaveBeenCalledTimes(1);
+      expect(lookup).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('distinguishes a missing entry from a conflict or an unconfirmed state', async () => {
+    const first = new ApiError(500, 'не подтверждено');
+    const send = async () => { throw first; };
+    const fail = async (status: number) => { throw new ApiError(status, 'lookup'); };
+    await expect(recoverSubmission(send, () => fail(404))).rejects.toBe(first);
+    await expect(recoverSubmission(send, () => fail(409))).rejects.toMatchObject({ status: 409 });
+    await expect(recoverSubmission(send, () => fail(503))).rejects.toThrow('с теми же данными');
   });
 });

@@ -1,23 +1,43 @@
-frontend/node_modules
-frontend/dist
-backend/data
-runtime
-__pycache__
-native
-desktop
-portable
-scripts
-Showcase
-backend/tests
-.opencode
+# Отправляем только исходники и параметры сборки CRM.
+/*
+!/.python-version
+!/app.py
+!/crm_queue.py
+!/pyproject.toml
+!/requirements.txt
+!/vercel.json
+!/api/
+/api/*
+!/api/index.py
+!/backend/
+/backend/*
+!/backend/app/
+!/backend/bot.py
+!/backend/requirements.txt
+!/frontend/
+/frontend/*
+!/frontend/src/
+!/frontend/public/
+!/frontend/index.html
+!/frontend/package.json
+!/frontend/package-lock.json
+!/frontend/postcss.config.mjs
+!/frontend/tsconfig.json
+!/frontend/vite.config.ts
 
-# P2-19 (аудит 13.11.2026): .vercelignore для деплоя перекрывает .gitignore, поэтому
-# .env* перечисляем явно — иначе .env.local (VERCEL_OIDC_TOKEN) и backend/.env.bak
-# уезжают в архив деплоя. Затрагивает только деплой-артефакт, не локальный build.
+# Даже внутри разрешённых каталогов оставляем локальные данные на диске.
 .env*
 **/.env*
-*.env.bak
 **/*.env.bak
-!.env.example
-!**/.env.example
-
+**/*.bak
+**/*.bak.*
+**/*.log
+**/*.sqlite*
+**/*.db
+**/*.pyc
+**/__pycache__/
+**/node_modules/
+**/.venv/
+**/.npmrc
+**/*.pem
+**/*.key

@@ -1,6 +1,7 @@
 import pytest
-from migrations.finance_consistency import preflight, upgrade
 from sqlalchemy import create_engine
+
+from migrations.finance_consistency import preflight, upgrade
 
 
 @pytest.fixture

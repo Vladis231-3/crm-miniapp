@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertCircle, AlertTriangle, ArrowDown, ArrowLeft, ArrowUp, CalendarDays,
@@ -59,11 +59,6 @@ function monthKeyToLabel(month: string): string {
   return `${MONTH_LABELS[monthIndex] ?? match[1]} ${match[2]}`;
 }
 
-function currentMonthKey(): string {
-  const now = new Date();
-  return `${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()}`;
-}
-
 function txnMonthOf(dateStr: string): string {
   const parts = (dateStr || '').split('.');
   return parts.length === 3 ? `${parts[1]}.${parts[2]}` : '';
@@ -119,9 +114,11 @@ interface SheetProps {
   isDark: boolean;
   onClose: () => void;
   children: React.ReactNode;
+  saving: boolean;
+  error: string | null;
 }
 
-function Sheet({ title, isDark, onClose, children }: SheetProps) {
+function Sheet({ title, isDark, onClose, children, saving, error }: SheetProps) {
   return (
     <motion.div
       initial={{ opacity: 0 }}
@@ -129,7 +126,7 @@ function Sheet({ title, isDark, onClose, children }: SheetProps) {
       exit={{ opacity: 0 }}
       className="fixed inset-0 z-50"
       style={{ backgroundColor: 'rgba(0,0,0,0.55)' }}
-      onClick={onClose}
+      onClick={saving ? undefined : onClose}
     >
       <motion.div
         initial={{ y: 40, opacity: 0 }}
@@ -141,11 +138,15 @@ function Sheet({ title, isDark, onClose, children }: SheetProps) {
       >
         <div className="flex items-center justify-between mb-4">
           <h3 className="font-semibold text-base">{title}</h3>
-          <button onClick={onClose} className="p-1">
+          <button disabled={saving} onClick={onClose} className="p-1" aria-label="Закрыть">
             <X size={18} strokeWidth={1.75} className="opacity-60" />
           </button>
         </div>
-        {children}
+        <fieldset disabled={saving} aria-busy={saving} className="min-w-0">
+          {children}
+        </fieldset>
+        {saving && <p role="status" className="mt-2 text-sm">Сохраняем…</p>}
+        {error && <p role="alert" className="mt-2 text-sm text-red-500">{error}</p>}
       </motion.div>
     </motion.div>
   );
@@ -156,6 +157,7 @@ export function DepositPanel({ onBack }: DepositPanelProps) {
     clients,
     isDark,
     workers,
+    services,
     listDepositClients,
     getDepositOverview,
     updateDepositSubscription,
@@ -177,6 +179,15 @@ export function DepositPanel({ onBack }: DepositPanelProps) {
   const inputCls = `${isDark ? 'bg-white/[.07] border-transparent text-[#E4E4E7] placeholder-zinc-500 focus:border-indigo-400/50 focus:ring-2 focus:ring-indigo-400/25 focus:bg-white/[.09]' : 'bg-black/[.05] border-transparent text-[#131316] placeholder-zinc-400 focus:bg-white focus:border-indigo-500/50 focus:ring-2 focus:ring-indigo-500/20'} border rounded-xl px-3 py-2.5 w-full text-sm outline-none`;
   const selectCls = `${isDark ? 'bg-white/[.07] border-transparent text-[#E4E4E7] focus:border-indigo-400/50 focus:ring-2 focus:ring-indigo-400/25 focus:bg-white/[.09]' : 'bg-black/[.05] border-transparent text-[#131316] focus:bg-white focus:border-indigo-500/50 focus:ring-2 focus:ring-indigo-500/20'} border rounded-xl px-3 py-2.5 w-full text-sm outline-none`;
 
+  const submitting = useRef(false);
+  const exportPending = useRef(false);
+  const [exporting, setExporting] = useState(false);
+  const selectedRef = useRef<string | null>(null);
+  const summarySeq = useRef(0);
+  const overviewSeq = useRef(0);
+  const [saving, setSaving] = useState(false);
+  const [fetchingOverview, setFetchingOverview] = useState(false);
+  const [washServiceId, setWashServiceId] = useState('');
   const [summaries, setSummaries] = useState<DepositSummaryItem[]>([]);
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
   const [overview, setOverview] = useState<DepositOverview | null>(null);
@@ -212,23 +223,35 @@ export function DepositPanel({ onBack }: DepositPanelProps) {
   const [washTime, setWashTime] = useState('');
 
   const loadSummaries = useCallback(async () => {
+    const sequence = ++summarySeq.current;
     setLoading(true);
-    setError(null);
     try {
-      setSummaries(await listDepositClients());
+      const result = await listDepositClients();
+      if (sequence === summarySeq.current) setSummaries(result);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Ошибка загрузки');
+      if (sequence === summarySeq.current) setError(err instanceof Error ? err.message : 'Ошибка загрузки');
     } finally {
-      setLoading(false);
+      if (sequence === summarySeq.current) setLoading(false);
     }
   }, [listDepositClients]);
 
   const loadOverview = useCallback(async (clientId: string) => {
+    const sequence = ++overviewSeq.current;
+    const current = () => sequence === overviewSeq.current && selectedRef.current === clientId;
+    setFetchingOverview(true);
     setError(null);
     try {
-      setOverview(await getDepositOverview(clientId));
+      const next = await getDepositOverview(clientId);
+      if (!current()) return;
+      if (next.clientId !== clientId) throw new Error('Карточка не соответствует выбранному абоненту');
+      setOverview(next);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Ошибка загрузки');
+      if (current()) {
+        setOverview(null);
+        setError(err instanceof Error ? err.message : 'Не удалось обновить баланс');
+      }
+    } finally {
+      if (current()) setFetchingOverview(false);
     }
   }, [getDepositOverview]);
 
@@ -277,31 +300,51 @@ export function DepositPanel({ onBack }: DepositPanelProps) {
   }, [overview, txnMonthFilter, txnTypeFilter]);
 
   const openClient = async (clientId: string) => {
+    selectedRef.current = clientId;
+    setOverview(null);
     setSelectedClientId(clientId);
     setTxnMonthFilter('');
     setTxnTypeFilter('');
     await loadOverview(clientId);
   };
 
+  const closeSheet = () => {
+    if (submitting.current) return;
+    setError(null);
+    setSheet(null);
+  };
+
   const runAndRefresh = async (action: () => Promise<unknown>) => {
+    if (submitting.current) return false;
+    submitting.current = true;
+    setSaving(true);
     setError(null);
     try {
       await action();
-      if (selectedClientId) await loadOverview(selectedClientId);
-      await loadSummaries();
+      // Подтверждённая операция завершена, даже если отдельно не загрузился список.
       setSheet(null);
+      setToast('Изменения сохранены');
+      if (selectedClientId && selectedRef.current === selectedClientId) {
+        setOverview(null);
+        await loadOverview(selectedClientId);
+      }
+      await loadSummaries();
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Ошибка операции');
+      return false;
+    } finally {
+      submitting.current = false;
+      setSaving(false);
     }
   };
 
   const handleActivate = async () => {
     if (!activateClientId) return;
-    await runAndRefresh(() =>
+    const saved = await runAndRefresh(() =>
       updateDepositSubscription(activateClientId, {
         depositActive: activateActive,
         depositMonthly: activateMonthly ? Number(activateMonthly) : 0,
-        depositStartMonth: currentMonthKey(),
         depositPlan: activatePlan,
         depositWashesIncluded: activateWashesIncluded ? Number(activateWashesIncluded) : 0,
         depositWashesCarryover: activateCarryover,
@@ -310,6 +353,7 @@ export function DepositPanel({ onBack }: DepositPanelProps) {
         depositWashPrice: activateWashPrice ? Number(activateWashPrice) : 0,
       }),
     );
+    if (!saved) return;
     setActivateClientId('');
     setActivateClientSearch('');
     setActivateMonthly('');
@@ -324,9 +368,10 @@ export function DepositPanel({ onBack }: DepositPanelProps) {
 
   const handleTopup = async () => {
     if (!selectedClientId || !amountDraft) return;
-    await runAndRefresh(() =>
+    const saved = await runAndRefresh(() =>
       depositTopUp(selectedClientId, Number(amountDraft), noteDraft, dateDraft),
     );
+    if (!saved) return;
     setAmountDraft('');
     setNoteDraft('');
     setDateDraft('');
@@ -334,9 +379,10 @@ export function DepositPanel({ onBack }: DepositPanelProps) {
 
   const handleAdjust = async () => {
     if (!selectedClientId || amountDraft === '') return;
-    await runAndRefresh(() =>
+    const saved = await runAndRefresh(() =>
       depositAdjust(selectedClientId, Number(amountDraft), noteDraft),
     );
+    if (!saved) return;
     setAmountDraft('');
     setNoteDraft('');
   };
@@ -352,6 +398,11 @@ export function DepositPanel({ onBack }: DepositPanelProps) {
       return;
     }
     const selectedWorker = workerOptions.find((worker) => worker.id === washWorkerId);
+    const catalogItem = services.find(item => item.id === washServiceId);
+    if (washServiceId && !catalogItem) {
+      setError('Выберите доступную услугу');
+      return;
+    }
     const input: DepositWashInput = {
       clientId: selectedClientId,
       car: washCar,
@@ -360,72 +411,62 @@ export function DepositPanel({ onBack }: DepositPanelProps) {
       price: Number(washPrice),
       date: dateDraft,
       time: washTime,
-      service: washService,
+      serviceId: catalogItem?.id,
+      service: catalogItem?.name ?? washService.trim(),
+      duration: catalogItem?.duration || 30,
+      customService: !catalogItem,
       workerId: selectedWorker?.id,
       workerName: selectedWorker?.name,
       workerPercent: selectedWorker && selectedWorker.defaultPercent !== '' ? Number(selectedWorker.defaultPercent) : 0,
     };
-    await runAndRefresh(() => depositRecordWash(input));
+    if (!await runAndRefresh(() => depositRecordWash(input))) return;
     setWashCar('');
     setWashPlate('');
     setWashPrice('');
     setWashWorkerId('');
     setWashService('');
+    setWashServiceId('');
     setWashTime('');
     setDateDraft('');
   };
 
   const handleSettle = async () => {
-    if (!selectedClientId) return;
-    await runAndRefresh(() => depositSettleMonth(selectedClientId, currentMonthKey()));
+    if (!selectedClientId || overview?.clientId !== selectedClientId || !overview.monthPending) return;
+    const month = overview.monthLabel;
+    await runAndRefresh(() => depositSettleMonth(selectedClientId, month));
   };
 
-  const handleExportOne = async () => {
-    if (!selectedClientId) return;
+  const exportDeposit = async (clientId?: string) => {
+    if (exportPending.current) return;
+    exportPending.current = true;
+    setExporting(true);
     setError(null);
     setToast(null);
+    const relevant = () => !clientId || selectedRef.current === clientId;
+    let downloadStatus = 'Не удалось скачать файл.';
     try {
-      const fileName = await downloadDepositExport(selectedClientId);
       try {
-        const delivery = await sendDepositExport(selectedClientId);
-        setToast(`${fileName} скачан и отправлен в Telegram: ${delivery.message}`);
-      } catch (deliveryError) {
-        const msg = deliveryError instanceof Error ? deliveryError.message : 'ошибка';
-        setToast(`${fileName} скачан, но отправка в Telegram не удалась: ${msg}`);
+        const name = await (clientId ? downloadDepositExport(clientId) : downloadDepositExportAll());
+        downloadStatus = `Файл ${name} скачан.`;
+      } catch {
+        // Некоторые WebView не поддерживают загрузку. Отправка в Telegram остаётся доступной.
       }
-    } catch {
-      try {
-        const delivery = await sendDepositExport(selectedClientId);
-        setToast(`Отправлено в Telegram: ${delivery.message}`);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Ошибка выгрузки');
-      }
-    }
-  };
-
-  const handleExportAll = async () => {
-    setError(null);
-    setToast(null);
-    try {
-      const fileName = await downloadDepositExportAll();
-      try {
-        const delivery = await sendDepositExportAll();
-        setToast(`${fileName} скачан и отправлен в Telegram: ${delivery.message}`);
-      } catch (deliveryError) {
-        const msg = deliveryError instanceof Error ? deliveryError.message : 'ошибка';
-        setToast(`${fileName} скачан, но отправка в Telegram не удалась: ${msg}`);
-      }
-    } catch {
-      try {
-        const delivery = await sendDepositExportAll();
-        setToast(`Отправлено в Telegram: ${delivery.message}`);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Ошибка выгрузки');
-      }
+      const delivery = await (clientId ? sendDepositExport(clientId) : sendDepositExportAll());
+      if (!relevant()) return;
+      const message = `${downloadStatus} ${delivery.message}`;
+      if (delivery.telegramSent && !delivery.partial) setToast(message);
+      else setError(message);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'Не удалось отправить файл в Telegram';
+      if (relevant()) setError(`${downloadStatus} ${reason}`);
+    } finally {
+      exportPending.current = false;
+      setExporting(false);
     }
   };
 
   const openActivateFor = (client: RegisteredClient | null) => {
+    setError(null);
     setActivateClientId(client?.id ?? '');
     setActivateClientSearch('');
     setActivateActive(client ? !!client.depositActive : true);
@@ -445,6 +486,7 @@ export function DepositPanel({ onBack }: DepositPanelProps) {
     setWashPrice('');
     setWashWorkerId('');
     setWashService('');
+    setWashServiceId('');
     setWashTime('');
     setDateDraft('');
     setSheet('wash');
@@ -459,7 +501,7 @@ export function DepositPanel({ onBack }: DepositPanelProps) {
 
   return (
     <motion.div key="s-deposit" initial={{ opacity: 0, x: 30 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0 }} className="px-4 py-4">
-      <button onClick={onBack} className={`flex items-center gap-2 ${sub} mb-1 text-sm`}>
+      <button disabled={saving} onClick={onBack} className={`flex items-center gap-2 ${sub} mb-1 text-sm`}>
         <ArrowLeft size={16} strokeWidth={1.75} />
         Назад
       </button>
@@ -470,7 +512,9 @@ export function DepositPanel({ onBack }: DepositPanelProps) {
         </div>
         <div className="flex items-center gap-2">
           <button
-            onClick={handleExportAll}
+            onClick={() => void exportDeposit()}
+            disabled={exporting}
+            aria-label="Excel по всем депозитам"
             className="flex items-center gap-2 px-3 py-2 rounded-xl text-sm text-white"
             style={{ background: primary }}
           >
@@ -480,15 +524,15 @@ export function DepositPanel({ onBack }: DepositPanelProps) {
         </div>
       </div>
 
-      {error && (
-        <div className={`${glass} rounded-2xl p-3 mb-3 text-sm flex items-start gap-2`} style={{ color: danger }}>
+      {error && !sheet && (
+        <div role="alert" className={`${glass} rounded-2xl p-3 mb-3 text-sm flex items-start gap-2`} style={{ color: danger }}>
           <AlertCircle size={16} strokeWidth={1.75} className="shrink-0 mt-0.5" />
           <span>{error}</span>
         </div>
       )}
 
       {toast && (
-        <div className="rounded-2xl p-3 mb-3 text-sm flex items-start gap-2" style={{ background: `${accent}18`, color: accent }}>
+        <div role="status" className="rounded-2xl p-3 mb-3 text-sm flex items-start gap-2" style={{ background: `${accent}18`, color: accent }}>
           <Check size={16} strokeWidth={1.75} className="shrink-0 mt-0.5" />
           <span>{toast}</span>
         </div>
@@ -558,14 +602,26 @@ export function DepositPanel({ onBack }: DepositPanelProps) {
       ) : (
         <>
           <button
-            onClick={() => { setSelectedClientId(null); setOverview(null); }}
+            disabled={saving}
+            onClick={() => {
+              selectedRef.current = null;
+              overviewSeq.current++;
+              setSelectedClientId(null);
+              setOverview(null);
+              setFetchingOverview(false);
+              setError(null);
+            }}
             className={`flex items-center gap-2 ${sub} mb-3 text-sm`}
           >
             <ArrowLeft size={16} strokeWidth={1.75} />
             К списку абонентов
           </button>
 
-          {overview && (
+          {fetchingOverview && <p role="status">Загружаем баланс…</p>}
+          {!fetchingOverview && !overview && error && (
+            <button type="button" onClick={() => void loadOverview(selectedClientId)}>Повторить загрузку</button>
+          )}
+          {overview && overview.clientId === selectedClientId && (
             <div className={`${glass} rounded-2xl p-4 mb-3`}>
               <div className="flex items-start justify-between gap-3 mb-3">
                 <div className="min-w-0">
@@ -687,7 +743,7 @@ export function DepositPanel({ onBack }: DepositPanelProps) {
                 </button>
                 <button
                   onClick={handleSettle}
-                  disabled={!overview.monthPending}
+                  disabled={saving || !overview.monthPending}
                   className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-sm disabled:opacity-40"
                   style={{ background: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.05)' }}
                 >
@@ -695,7 +751,9 @@ export function DepositPanel({ onBack }: DepositPanelProps) {
                   Закрыть {overview.monthLabel}
                 </button>
                 <button
-                  onClick={handleExportOne}
+                  onClick={() => selectedClientId && void exportDeposit(selectedClientId)}
+                  disabled={exporting}
+                  aria-label="Excel по выбранному депозиту"
                   className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-sm"
                   style={{ background: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.05)' }}
                 >
@@ -844,7 +902,7 @@ export function DepositPanel({ onBack }: DepositPanelProps) {
 
       <AnimatePresence>
         {sheet === 'activate' && (
-          <Sheet title={activateClientId ? 'Настройки абонента' : 'Сделать клиента абонентом'} isDark={isDark} onClose={() => setSheet(null)}>
+          <Sheet title={activateClientId ? 'Настройки абонента' : 'Сделать клиента абонентом'} isDark={isDark} saving={saving} error={error} onClose={closeSheet}>
             {!activateClientId && (
               <div className="mb-3">
                 {fieldLabel('Клиент')}
@@ -1000,7 +1058,7 @@ export function DepositPanel({ onBack }: DepositPanelProps) {
         )}
 
         {sheet === 'topup' && (
-          <Sheet title="Пополнение депозита" isDark={isDark} onClose={() => setSheet(null)}>
+          <Sheet title="Пополнение депозита" isDark={isDark} saving={saving} error={error} onClose={closeSheet}>
             {fieldLabel('Сумма пополнения (₽)')}
             <input
               className={inputCls}
@@ -1039,7 +1097,7 @@ export function DepositPanel({ onBack }: DepositPanelProps) {
         )}
 
         {sheet === 'adjust' && (
-          <Sheet title="Корректировка баланса" isDark={isDark} onClose={() => setSheet(null)}>
+          <Sheet title="Корректировка баланса" isDark={isDark} saving={saving} error={error} onClose={closeSheet}>
             {fieldLabel('Сумма (может быть отрицательной, ₽)')}
             <input
               className={inputCls}
@@ -1069,7 +1127,7 @@ export function DepositPanel({ onBack }: DepositPanelProps) {
         )}
 
         {sheet === 'wash' && (
-          <Sheet title="Записать мойку в долг" isDark={isDark} onClose={() => setSheet(null)}>
+          <Sheet title="Записать мойку в долг" isDark={isDark} saving={saving} error={error} onClose={closeSheet}>
             {overview && overview.depositPlan === 'washes' && (
               <div className="rounded-xl p-3 mb-3 text-xs flex items-start gap-2" style={{ background: `${primary}14`, color: primary }}>
                 <Wallet size={14} strokeWidth={1.75} className="shrink-0 mt-0.5" />
@@ -1143,13 +1201,25 @@ export function DepositPanel({ onBack }: DepositPanelProps) {
               </select>
             </div>
             <div className="mb-3">
-              {fieldLabel('Услуга (необязательно)')}
-              <input
-                className={inputCls}
-                placeholder="Например: Кузов мойка"
+              {fieldLabel('Услуга')}
+              <select aria-label="Услуга мойки" className={selectCls} value={washServiceId}
+                onChange={event => {
+                  const value = event.target.value;
+                  setWashServiceId(value);
+                  const item = services.find(service => service.id === value);
+                  if (item) setWashPrice(String(item.price));
+                }}>
+                <option value="">Своя услуга · общие настройки</option>
+                {services.filter(service => service.active).map(item =>
+                  <option key={item.id} value={item.id}>{item.name} · {formatMoney(item.price)}</option>
+                )}
+              </select>
+              {!washServiceId && <input
+                className={`${inputCls} mt-2`}
+                placeholder="Название своей услуги"
                 value={washService}
                 onChange={(event) => setWashService(event.target.value)}
-              />
+              />}
             </div>
             <div className="grid grid-cols-2 gap-2 mb-1">
               <div className="min-w-0">
@@ -1176,7 +1246,7 @@ export function DepositPanel({ onBack }: DepositPanelProps) {
                 </select>
               </div>
             </div>
-            <p className={`text-xs ${sub} mb-4`}>Сумма мойки спишется с депозита, в копилку вернётся при закрытии месяца.</p>
+            <p className={`text-xs ${sub} mb-4`}>Сумма спишется с депозита. Возврат и начисления зависят от тарифа и выбранной услуги.</p>
             <button
               onClick={handleRecordWash}
               className="w-full py-3 rounded-xl text-white text-sm font-medium"

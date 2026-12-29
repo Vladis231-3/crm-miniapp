@@ -21,6 +21,8 @@ export interface SlotsScreenProps {
   slots: BookingSlotAvailability[];
   loading: boolean;
   loadingLabel?: string;
+  loadError?: string;
+  onRetry?: () => void;
   emptyLabel?: string;
   selectedSlot: string | null;
   onSelectSlot: (time: string) => void;
@@ -48,6 +50,8 @@ export function SlotsScreen({
   slots: slotCards,
   loading,
   loadingLabel,
+  loadError,
+  onRetry,
   emptyLabel,
   selectedSlot,
   onSelectSlot,
@@ -100,8 +104,8 @@ export function SlotsScreen({
           <BoxRentPicker hours={boxHours} onChange={onBoxHoursChange} />
           <div className="grid grid-cols-3 gap-2">
             <StatTile label="Длительность" value={`${durationMinutes} мин`} />
-            <StatTile label="Свободно" value={String(availableCount)} />
-            <StatTile label="Занято" value={String(occupiedCount)} />
+            <StatTile label="Свободно" value={loading || loadError ? "—" : String(availableCount)} />
+            <StatTile label="Занято" value={loading || loadError ? "—" : String(occupiedCount)} />
           </div>
         </div>
       )}
@@ -119,6 +123,13 @@ export function SlotsScreen({
           {[0, 1, 2, 3].map((i) => (
             <Skeleton key={i} className="h-14 rounded-2xl" />
           ))}
+        </div>
+      ) : loadError ? (
+        <div role="alert" className="mb-6 rounded-2xl border border-border p-4 text-sm">
+          <p>Не удалось загрузить свободное время. {loadError}</p>
+          <button type="button" className="mt-3 font-semibold text-[var(--primary-600)]" onClick={onRetry}>
+            Повторить загрузку
+          </button>
         </div>
       ) : loadingLabel ? (
         <div className="mb-6 rounded-2xl border border-border bg-[var(--card)] p-4 text-sm text-[var(--fg-secondary,#5A6072)]">

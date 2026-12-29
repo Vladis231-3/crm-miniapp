@@ -35,8 +35,7 @@ const STATUS_LABELS_SHORT: Record<string, string> = {
   cancelled: 'Отменено',
 };
 
-function periodStart(period: Period): Date | null {
-  const now = new Date();
+function periodStart(period: Period, now = new Date()): Date | null {
   now.setHours(0, 0, 0, 0);
   if (period === 'day') return now;
   if (period === 'week') {
@@ -89,7 +88,7 @@ function AdminPeriodStats({ period }: { period: Period }) {
   const { bookings, services, workers } = useApp();
 
   const todayLabel = formatDate(new Date());
-  const filtered = useMemo(() => bookingsSince(bookings, periodStart(period)), [bookings, period, todayLabel]);
+  const filtered = useMemo(() => bookingsSince(bookings, periodStart(period, parseFlexibleDate(todayLabel) ?? new Date())), [bookings, period, todayLabel]);
   const todayCount = useMemo(() => bookings.filter((b) => b.date === todayLabel).length, [bookings, todayLabel]);
   const hoursDate = period === 'day' ? todayLabel : undefined;
   const { statusCounts, payments, totalRevenue, byService, workerStats, referralStats, revenueByDate, hourData } = useMemo(
@@ -112,7 +111,7 @@ function AdminPeriodStats({ period }: { period: Period }) {
 
   const revenueData = useMemo(() => {
     if (period === 'day') return [];
-    return getLastNDates(period === 'week' ? 7 : 30).map((date) => ({
+    return getLastNDates(period === 'week' ? 7 : 30, parseFlexibleDate(todayLabel) ?? new Date()).map((date) => ({
       day: date.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' }),
       revenue: revenueByDate.get(formatDate(date)) ?? 0,
     }));

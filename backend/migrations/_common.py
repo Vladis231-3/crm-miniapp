@@ -4,14 +4,13 @@
     from migrations._common import ensure_column, ensure_table_from_model
 """
 
-from pathlib import Path
 import sys
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from sqlalchemy import inspect, text
-
 from backend.app.database import engine
+from sqlalchemy import inspect
 
 
 def _quote_ident(name: str) -> str:

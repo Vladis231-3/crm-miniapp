@@ -5,21 +5,22 @@ import os
 import sys
 import unittest
 import urllib.parse
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from sqlalchemy import select
+
+if __package__:
+    from .isolation import new_database_path, reset_app_modules
+else:
+    from isolation import new_database_path, reset_app_modules
+
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
 
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if name.startswith("app") or name in {"bot", "main"}:
-            sys.modules.pop(name, None)
 
 
 def build_init_data(telegram_id: str) -> str:
@@ -32,9 +33,7 @@ class ArchiveSplitPayrollSyncTests(unittest.TestCase):
     OWNER_TG_ID = "889013"
 
     def setUp(self) -> None:
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_suite_{uuid4().hex}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -75,9 +74,10 @@ class ArchiveSplitPayrollSyncTests(unittest.TestCase):
         self.client = self.client_manager.__enter__()
 
     def _set_staff_telegram_ids(self) -> None:
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import StaffUser
-        from sqlalchemy import select
 
         mapping = {
             "admin": self.ADMIN_TG_ID,
@@ -98,7 +98,7 @@ class ArchiveSplitPayrollSyncTests(unittest.TestCase):
     @staticmethod
     def next_active_date() -> str:
         # В сиде неактивен только day_index=1 («Вс», конвенция Сб=0..Пт=6).
-        candidate = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        candidate = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
         for offset in range(1, 8):
             next_date = candidate + timedelta(days=offset)
             if next_date.weekday() != 6:

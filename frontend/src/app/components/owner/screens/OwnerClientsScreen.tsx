@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import { ArrowLeft, ChevronRight, Edit3, Phone, Plus, Trash2, Users } from 'lucide-react';
 import { useApp, type Booking, type BookingStatus, type RegisteredClient } from '../../../context/AppContext';
 import { BookingSearchField } from '../../shared/BookingSearchField';
+import { ClientArchiveAction, useClientList } from '../../shared/ClientArchive';
 import { ClientVisitReport } from '../../shared/ClientVisitReport';
 import { searchBookings } from '../../../utils/bookingSearch';
 import { SourceBadge } from '../../shared/SourceBadge';
@@ -41,6 +42,7 @@ export function OwnerClientsScreen({
   savingClientId,
   draftVehicles,
   setDraftVehicles,
+  onBack,
   onCreateClient,
   onDeleteClient,
   onSaveClientCard,
@@ -68,6 +70,7 @@ export function OwnerClientsScreen({
   savingClientId: string | null;
   draftVehicles: Record<string, ClientVehicle[]>;
   setDraftVehicles: React.Dispatch<React.SetStateAction<Record<string, ClientVehicle[]>>>;
+  onBack: () => void;
   onCreateClient: () => void;
   onDeleteClient: (clientId: string, clientName: string) => Promise<void> | void;
   onSaveClientCard: (clientId: string, options?: { adminOnly?: boolean }) => Promise<void> | void;
@@ -87,8 +90,10 @@ export function OwnerClientsScreen({
   const [newVehicleCar, setNewVehicleCar] = useState('');
   const [newVehiclePlate, setNewVehiclePlate] = useState('');
 
-  // ── Производные (скопированы из родителя 1-в-1) ──
-  const filteredSettingsClients = clients.filter((client) => {
+  const { rows, archived, tabs } = useClientList(clients);
+  const [visibleCount, setVisibleCount] = useState(100);
+  useEffect(() => setVisibleCount(100), [archived, settingsClientSearchQuery, settingsClientSearchMode]);
+  const filteredSettingsClients = rows.filter((client) => {
     if (!settingsClientSearchQuery.trim()) return true;
     if (settingsClientSearchMode === 'phone') {
       const normalized = normalizeOwnerPhoneSearchValue(settingsClientSearchQuery);
@@ -147,7 +152,11 @@ export function OwnerClientsScreen({
 
   return (
     <motion.div key="s-clients" initial={{ opacity: 0, x: 30 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0 }} className="px-4 py-4">
-      <button onClick={() => { setSettingsClientId(null); }} className={`flex items-center gap-2 ${sub} mb-4 text-sm`}><ArrowLeft size={16} strokeWidth={1.75} />Назад</button>
+      {!selectedSettingsClient && (
+        <button type="button" onClick={onBack} className={`flex items-center gap-2 ${sub} mb-4 text-sm`}>
+          <ArrowLeft size={16} strokeWidth={1.75} />Назад
+        </button>
+      )}
       <div className="flex items-center justify-between gap-3 mb-4">
         <div>
           <h2 className="font-semibold">Клиенты</h2>
@@ -170,6 +179,7 @@ export function OwnerClientsScreen({
           )}
         </div>
       </div>
+      {!selectedSettingsClient && clients.length > 0 && tabs}
       {!selectedSettingsClient && clients.length > 0 && (
         <div className={`${glass} rounded-2xl p-3 mb-4`}>
           <div className="flex gap-2 mb-3">
@@ -207,7 +217,7 @@ export function OwnerClientsScreen({
           <p className={sub}>Пока нет зарегистрированных клиентов</p>
         </div>
       )}
-      {!selectedSettingsClient && filteredSettingsClients.map((client) => {
+      {!selectedSettingsClient && filteredSettingsClients.slice(0, visibleCount).map((client) => {
         const history = clientHistories.get(client.id);
         const spent = history?.totalSpent ?? 0;
         const lastBooking = history?.lastVisit;
@@ -221,7 +231,7 @@ export function OwnerClientsScreen({
             role="button"
             tabIndex={0}
             onKeyDown={(event) => {
-              if (event.key === 'Enter' || event.key === ' ') {
+              if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
                 event.preventDefault();
                 setSettingsClientId(client.id);
                 setClientHistoryQuery('');
@@ -251,20 +261,7 @@ export function OwnerClientsScreen({
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                <button
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    void onDeleteClient(client.id, client.name);
-                  }}
-                  className="p-2 rounded-xl"
-                  style={{
-                    background: 'color-mix(in srgb, var(--status-danger) 10%, transparent)',
-                    color: 'var(--status-danger)',
-                  }}
-                  aria-label={`Удалить клиента ${client.name}`}
-                >
-                  <Trash2 size={16} strokeWidth={1.75} aria-hidden />
-                </button>
+                <ClientArchiveAction client={client} compact />
                 <ChevronRight size={16} strokeWidth={1.75} className={sub} aria-hidden />
               </div>
             </div>
@@ -287,10 +284,15 @@ export function OwnerClientsScreen({
           </div>
         );
       })}
+      {!selectedSettingsClient && filteredSettingsClients.length > visibleCount && (
+        <button type="button" className="w-full rounded-xl border py-3 text-sm" onClick={() => setVisibleCount(n => n + 100)}>
+          Показать ещё · {visibleCount} из {filteredSettingsClients.length}
+        </button>
+      )}
       {!selectedSettingsClient && clients.length > 0 && filteredSettingsClients.length === 0 && (
         <div className={`${glass} rounded-2xl p-6 text-center`}>
-          <div className="font-medium mb-1">Ничего не найдено</div>
-          <div className={`text-sm ${sub}`}>Попробуйте другое имя или телефон</div>
+          <div className="font-medium mb-1">{archived && !rows.length ? 'Архив пуст' : 'Ничего не найдено'}</div>
+          {rows.length > 0 && <div className={`text-sm ${sub}`}>Попробуйте другое имя или телефон</div>}
         </div>
       )}
       {selectedSettingsClient && (
@@ -409,7 +411,7 @@ export function OwnerClientsScreen({
                 >
                   <Edit3 size={16} strokeWidth={1.75} aria-hidden />
                 </button>
-                <button
+                {!selectedSettingsClient.archivedAt && <button
                   onClick={() => void onDeleteClient(selectedSettingsClient.id, selectedSettingsClient.name)}
                   className="p-2 rounded-xl"
                   style={{
@@ -419,9 +421,10 @@ export function OwnerClientsScreen({
                   aria-label={`Удалить клиента ${selectedSettingsClient.name}`}
                 >
                   <Trash2 size={16} strokeWidth={1.75} aria-hidden />
-                </button>
+                </button>}
               </div>
             </div>
+            <ClientArchiveAction client={selectedSettingsClient} />
             {selectedSettingsClient.adminNote && (
               <div className="rounded-xl px-3 py-2.5 mb-4 text-sm border" style={{
                 background: 'color-mix(in srgb, var(--status-warning) 10%, transparent)',

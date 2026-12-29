@@ -47,6 +47,34 @@ scripts/.project-map-watch.lock
 .backups/
 .skill-staging/
 
+# Сборки, кеши, локальные базы и резервные копии
+node_modules/
+dist/
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-journal
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+.coverage
+.coverage.*
+.ruff_cache/
+desktop/build/
+portable/app/
+portable/data/
+desktop/data/
+*.atmosfera-sqlite-ready
+.atmosfera-sqlite-ready-*
+*.sqlite-journal
+*.dump
+.schema-migration.lock
+.schema-migration.guard
+portable/atmosfera-backend.exe
+*.work.bak.tsx
+
 # Heavy / generated / local-only (audit 09.10.2026)
 showreel/
 training/backend/

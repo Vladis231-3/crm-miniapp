@@ -639,8 +639,6 @@ export function SecuritySection({
   onToggleShowPass,
   error,
   saved,
-  activeSessions,
-  onRevokeSession,
   onBack,
   onSave,
 }: {
@@ -650,8 +648,6 @@ export function SecuritySection({
   onToggleShowPass: () => void;
   error: string | null;
   saved: boolean;
-  activeSessions: Array<{ id: string; device: string; current?: boolean; ipAddress: string; lastSeenAt: Date }>;
-  onRevokeSession: (id: string) => void;
   onBack: () => void;
   onSave: () => void;
 }) {
@@ -687,30 +683,10 @@ export function SecuritySection({
       </div>
 
       <div className={`${glassCls} mb-4 rounded-2xl p-4`}>
-        <div className={`mb-2 text-xs ${subCls}`}>АКТИВНЫЕ СЕССИИ</div>
-        {activeSessions.length === 0 ? (
-          <div className={`text-xs ${subCls}`}>Нет активных сессий</div>
-        ) : (
-          activeSessions.map((item) => (
-            <div
-              key={item.id}
-              className="flex items-center justify-between gap-3 border-b py-2 last:border-0"
-              style={{ borderColor: 'rgba(128,128,128,0.15)' }}
-            >
-              <div className="min-w-0">
-                <div className="truncate text-sm font-medium">
-                  {item.device}{item.current ? ' · Текущая' : ''}
-                </div>
-                <div className={`text-xs ${subCls}`}>
-                  {item.ipAddress} · {item.lastSeenAt.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
-                </div>
-              </div>
-              <button onClick={() => onRevokeSession(item.id)} className="shrink-0 text-xs text-[var(--status-danger)]">
-                Завершить
-              </button>
-            </div>
-          ))
-        )}
+        <div className={`mb-2 text-xs ${subCls}`}>УСТРОЙСТВА</div>
+        <p className={`text-xs ${subCls}`}>
+          CRM не ведёт список активных устройств. Проверить входы в Telegram можно в разделе «Настройки → Устройства» самого Telegram.
+        </p>
       </div>
 
       <button
@@ -818,8 +794,8 @@ export function ShiftSection({ onBack }: { onBack: () => void }) {
   const [shiftInspections, setShiftInspections] = useState<any[]>([]);
 
   useEffect(() => {
-    listAdminShiftInspections().then(setShiftInspections).catch(() => {});
-  }, []);
+    listAdminShiftInspections().then(setShiftInspections).catch(() => setShiftError("Не удалось загрузить список смен."));
+  }, [listAdminShiftInspections]);
 
   const shiftSupplies = (
     stockItems.filter((item) => item.category === 'Химия' || item.category === 'Расходники').length > 0

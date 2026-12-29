@@ -61,10 +61,22 @@ describe('session requests', () => {
     expect(history).toHaveBeenCalledTimes(2);
   });
 
+  it('rejects repeated history cursors without applying a partial history', async () => {
+    const r = setup();
+    r.start(recent);
+    for (const cursor of ['a', 'b', 'a']) {
+      r.pages.mockResolvedValueOnce({ ...page, nextAfterId: cursor });
+    }
+    await expect(r.loadBookingHistory()).rejects.toThrow('историю');
+    expect(r.history).not.toHaveBeenCalled();
+    await r.loadBookingHistory();
+    expect(r.history).toHaveBeenCalledExactlyOnceWith(['old']);
+  });
+
   it('discards late results after preview or logout', async () => {
     const r = setup();
     r.start(recent);
-    const save = r.beginBookingChange();
+    const save = r.beginChange();
     const first = r.loadBookingHistory();
     r.start({ ...recent, session: { ...session, actorId: 'other' } });
     await first;
@@ -102,13 +114,80 @@ describe('session requests', () => {
     const r = setup();
     r.start(recent);
     const refresh = r.refreshBootstrap();
-    r.beginBookingChange()();
+    r.beginChange()();
     await refresh;
     expect(r.fetch).toHaveBeenCalledTimes(2);
     r.pages.mockResolvedValueOnce({ ...page, bookings: ['deleted'] });
     const read = r.loadBookingHistory();
-    r.beginBookingChange()();
+    r.beginChange()();
     await read;
     expect(r.history).toHaveBeenCalledExactlyOnceWith(['old']);
+  });
+});
+
+
+describe('deferred client directory', () => {
+  const snapshot = { session, clientsDeferred: true, clientCount: 2, clients: [] };
+  const last = { session, clients: [{ id: 'b' }], clientCount: 2, nextAfterId: null as string | null };
+  const first = { ...last, clients: [{ id: 'a' }], nextAfterId: 'a' };
+  function directory() {
+    const apply = vi.fn();
+    const update = vi.fn();
+    const fetch = vi.fn(async (afterId: string | null) => afterId ? last : first);
+    const requests = createSessionRequests(async () => snapshot, async () => page, update, vi.fn(), { apply, fetch });
+    requests.start(snapshot);
+    return { ...requests, apply, update, fetch };
+  }
+
+  it('only loads when requested and keeps the full list on refresh', async () => {
+    const r = directory();
+    expect(r.fetch).not.toHaveBeenCalled();
+    await Promise.all([r.loadClientDirectory(), r.loadClientDirectory()]);
+    const clients = [{ id: 'a' }, { id: 'b' }];
+    expect(r.apply).toHaveBeenCalledExactlyOnceWith(clients);
+    expect(r.fetch.mock.calls).toEqual([[null], ['a']]);
+    await r.refreshBootstrap();
+    expect(r.update).toHaveBeenLastCalledWith({ ...snapshot, clientsDeferred: false, clients });
+  });
+
+  it('discards stale clients after a local change while a page was loading', async () => {
+    const r = directory();
+    r.fetch.mockResolvedValueOnce({ ...first, clients: [{ id: 'previous' }] });
+    const read = r.loadClientDirectory();
+    r.beginChange()();
+    await read;
+    expect(r.apply).toHaveBeenCalledExactlyOnceWith([{ id: 'a' }, { id: 'b' }]);
+    expect(r.fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('rejects a partial result and can retry from the beginning', async () => {
+    const r = directory();
+    r.fetch.mockResolvedValueOnce(first).mockRejectedValueOnce(new Error('offline'));
+    await expect(r.loadClientDirectory()).rejects.toThrow('offline');
+    expect(r.apply).not.toHaveBeenCalled();
+    await r.loadClientDirectory();
+    expect(r.apply).toHaveBeenCalledExactlyOnceWith([{ id: 'a' }, { id: 'b' }]);
+  });
+
+  it('rejects duplicates, a changed session and a missing page', async () => {
+    const r = directory();
+    r.fetch.mockResolvedValueOnce(first).mockResolvedValueOnce(first);
+    await expect(r.loadClientDirectory()).rejects.toThrow('изменился');
+    r.fetch.mockResolvedValueOnce({ ...first, session: { ...session, actorId: 'other' } });
+    await expect(r.loadClientDirectory()).rejects.toThrow('Сессия изменилась');
+    r.fetch.mockResolvedValueOnce(last);
+    await expect(r.loadClientDirectory()).rejects.toThrow('изменился');
+    expect(r.apply).not.toHaveBeenCalled();
+  });
+
+  it('discards late results after logout or role preview', async () => {
+    const r = directory();
+    const a = r.loadClientDirectory();
+    r.start({ ...snapshot, session: { ...session, actorId: 'preview' } });
+    await a;
+    const b = r.loadClientDirectory();
+    r.clear();
+    await b;
+    expect(r.apply).not.toHaveBeenCalled();
   });
 });

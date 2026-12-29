@@ -59,6 +59,17 @@ if _db_url.startswith("sqlite"):
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
 
 
+def insert_once(db: Session, model: type[Base], conflict_key: str, **values: object) -> None:
+    """Создать служебную строку в текущей транзакции без перезаписи конкурента."""
+    from sqlalchemy.dialects import postgresql, sqlite
+
+    dialect = db.get_bind().dialect.name
+    if dialect not in {"postgresql", "sqlite"}:
+        raise ValueError(f"Unsupported database: {dialect}")
+    statement = postgresql.insert(model) if dialect == "postgresql" else sqlite.insert(model)
+    db.execute(statement.values(**values).on_conflict_do_nothing(index_elements=[conflict_key]))
+
+
 def get_db() -> Iterator[Session]:
     db = SessionLocal()
     try:

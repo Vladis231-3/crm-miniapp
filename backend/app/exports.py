@@ -15,7 +15,15 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from reportlab.lib import colors
 
-from .finance import money as _dec_money, money_int, salary_base_for_period
+from .booking_materials import is_material_expense, report_material_cost
+from .date_utils import (
+    business_timezone,
+    parse_booking_wall_time,
+    parse_date_param,
+    validate_range,
+)
+from .finance import money as _dec_money
+from .finance import money_int, period_profit, salary_base_for_period
 from .piggy_reporting import in_piggy_period, period_balances, piggy_day
 
 
@@ -43,7 +51,7 @@ from reportlab.platypus import (
     TableStyle,
 )
 
-from .complaints import adjusted_booking_percent, complaint_status_for_percent
+from .complaints import adjusted_booking_percent, as_utc, complaint_status_for_percent
 from .models import (
     Booking,
     Client,
@@ -370,7 +378,10 @@ def build_owner_summary_report(
     def _in_period(date_str: str) -> bool:
         return in_piggy_period(date_str, start, end)
 
-    period_expenses = [e for e in (expenses or []) if e.resource_group == segment and _in_period(e.date)]
+    period_expenses = [
+        e for e in (expenses or []) if e.resource_group == segment and _in_period(e.date)
+        and not is_material_expense(e)
+    ]
     period_incomes = [i for i in (incomes or []) if i.resource_group == segment and _in_period(i.date)]
     piggy = period_balances(piggy_transactions or [], (segment,), start, end)[segment]
     if not (filtered or period_expenses or period_incomes or piggy.by_type):
@@ -429,13 +440,17 @@ def build_owner_summary_report(
     from .main import _booking_outsource_total
 
     outsource_total = sum(_booking_outsource_total(booking) for booking in completed)
-    if period_expenses or period_incomes or outsource_total:
+    service_index = {service.id: service for service in services}
+    materials_total = sum(report_material_cost(b, service_index) for b in completed)
+    if materials_total:
+        lines.append(f"Материалы по заказам: {_format_money(materials_total)}")
+    if period_expenses or period_incomes or outsource_total or materials_total:
 
         total_exp = sum(e.amount for e in period_expenses)
 
         total_inc = sum(i.amount for i in period_incomes)
 
-        profit = revenue + total_inc - total_exp - outsource_total
+        profit = period_profit(revenue - outsource_total - materials_total, total_inc, total_exp)
 
         lines.append(f"Прибыль: {_format_money(profit)}")
 
@@ -470,15 +485,14 @@ def build_owner_summary_report(
     referral_rollup: dict[str, dict[str, int]] = {}
     for booking, _svc in filtered:
         src = (getattr(booking, "referral_source", None) or "").strip() or "Не указано"
-        rec = referral_rollup.setdefault(src, {"source": src, "total": 0, "revenue": 0})
+        rec = referral_rollup.setdefault(src, {"total": 0, "revenue": 0})
         rec["total"] += 1
         if booking.status == "completed":
             rec["revenue"] += booking.price
     if referral_rollup:
-        top_referrals = sorted(referral_rollup.values(), key=lambda x: (x["revenue"], x["total"]), reverse=True)
+        top_referrals = sorted(referral_rollup.items(), key=lambda x: (x[1]["revenue"], x[1]["total"]), reverse=True)
         lines.append("Откуда узнали:")
-        for rec in top_referrals[:5]:
-            label = rec["source"]
+        for label, rec in top_referrals[:5]:
             lines.append(f"  {label}: {rec['total']} зап., {_format_money(rec['revenue'])}")
 
 
@@ -650,11 +664,11 @@ def _build_owner_summary_context(
 
 ) -> OwnerSummaryContext:
 
-    generated_at = now or datetime.now().astimezone()
+    generated_at = now or datetime.now(business_timezone())
 
     if generated_at.tzinfo is None:
 
-        generated_at = generated_at.astimezone()
+        generated_at = generated_at.replace(tzinfo=business_timezone())
 
     period_start, period_end, period_title = _summary_period_bounds(period, generated_at)
 
@@ -1325,7 +1339,7 @@ def _build_owner_summary_export_data(
 
         booking_rows.append([
 
-            _format_datetime(booking.created_at),
+            _format_timestamp(booking.created_at),
 
             f"{booking.date} {booking.time}",
 
@@ -1776,7 +1790,9 @@ def build_piggy_bank_export(
     Финансовая неделя — суббота–пятница, как в кошельке и архиве недель.
     """
 
-    generated = generated_at or datetime.now().astimezone()
+    generated = generated_at or datetime.now(business_timezone())
+    if generated.tzinfo is None:
+        generated = generated.replace(tzinfo=business_timezone())
 
     bucket_filter = (resource_group or "").strip()
     if bucket_filter and bucket_filter != "all":
@@ -1793,7 +1809,7 @@ def build_piggy_bank_export(
     def _sort_key(tx: PiggyBankTransaction) -> tuple[date, datetime]:
         min_aware = datetime.min.replace(tzinfo=generated.tzinfo)
         tx_created = (
-            _as_local_datetime(tx.created_at, generated)
+            _as_local_datetime(as_utc(tx.created_at), generated)
             if tx.created_at is not None
             else min_aware
         )
@@ -2166,7 +2182,7 @@ def build_piggy_bank_export(
             tx.material_name or "",
             float(tx.amount),
             _money2(running),
-            _as_local_datetime(tx.created_at, generated).strftime("%d.%m.%Y") if tx.created_at else "",
+            _as_local_datetime(as_utc(tx.created_at), generated).strftime("%d.%m.%Y") if tx.created_at else "",
         ])
 
     _append_sheet(
@@ -2234,9 +2250,13 @@ def _build_export_data(
 ) -> OwnerExportData:
 
     # Ленивый импорт, чтобы избежать циклического импорта с main (main импортирует exports на верхнем уровне).
-    from .main import _booking_split_auto, _booking_outsource_total, is_fixed_master_service
+    from .main import (
+        _booking_outsource_total,
+        _booking_split_auto,
+        is_fixed_master_service,
+    )
 
-    generated_at = datetime.now().astimezone()
+    generated_at = datetime.now(business_timezone())
 
     bookings = sorted(bookings, key=_booking_sort_key, reverse=True)
 
@@ -2252,14 +2272,13 @@ def _build_export_data(
 
     revenue = sum(item.price for item in completed)
 
-    total_expenses = sum(item.amount for item in expenses)
+    operating_expenses = [e for e in expenses if not is_material_expense(e)]
+    total_expenses = sum(item.amount for item in operating_expenses)
 
     total_incomes = sum(i.amount for i in incomes)
 
     outsource_total = sum(_booking_outsource_total(booking) for booking in completed)
-    profit = revenue + total_incomes - total_expenses - outsource_total
-
-    margin = round((profit / (revenue + total_incomes)) * 100) if (revenue + total_incomes) else 0
+    materials_total = 0
 
     avg_check = round(revenue / len(completed)) if completed else 0
 
@@ -2392,8 +2411,11 @@ def _build_export_data(
         for _booking in completed:
             _split = _booking_split_auto(db, _booking, complaints_by_worker, allocate_owner_ids=False, catalog=catalog)
             earned_by_booking[_booking.id] = _split["master_by_worker"]
-
-
+            materials_total += _split["materials_cost"]
+    else:
+        materials_total = sum(report_material_cost(b, service_map) for b in completed)
+    profit = period_profit(revenue - outsource_total - materials_total, total_incomes, total_expenses)
+    margin = round((profit / _dec_money(revenue + total_incomes)) * 100) if (revenue + total_incomes) else 0
 
     # Группируем ручные операции по сотруднику для точного расчёта баланса
 
@@ -2443,8 +2465,6 @@ def _build_export_data(
 
         for booking in worker_completed:
 
-            link = next((item for item in booking.worker_links if item.worker_id == worker.id), None)
-
             # earned_by_booking — это master_by_worker из сплита: он уже учитывает
             # ручную сумму и оплату доп-услуг (P2-14).
             worker_earned_map = earned_by_booking.get(booking.id)
@@ -2457,7 +2477,7 @@ def _build_export_data(
 
         if complaint_state.reduction_active and complaint_state.reduction_until is not None:
 
-            complaint_effect = f"До {_format_datetime(complaint_state.reduction_until)}"
+            complaint_effect = f"До {_format_timestamp(complaint_state.reduction_until)}"
 
 
 
@@ -2644,7 +2664,7 @@ def _build_export_data(
 
     expense_rollup: dict[str, list[Any]] = {}
 
-    for expense in expenses:
+    for expense in operating_expenses:
 
         cat_row = expense_rollup.setdefault(expense.category, [0, 0])
 
@@ -2662,7 +2682,11 @@ def _build_export_data(
 
     expense_category_rows.sort(key=lambda item: (item[2], item[1], item[0]), reverse=True)
 
-    expense_rows = [[expense.date, expense.category, expense.title, expense.amount, (expense.note or "").strip()] for expense in sorted(expenses, key=lambda item: (item.created_at, item.date), reverse=True)]
+    expense_rows = [
+        [e.date, e.category, e.title, e.amount,
+         ("Списание со склада. В прибыли учтено по дате заказа. " if is_material_expense(e) else "") + (e.note or "").strip()]
+        for e in sorted(expenses, key=lambda item: (item.created_at, item.date), reverse=True)
+    ]
 
 
 
@@ -2674,19 +2698,18 @@ def _build_export_data(
 
     complaint_rows = []
 
-    now = datetime.now().astimezone()
+    now = datetime.now(business_timezone())
 
     for penalty in sorted(penalties, key=lambda item: item.created_at, reverse=True):
 
         active_until = penalty.active_until or penalty.created_at
 
-        active_until_local = active_until.astimezone() if active_until.tzinfo is not None else active_until
 
         if penalty.revoked_at is not None:
 
             status = "Снята"
 
-        elif (active_until_local < now) if active_until_local.tzinfo is not None else (active_until_local < now.replace(tzinfo=None)):
+        elif as_utc(active_until) <= now:
 
             status = "Истекла"
 
@@ -2702,13 +2725,13 @@ def _build_export_data(
 
             penalty.reason,
 
-            _format_datetime(penalty.created_at),
+            _format_timestamp(penalty.created_at),
 
-            _format_datetime(active_until),
+            _format_timestamp(active_until),
 
             status,
 
-            _format_datetime(penalty.revoked_at),
+            _format_timestamp(penalty.revoked_at),
 
         ])
 
@@ -2718,7 +2741,7 @@ def _build_export_data(
 
         [
 
-            _format_datetime(booking.created_at),
+            _format_timestamp(booking.created_at),
 
             _format_datetime(_booking_datetime(booking)),
 
@@ -2778,9 +2801,9 @@ def _build_export_data(
 
 
     # Копилка за период, от старых операций к новым
-    def _piggy_sort_key(tx: PiggyBankTransaction) -> tuple[datetime, datetime]:
+    def _piggy_sort_key(tx: PiggyBankTransaction) -> tuple[date, datetime]:
         min_aware = datetime.min.replace(tzinfo=generated_at.tzinfo)
-        tx_created = _as_local_datetime(tx.created_at, generated_at) if tx.created_at is not None else min_aware
+        tx_created = _as_local_datetime(as_utc(tx.created_at), generated_at) if tx.created_at is not None else min_aware
         return _parse_date_for_sort(tx.date or ""), tx_created
 
     piggy_tx_sorted = sorted(
@@ -2816,6 +2839,7 @@ def _build_export_data(
         ExportMetric("Выручка", _format_money(revenue)),
 
         ExportMetric("Расходы", _format_money(total_expenses)),
+        ExportMetric("Материалы по заказам", _format_money(materials_total)),
 
         ExportMetric("Доп. доходы", _format_money(total_incomes)),
 
@@ -3523,34 +3547,18 @@ def _pdf_cell_style(font_name: str) -> ParagraphStyle:
 
 
 def _booking_datetime(booking: Booking) -> datetime | None:
-
-    raw = f"{booking.date} {booking.time}".strip()
-
-    for fmt in ("%d.%m.%Y %H:%M", "%Y-%m-%d %H:%M"):
-
-        try:
-
-            return datetime.strptime(raw, fmt)
-
-        except ValueError:
-
-            continue
-
-    return None
-
-
-
+    return parse_booking_wall_time(booking.date, booking.time)
 
 
 def _booking_sort_key(booking: Booking) -> tuple[datetime, datetime]:
 
-    local_now = datetime.now().astimezone()
+    local_now = datetime.now(business_timezone())
 
     booking_dt = _booking_datetime(booking)
 
-    primary = _as_local_datetime(booking_dt, local_now) if booking_dt is not None else _as_local_datetime(booking.created_at, local_now)
+    primary = _as_local_datetime(booking_dt, local_now) if booking_dt is not None else _as_local_datetime(as_utc(booking.created_at), local_now)
 
-    secondary = _as_local_datetime(booking.created_at, local_now)
+    secondary = _as_local_datetime(as_utc(booking.created_at), local_now)
 
     return primary, secondary
 
@@ -3572,22 +3580,8 @@ def _as_local_datetime(value: datetime, reference: datetime) -> datetime:
 
 
 
-def _parse_date_for_sort(value: str) -> datetime:
-
-    for fmt in ("%d.%m.%Y", "%Y-%m-%d"):
-
-        try:
-
-            return datetime.strptime(value, fmt)
-
-        except ValueError:
-
-            continue
-
-    return datetime.max
-
-
-
+def _parse_date_for_sort(value: str) -> date:
+    return piggy_day(value) or date.max
 
 
 def _format_datetime(value: datetime | None) -> str:
@@ -3596,7 +3590,13 @@ def _format_datetime(value: datetime | None) -> str:
 
         return ""
 
-    return value.astimezone().strftime("%d.%m.%Y %H:%M") if value.tzinfo is not None else value.strftime("%d.%m.%Y %H:%M")
+    local = value.astimezone(business_timezone()) if value.tzinfo is not None else value
+    return local.strftime("%d.%m.%Y %H:%M")
+
+
+def _format_timestamp(value: datetime | None) -> str:
+    """SQLite возвращает сохранённые в UTC метки без смещения."""
+    return _format_datetime(as_utc(value)) if value is not None else ""
 
 
 
@@ -3640,7 +3640,7 @@ def build_deposit_export(
     plan_label = plan_label_map.get(overview.depositPlan or "fee", "fee")
 
     def money(value: float) -> str:
-        return f"{float(value):,.0f} ₽".replace(",", " ")
+        return f"{_money_text(value)} ₽"
 
     txn_rows = [
         [
@@ -3720,7 +3720,7 @@ def build_deposit_export(
         file_name=f"deposit-{client.id}.xlsx",
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         content=buffer.getvalue(),
-        telegram_caption=f"Депозит {client.name}: баланс {overview.balance:,.0f} ₽".replace(",", " "),
+        telegram_caption=f"Депозит {client.name}: баланс {money(overview.balance)}",
     )
 
 
@@ -3733,6 +3733,11 @@ def build_deposit_export_all(
     """Excel-экспорт по всем абонентным клиентам: сводка + движения за период."""
 
     from sqlalchemy import select
+
+    start = parse_date_param(date_from) if date_from else None
+    end = parse_date_param(date_to) if date_to else None
+    if start and end:
+        validate_range(start, end)
 
     active = (Client.deleted_at.is_(None), Client.deposit_active.is_(True))
     clients = db.execute(
@@ -3757,9 +3762,7 @@ def build_deposit_export_all(
     )
     for t in db.execute(transactions):
         balances[t.client_id] = balances.get(t.client_id, Decimal(0)) + t.amount
-        if date_from and t.date < date_from:
-            continue
-        if date_to and t.date > date_to:
+        if not in_piggy_period(t.date, start, end):
             continue
         movements.setdefault(t.client_id, []).append(
             [
@@ -3773,7 +3776,7 @@ def build_deposit_export_all(
         )
 
     client_rows = []
-    txn_rows = []
+    txn_rows: list[list[Any]] = []
     plan_labels = {
         "fee": "Абонплата",
         "washes": "N моек",
@@ -3793,7 +3796,7 @@ def build_deposit_export_all(
                 balances.get(client.id, Decimal(0)),
             ]
         )
-        txn_rows.extend(movements.pop(client.id, ()))
+        txn_rows.extend(movements.pop(client.id, []))
 
     workbook = Workbook()
     summary = workbook.active

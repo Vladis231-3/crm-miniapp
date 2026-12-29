@@ -1,24 +1,11 @@
 from __future__ import annotations
 
-import os
-import sqlite3
 from pathlib import Path
 
-DATA_DIR = Path(__file__).resolve().parent.parent / "data"
-
-
-def _db_files() -> list[Path]:
-    # G-005: точечный запуск без задевания тестовых БД.
-    single = os.getenv("MIGRATION_DB")
-    if single:
-        return [Path(single)]
-    return [
-        f for f in DATA_DIR.iterdir()
-        if f.suffix == ".sqlite3" and f.is_file()
-    ]
-
-
-DB_FILES = _db_files()
+if __package__:
+    from .legacy_sqlite import migration_database, selected_database
+else:
+    from legacy_sqlite import migration_database, selected_database
 
 MISSING_COLUMNS = {
     "notes": "TEXT NOT NULL DEFAULT ''",
@@ -30,30 +17,16 @@ MISSING_COLUMNS = {
 
 
 def sync_client_schema(db_path: Path) -> None:
-    try:
-        conn = sqlite3.connect(str(db_path))
-        cursor = conn.cursor()
-        cursor.execute("PRAGMA table_info(clients)")
-        columns = {row[1] for row in cursor.fetchall()}
+    with migration_database(db_path) as db:
+        columns = {row[1] for row in db.execute("PRAGMA table_info(clients)")}
         for col_name, col_type in MISSING_COLUMNS.items():
             if col_name not in columns:
-                cursor.execute(
-                    f"ALTER TABLE clients ADD COLUMN {col_name} {col_type}"
-                )
-                conn.commit()
-                print(f"  Added {col_name} to {db_path.name}")
-        conn.close()
-        if all(c in columns for c in MISSING_COLUMNS):
-            pass
-    except Exception as exc:
-        print(f"  Skipped {db_path.name}: {exc}")
+                db.execute(f"ALTER TABLE clients ADD COLUMN {col_name} {col_type}")
 
 
 def main() -> None:
-    print("Syncing client table schema...")
-    for db_file in sorted(DB_FILES):
-        sync_client_schema(db_file)
-    print("Done.")
+    sync_client_schema(selected_database())
+    print("Колонки клиентов проверены.")
 
 
 if __name__ == "__main__":

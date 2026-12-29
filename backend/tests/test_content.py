@@ -3,7 +3,7 @@ Tests for the public content endpoints (GET/PUT /api/content).
 
 Covers:
 - Legacy stored format (hero.title as string + hero.titleHighlight)
-  is auto-migrated to the new {before, highlight, after} shape on read.
+  is returned in the new {before, highlight, after} shape without writes.
 - New-format rows pass through unchanged.
 - Missing row returns the default content.
 - PUT with new-format payload persists and round-trips.
@@ -12,24 +12,15 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import unittest
 import urllib.parse
-from pathlib import Path
-from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if (
-            name == "app"
-            or name.startswith(("app.", "backend.app."))
-            or name == "backend.app"
-            or name == "bot"
-        ):
-            del sys.modules[name]
+if __package__:
+    from .isolation import new_database_path, reset_app_modules
+else:
+    from isolation import new_database_path, reset_app_modules
 
 
 def build_init_data(telegram_id: str) -> str:
@@ -40,9 +31,7 @@ class ContentTests(unittest.TestCase):
     OWNER_TG_ID = "777901"
 
     def setUp(self) -> None:
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_content_{uuid4().hex}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -79,9 +68,10 @@ class ContentTests(unittest.TestCase):
             self.db_path.unlink()
 
     def _set_staff_telegram_ids(self) -> None:
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import StaffUser
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             owner = db.scalar(select(StaffUser).where(StaffUser.login == "owner"))
@@ -108,7 +98,7 @@ class ContentTests(unittest.TestCase):
         assert isinstance(payload["hero"]["title"], dict)
         assert "highlight" in payload["hero"]["title"]
 
-    def test_legacy_format_is_migrated_on_read(self) -> None:
+    def test_legacy_format_is_normalized_on_read(self) -> None:
         self._seed_content({
             "hero": {
                 "backgroundImage": "/hero-bg.jpg",
@@ -130,6 +120,32 @@ class ContentTests(unittest.TestCase):
         assert res.status_code == 200, res.text
         title = res.json()["hero"]["title"]
         assert title == {"before": "Ваш автомобиль заслуживает ", "highlight": "лучшего", "after": " ухода"}
+
+    def test_public_read_preserves_legacy_fields_and_invalid_settings(self) -> None:
+        from app.database import SessionLocal
+        from app.main import _get_content
+        from app.models import AppSetting
+
+        for value in (
+            {"hero": {"title": "Старый заголовок", "titleHighlight": "Старый"},
+             "works": [{"title": "Фотография", "image_url": "/api/uploads/test.jpg"}],
+             "unknownField": "сохранить"},
+            {"hero": {"title": "Заголовок", "titleHighlight": ["неверный тип"]}},
+            {"works": [{"image_url": "/api/uploads/test.jpg"}]},
+        ):
+            with self.subTest(value=value):
+                self._seed_content(value)
+                with SessionLocal() as db:
+                    row = db.get(AppSetting, "content")
+                    _get_content(db)
+                    assert row.value == value
+                    assert not db.dirty
+                response = self.client.get("/api/content")
+                assert response.status_code == 200
+                if "unknownField" in value:
+                    assert response.json()["works"][0]["image_url"] == "/api/uploads/test.jpg"
+                with SessionLocal() as db:
+                    assert db.get(AppSetting, "content").value == value
 
     def test_new_format_passes_through(self) -> None:
         self._seed_content({

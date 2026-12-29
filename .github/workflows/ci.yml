@@ -5,75 +5,161 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   backend:
-    name: Backend (pytest + ruff + audit)
+    name: Backend (SQLite + PostgreSQL)
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: crm_test
+          POSTGRES_PASSWORD: local_ci_only
+          POSTGRES_DB: crm_tests
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U crm_test -d crm_tests"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     defaults:
       run:
         working-directory: backend
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
-
       - name: Install dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install pytest httpx ruff pytest-cov pip-audit
-
-      - name: Ruff (critical errors only)
-        run: python -m ruff check app bot.py --select F821,F811,E9
-
-      - name: pip-audit (pinned requirements)
+          python -m pip install -r requirements.txt
+          python -m pip install pytest httpx2==2.18.4 ruff==0.16.1 mypy==2.3.1 pytest-cov pip-audit
+      - name: Lint server, migrations, tests and release tools
+        working-directory: .
+        run: python -m ruff check backend scripts/tunnel_watchdog.py scripts/generate_project_map.py scripts/tests desktop/build.py desktop/storage.py desktop/run_frozen.py audit/scripts crm_queue.py
+      - name: Check FastAPI and bot types
+        run: python -m mypy app bot.py
+      - name: Verify that test processes use disposable storage
+        run: python ../audit/scripts/check_test_isolation.py
+      - name: Verify response sizes and query counts with 10,000 historical rows per group
+        run: python ../audit/scripts/measure_crm.py
+      - name: Tests with coverage
+        env:
+          TEST_POSTGRES_URL: postgresql+psycopg://crm_test:local_ci_only@127.0.0.1:5432/crm_tests
+        run: python ../audit/scripts/check_backend_batches.py
+      - name: Audit production requirements
         run: python -m pip_audit -r requirements.txt
 
-      - name: Tests with coverage (fail under 70%)
-        run: python -m pytest tests -q --cov=app --cov-report=term-missing --cov-fail-under=70
-
-  frontend:
-    name: Frontend (test + build)
+  web:
+    name: CRM, training and landing pages
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: frontend
+    env:
+      VITE_API_BASE_URL: ""
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Install dependencies
-        run: npm ci --no-audit --no-fund
-
-      - name: Unit tests
-        run: npm run test
-
-      - name: Typecheck (non-blocking, debt paydown in progress)
-        run: npm run typecheck
-        continue-on-error: true
-
-      - name: Build
-        run: npm run build
-
-  contract:
-    name: Contract (API drift gate)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
+          cache-dependency-path: |
+            frontend/package-lock.json
+            training/frontend/package-lock.json
+            carwash/package-lock.json
+            Showcase/package-lock.json
+      - name: Check CRM
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm run lint
+          npm test
+          npm run build
+      - name: Build landing pages and training
+        run: |
+          for project in carwash Showcase training/frontend
+          do
+            npm --prefix "$project" ci --no-audit --no-fund
+            npm --prefix "$project" run build
+          done
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
-      - name: Route matrix + drift check
+          cache: pip
+      - name: Verify browser requests against the real API
         run: |
+          python -m pip install -r backend/requirements.txt httpx2==2.18.4 playwright==1.62.0
+          python -m playwright install --with-deps chromium
+          python audit/scripts/check_contact_flows.py
+          python audit/scripts/check_web_flows.py --engine=chromium
+          python audit/scripts/check_web_flows.py --engine=chromium --booking-matrix
+
+  contract:
+    name: Routes and Vercel deployment
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Route matrix and drift check
+        run: |
+          python -m unittest discover -s scripts/tests
           python audit/scripts/route_matrix.py
           python audit/scripts/check_api_drift.py
+      - name: Check the queue entrypoint and deployment settings
+        run: |
+          python -m pip install -r requirements.txt httpx2==2.18.4
+          python audit/scripts/check_deployment.py
+
+  desktop:
+    name: Windows desktop and tunnel
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            native/electron/package-lock.json
+            frontend/package-lock.json
+            scripts/tunnel/package-lock.json
+      - name: Check the tunnel client without opening a tunnel
+        working-directory: scripts/tunnel
+        run: |
+          npm ci --ignore-scripts --omit=dev
+          node --check client.mjs
+          node -e "const load = require('node:module').createRequire(require.resolve('tunnelmole')); require('node:assert').equal(load('toml').parse('x=123').x, 123)"
+      - name: Package locally without publishing
+        working-directory: native/electron
+        run: |
+          npm ci --no-audit --no-fund
+          npm run check
+          npm test
+          npm run build:unsigned
+
+  demo:
+    name: Figma demo
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.3
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: fa/pnpm-lock.yaml
+      - name: Build demo
+        working-directory: fa
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build

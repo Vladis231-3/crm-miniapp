@@ -1,8 +1,6 @@
-"""Vercel serverless entrypoint: all /api/* rewrites land here.
-
-Vercel forwards the original request path to this single ASGI app,
-so `destination: /api/index` (without $1) is intentional: FastAPI
-routes by the original URL, not by the rewritten file path.
+"""Vercel FastAPI entrypoint. The framework forwards the original request path.
+Static files are copied to .vercel/output/static/ by the build. Unknown frontend paths
+fall back to the bundled SPA through the FastAPI middleware.
 Booking notifications get a first attempt after commit, before the response.
 VERCEL disables the outbox thread. RUN_EMBEDDED_BOT=false disables polling.
 """

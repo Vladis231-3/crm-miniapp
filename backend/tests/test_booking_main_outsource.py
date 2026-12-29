@@ -4,27 +4,17 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import unittest
 import urllib.parse
-from datetime import datetime, timedelta
-from pathlib import Path
-from uuid import uuid4
+from datetime import timedelta
 
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if (
-            name == "app"
-            or name.startswith("app.")
-            or name == "backend.app"
-            or name.startswith("backend.app.")
-            or name == "bot"
-        ):
-            del sys.modules[name]
+if __package__:
+    from .isolation import branch_now, new_database_path, reset_app_modules
+else:
+    from isolation import branch_now, new_database_path, reset_app_modules
 
 
 def build_init_data(telegram_id: str) -> str:
@@ -37,9 +27,7 @@ class MainOutsourceTests(unittest.TestCase):
     OWNER_TG_ID = "777033"
 
     def setUp(self) -> None:
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_suite_{uuid4().hex}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -97,7 +85,7 @@ class MainOutsourceTests(unittest.TestCase):
 
     @staticmethod
     def active_date(offset: int = 1) -> str:
-        day = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=offset)
+        day = branch_now().replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=offset)
         if day.weekday() == 6:
             day += timedelta(days=1)
         return day.strftime("%d.%m.%Y")
@@ -201,6 +189,7 @@ class MainOutsourceTests(unittest.TestCase):
 
     def test_export_profit_excludes_outsource(self) -> None:
         from io import BytesIO
+
         from openpyxl import load_workbook
 
         day = self.active_date()
@@ -449,8 +438,8 @@ class MainOutsourceTests(unittest.TestCase):
 
     def test_report_respects_period(self) -> None:
         outsourcer = self.new_outsourcer()
-        far = (datetime.now() + timedelta(days=60)).strftime("%d.%m.%Y")
-        target = datetime.now() + timedelta(days=60)
+        far = (branch_now() + timedelta(days=60)).strftime("%d.%m.%Y")
+        target = branch_now() + timedelta(days=60)
         if target.weekday() == 6:
             far = (target + timedelta(days=1)).strftime("%d.%m.%Y")
         booking = self.create(outsourcer=outsourcer, date=far)
@@ -459,7 +448,7 @@ class MainOutsourceTests(unittest.TestCase):
             f"/api/owner/outsourcers/report?period=custom&date_from={far}&date_to={far}", headers=self.owner
         ).json()
         self.assertEqual(inside["totalPaid"], 16000)
-        today = datetime.now().strftime("%d.%m.%Y")
+        today = branch_now().strftime("%d.%m.%Y")
         outside = self.client.get(
             f"/api/owner/outsourcers/report?period=custom&date_from={today}&date_to={today}", headers=self.owner
         ).json()

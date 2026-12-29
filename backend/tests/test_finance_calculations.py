@@ -2,6 +2,7 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+
 from app.date_utils import parse_dmy, validate_range
 from app.finance import money, money_int, prorated_monthly_salary
 

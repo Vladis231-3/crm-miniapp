@@ -11,7 +11,6 @@ from sqlalchemy.orm import Session
 
 from ..audit_log import log_action
 from ..database import get_db
-from ..models import AppSetting, Notification, Service, StaffUser
 from ..main import (
     _TEXT_REPAIR_TARGETS,
     _debug_owner_session,
@@ -19,8 +18,9 @@ from ..main import (
     _repair_text_value,
     _sanitize_notification_message,
 )
+from ..models import AppSetting, Notification, Service, StaffUser
 
-router = APIRouter()
+router: APIRouter = APIRouter()
 
 @router.get("/api/debug/db")
 def debug_db(
@@ -50,8 +50,6 @@ def debug_db(
         db.commit()
         return {"ok": True, "staff": staff, "services": services}
     except Exception as e:
-        import traceback
-
         logger = __import__("logging").getLogger(__name__)
         logger.exception("debug.db failed")
         # P1: стек наружу не отдаём даже владельцу — только короткий текст в лог.

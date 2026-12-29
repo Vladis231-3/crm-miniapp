@@ -1,18 +1,17 @@
-"""Тестовые сообщения не должны покидать процесс даже без WEBAPP_URL."""
-
-from urllib import request
-from urllib.parse import urlsplit
+"""Настройки pytest. Изоляцию каталогов и подключений разделяем с unittest."""
+from pathlib import Path
 
 import pytest
 
+from .isolation import TEST_DATA_DIR, isolated_test_environment
+
+
+@pytest.fixture(scope="session")
+def isolated_data_dir() -> Path:
+    return TEST_DATA_DIR
+
 
 @pytest.fixture(autouse=True)
-def block_live_telegram(monkeypatch):
-    original = request.urlopen
-
-    def offline_telegram(url, *args, **kwargs):
-        if urlsplit(getattr(url, "full_url", url)).hostname == "api.telegram.org":
-            raise OSError("Mock Telegram before sending in tests")
-        return original(url, *args, **kwargs)
-
-    monkeypatch.setattr(request, "urlopen", offline_telegram)
+def isolate_test():
+    with isolated_test_environment():
+        yield

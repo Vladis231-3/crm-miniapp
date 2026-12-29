@@ -17,26 +17,17 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import unittest
 import urllib.parse
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if (
-            name == "app"
-            or name.startswith("app.")
-            or name == "backend.app"
-            or name.startswith("backend.app.")
-            or name == "bot"
-        ):
-            del sys.modules[name]
+if __package__:
+    from .isolation import new_database_path, reset_app_modules
+else:
+    from isolation import new_database_path, reset_app_modules
 
 
 def build_init_data(telegram_id: str) -> str:
@@ -51,9 +42,7 @@ class MoneyFixTestBase(unittest.TestCase):
     OWNER_TG_ID = "777002"
 
     def setUp(self) -> None:
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_money_{uuid4().hex}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -98,9 +87,10 @@ class MoneyFixTestBase(unittest.TestCase):
             self.db_path.unlink()
 
     def _set_staff_telegram_ids(self) -> None:
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import StaffUser
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             ivan = db.scalar(select(StaffUser).where(StaffUser.login == "ivan"))
@@ -119,7 +109,7 @@ class MoneyFixTestBase(unittest.TestCase):
     def _today() -> str:
         # День, когда студия открыта: сид держит воскресенье неактивным,
         # иначе тесты падают только по воскресеньям.
-        candidate = datetime.now(timezone.utc)
+        candidate = datetime.now(UTC)
         while candidate.weekday() == 6:
             candidate += timedelta(days=1)
         return candidate.strftime("%d.%m.%Y")
@@ -186,18 +176,19 @@ class PayrollAmountValidationTest(MoneyFixTestBase):
         # Starlette парсит NaN-литерал в float('nan'); pydantic должен отклонить.
         response = self.client.post(
             "/api/payroll/entries",
-            headers=self._auth_headers(self.owner_token),
-            data=json.dumps(
+            headers=self._auth_headers(self.owner_token) | {"Content-Type": "application/json"},
+            content=json.dumps(
                 {"workerId": "w1", "kind": "bonus", "amount": float("nan"), "note": ""}
             ),
         )
         self.assertEqual(response.status_code, 422, response.text)
+        self.assertIn(["body", "amount"], [err["loc"] for err in response.json()["detail"]])
 
     def test_infinite_amount_rejected_with_422(self) -> None:
         response = self.client.post(
             "/api/payroll/entries",
-            headers=self._auth_headers(self.owner_token),
-            data=json.dumps(
+            headers=self._auth_headers(self.owner_token) | {"Content-Type": "application/json"},
+            content=json.dumps(
                 {
                     "workerId": "w1",
                     "kind": "advance",
@@ -207,6 +198,7 @@ class PayrollAmountValidationTest(MoneyFixTestBase):
             ),
         )
         self.assertEqual(response.status_code, 422, response.text)
+        self.assertIn(["body", "amount"], [err["loc"] for err in response.json()["detail"]])
 
     def test_negative_override_earned_rejected_with_422(self) -> None:
         booking_id = self._create_completed_booking(
@@ -214,9 +206,10 @@ class PayrollAmountValidationTest(MoneyFixTestBase):
             workers=[{"workerId": "w1", "workerName": "Иван", "percent": 30}],
         )
 
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import BookingWorker
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             link_id = db.scalar(
@@ -251,9 +244,10 @@ class PiggyWithdrawLinkTest(MoneyFixTestBase):
         )
         self.assertEqual(withdraw_response.status_code, 200, withdraw_response.text)
 
+        from sqlalchemy import func, select
+
         from app.database import SessionLocal
         from app.models import Expense, PiggyBankTransaction
-        from sqlalchemy import func, select
 
         with SessionLocal() as db:
             expense = db.scalar(
@@ -312,9 +306,10 @@ class PiggyWithdrawLinkTest(MoneyFixTestBase):
         )
         self.assertEqual(patch_response.status_code, 200, patch_response.text)
 
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import PiggyBankTransaction
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             mirror = db.scalar(
@@ -437,9 +432,10 @@ class PaySalaryIdempotencyTest(MoneyFixTestBase):
 
         self.assertEqual(first["payoutId"], second["payoutId"])
 
+        from sqlalchemy import func, select
+
         from app.database import SessionLocal
         from app.models import Expense, PayrollEntry
-        from sqlalchemy import func, select
 
         with SessionLocal() as db:
             payouts = db.scalar(
@@ -458,9 +454,10 @@ class PaySalaryIdempotencyTest(MoneyFixTestBase):
         second = self._pay("req-key-b")
         self.assertNotEqual(first["payoutId"], second["payoutId"])
 
+        from sqlalchemy import func, select
+
         from app.database import SessionLocal
         from app.models import PayrollEntry
-        from sqlalchemy import func, select
 
         with SessionLocal() as db:
             payouts = db.scalar(
@@ -487,9 +484,10 @@ class PayoutViaEntriesCreatesExpenseTest(MoneyFixTestBase):
         )
         self.assertEqual(response.status_code, 200, response.text)
 
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import Expense, PayrollEntry
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             entry = db.scalar(
@@ -519,9 +517,10 @@ class ReverseBudgetSyncTest(MoneyFixTestBase):
         )
         self.assertEqual(create_response.status_code, 200, create_response.text)
 
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import Expense
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             expense = db.scalar(
@@ -561,9 +560,10 @@ class ReverseBudgetSyncTest(MoneyFixTestBase):
         )
         self.assertEqual(create_response.status_code, 200, create_response.text)
 
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import Income
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             income = db.scalar(
@@ -604,9 +604,10 @@ class EditAdjustmentBudgetSyncTest(MoneyFixTestBase):
         )
         self.assertEqual(create_response.status_code, 200, create_response.text)
 
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import PayrollEntry
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             entry = db.scalar(
@@ -619,9 +620,10 @@ class EditAdjustmentBudgetSyncTest(MoneyFixTestBase):
             return entry.id
 
     def assert_budget(self, *, expenses: int, incomes: int) -> None:
+        from sqlalchemy import func, select
+
         from app.database import SessionLocal
         from app.models import Expense, Income
-        from sqlalchemy import func, select
 
         with SessionLocal() as db:
             exp_count = db.scalar(
@@ -673,6 +675,8 @@ class ComplaintPostingsConsistencyTest(MoneyFixTestBase):
     """T7: проводки копилки и долей владельцев учитывают жалобы так же, как расчётка."""
 
     def test_postings_match_complaint_adjusted_split(self) -> None:
+        from sqlalchemy import func, select
+
         from app.database import SessionLocal
         from app.models import (
             OwnerProfitShare,
@@ -681,7 +685,6 @@ class ComplaintPostingsConsistencyTest(MoneyFixTestBase):
             Service,
             StaffUser,
         )
-        from sqlalchemy import func, select
 
         # Сервисный режим: мастер 40%, копилка 24%
         with SessionLocal() as db:
@@ -709,8 +712,8 @@ class ComplaintPostingsConsistencyTest(MoneyFixTestBase):
                         reason="тест",
                         amount=0,
                         score=5,
-                        active_until=datetime.now(timezone.utc) + timedelta(days=7),
-                        created_at=datetime.now(timezone.utc) - timedelta(hours=1),
+                        active_until=datetime.now(UTC) + timedelta(days=7),
+                        created_at=datetime.now(UTC) - timedelta(hours=1),
                     )
                 )
             db.commit()
@@ -812,9 +815,10 @@ class PayrollEntriesIdempotencyTest(MoneyFixTestBase):
         # Ответ — WorkerPayload одного и того же мастера.
         self.assertEqual(first["id"], second["id"])
 
+        from sqlalchemy import func, select
+
         from app.database import SessionLocal
         from app.models import Expense, PayrollEntry
-        from sqlalchemy import func, select
 
         with SessionLocal() as db:
             bonuses = db.scalar(
@@ -832,9 +836,10 @@ class PayrollEntriesIdempotencyTest(MoneyFixTestBase):
         self._create("entry-key-a")
         self._create("entry-key-b")
 
+        from sqlalchemy import func, select
+
         from app.database import SessionLocal
         from app.models import PayrollEntry
-        from sqlalchemy import func, select
 
         with SessionLocal() as db:
             bonuses = db.scalar(
@@ -884,9 +889,10 @@ class OwnerPaySalaryIdempotencyTest(MoneyFixTestBase):
         )
         self.assertEqual(complete_response.status_code, 200, complete_response.text)
 
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import OwnerProfitShare
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             share = db.scalar(
@@ -916,9 +922,10 @@ class OwnerPaySalaryIdempotencyTest(MoneyFixTestBase):
 
         self.assertEqual(first["payoutId"], second["payoutId"])
 
+        from sqlalchemy import func, select
+
         from app.database import SessionLocal
         from app.models import PayrollEntry
-        from sqlalchemy import func, select
 
         with SessionLocal() as db:
             payouts = db.scalar(

@@ -88,7 +88,7 @@ function ImageUploader({ current, onUpload, label, glass, sub }: { current: stri
   );
 }
 
-export function ContentEditor({ initialContent, onSave, glass, inputCls, sub, primary, isDark }: ContentEditorProps) {
+export function ContentEditor({ initialContent, onSave, glass, inputCls, sub, primary }: ContentEditorProps) {
   const [tab, setTab] = useState<EditorTab>('hero');
   const [content, setContent] = useState<ContentData>(initialContent);
   const [saving, setSaving] = useState(false);

@@ -1,0 +1,11 @@
+{
+  "name": "atmosfera-tunnel",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "tunnelmole": "2.4.4"
+  },
+  "overrides": {
+    "toml": "npm:smol-toml@1.9.1"
+  }
+}

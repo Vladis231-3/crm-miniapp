@@ -1,112 +1,39 @@
-const { app, BrowserWindow, shell } = require('electron');
-const { spawn } = require('child_process');
-const path = require('path');
-const net = require('net');
+'use strict';
+
+const { app, BrowserWindow, dialog, shell } = require('electron');
+const { existsSync } = require('node:fs');
+const path = require('node:path');
+const { readBuild, startBackend } = require('./backend-process');
 const { createUrlPolicy } = require('./url-policy');
 
-const PORT = 8000;
-const BACKEND_URL = `http://127.0.0.1:${PORT}`;
-const urlPolicy = createUrlPolicy(PORT);
-
-let backendProcess = null;
+let backend = null;
 let mainWindow = null;
-let bootTimedOut = false;
+let quitting = false;
 
-// В собранном (packaged) приложении extraResources кладёт собранный
-// PyInstaller-бэкенд в resources/backend. В dev (npm start) — берём из
-// desktop/build рядом с корнем проекта.
-function resolveBackendDir() {
-  if (app.isPackaged) {
-    return path.join(process.resourcesPath, 'backend');
+function backendOptions() {
+  const desktop = path.resolve(__dirname, '..', '..', '..', 'desktop');
+  const directory = app.isPackaged
+    ? path.join(process.resourcesPath, 'backend')
+    : path.join(desktop, 'dist', 'atmosfera-backend');
+  const executable = path.join(directory, 'atmosfera-backend.exe');
+  const build = readBuild(directory);
+  if (build.version !== app.getVersion()) throw new Error('Версии клиента и сервера CRM не совпадают.');
+  const env = { ...process.env };
+  if (!env.ATMOSFERA_DESKTOP_ROOT && !env.PORTABLE_EXECUTABLE_DIR && !env.PORTABLE_EXECUTABLE_FILE) {
+    // Сохраняем старое расположение при обновлении локальной разработки.
+    const legacy = path.join(desktop, 'build', 'atmosfera-backend');
+    const hasOldData = existsSync(path.join(legacy, 'data')) || existsSync(path.join(legacy, '.env'));
+    env.ATMOSFERA_DESKTOP_ROOT = app.isPackaged ? directory : hasOldData ? legacy : desktop;
   }
-  // dev-режим: <project>/desktop/build/atmosfera-backend
-  const projectRoot = path.resolve(__dirname, '..', '..', '..');
-  return path.join(projectRoot, 'desktop', 'build', 'atmosfera-backend');
+  return { executable, directory, build, env, onExit(code) {
+    if (quitting) return;
+    dialog.showErrorBox('Atmosfera CRM', `Локальный сервер остановлен (код ${code}). Перезапустите приложение.`);
+    app.quit();
+  } };
 }
 
-function backendExeName() {
-  return process.platform === 'win32' ? 'atmosfera-backend.exe' : 'atmosfera-backend';
-}
-
-function waitForPort(port, timeout = 60000) {
-  return new Promise((resolve, reject) => {
-    const start = Date.now();
-    function check() {
-      if (Date.now() - start > timeout) {
-        reject(new Error('Бэкенд не запустился за отведённое время'));
-        return;
-      }
-      const sock = new net.Socket();
-      sock.once('connect', () => {
-        sock.destroy();
-        resolve();
-      });
-      sock.once('error', () => {
-        sock.destroy();
-        setTimeout(check, 500);
-      });
-      sock.connect(port, '127.0.0.1');
-    }
-    check();
-  });
-}
-
-// Надёжно завершаем дерево процессов бэкенда (PyInstaller onedir порождает
-// дочерний процесс; обычный kill() оставляет его висеть).
-function killBackendTree() {
-  if (!backendProcess || backendProcess.killed) {
-    backendProcess = null;
-    return;
-  }
-  try {
-    // taskkill /T убивает и дочерние процессы. Используем PID, не имя exe,
-    // чтобы не задеть другие копии CRM.
-    if (process.platform === 'win32') {
-      spawn('taskkill', ['/F', '/T', '/PID', String(backendProcess.pid)], {
-        windowsHide: true,
-        stdio: 'ignore',
-      });
-    }
-  } catch (_) {
-    /* best effort */
-  }
-  try {
-    backendProcess.kill();
-  } catch (_) {
-    /* best effort */
-  }
-  backendProcess = null;
-}
-
-function startBackend() {
-  const backendDir = resolveBackendDir();
-  const exe = path.join(backendDir, backendExeName());
-  console.log(`Starting backend: ${exe}`);
-
-  backendProcess = spawn(exe, [], {
-    cwd: backendDir,
-    windowsHide: false, // консоль бэкенда полезна при отладке
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
-
-  // Закрываем stdin сразу — PyInstaller-бэкенд на Windows виснет на startup,
-  // если stdin-pipe остаётся открытым (ждёт ввода). EOF позволяет uvicorn
-  // продолжить запуск.
-  backendProcess.stdin.end();
-
-  backendProcess.stdout.on('data', (data) => {
-    console.log(`[backend] ${data.toString().trim()}`);
-  });
-  backendProcess.stderr.on('data', (data) => {
-    console.error(`[backend:err] ${data.toString().trim()}`);
-  });
-  backendProcess.on('close', (code) => {
-    console.log(`Backend exited with code ${code}`);
-    backendProcess = null;
-  });
-}
-
-function createWindow() {
+async function createWindow(port) {
+  const urlPolicy = createUrlPolicy(port);
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 860,
@@ -121,7 +48,7 @@ function createWindow() {
     },
   });
 
-  mainWindow.loadURL(BACKEND_URL);
+
 
   // Popups never get an Electron renderer. Safe external links go to the OS.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -154,47 +81,29 @@ function createWindow() {
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
+  await mainWindow.loadURL(`http://127.0.0.1:${port}/`);
 }
 
-app.on('ready', async () => {
-  startBackend();
-
+app.whenReady().then(async () => {
   try {
-    console.log('Waiting for backend...');
-    await waitForPort(PORT);
-    console.log('Backend is ready!');
-  } catch (err) {
-    console.error(err.message);
-    bootTimedOut = true;
-  }
-
-  createWindow();
-
-  // Если бэкенд ещё не успел подняться — показываем заглушку и ретраим.
-  if (bootTimedOut) {
-    mainWindow.loadURL(
-      'data:text/html;charset=utf-8,' +
-        encodeURIComponent(
-          '<html><body style="font-family:sans-serif;padding:40px">' +
-            '<h2>Запуск Atmosfera CRM…</h2>' +
-            '<p>Сервер ещё поднимается. Окно обновится автоматически.</p></body></html>'
-        )
-    );
-    waitForPort(PORT, 120000)
-      .then(() => mainWindow && mainWindow.loadURL(BACKEND_URL))
-      .catch(() => console.error('Бэкенд так и не поднялся'));
+    backend = startBackend(backendOptions());
+    const port = await backend.ready;
+    if (!quitting) await createWindow(port);
+  } catch (error) {
+    if (!quitting) dialog.showErrorBox('Не удалось открыть Atmosfera CRM', error.message);
+    app.quit();
   }
 });
 
-app.on('window-all-closed', () => {
-  killBackendTree();
-  app.quit();
-});
+app.on('window-all-closed', () => app.quit());
 
-app.on('before-quit', () => {
-  killBackendTree();
-});
-
-process.on('exit', () => {
-  killBackendTree();
+app.on('before-quit', event => {
+  if (!backend) return;
+  event.preventDefault();
+  if (quitting) return;
+  quitting = true;
+  backend.stop().finally(() => {
+    backend = null;
+    app.quit();
+  });
 });

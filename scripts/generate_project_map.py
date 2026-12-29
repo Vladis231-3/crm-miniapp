@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """PROJECT_MAP.md — автогенератор карты проекта.
 
 Режимы:
@@ -14,12 +13,13 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import os
 import re
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -31,27 +31,27 @@ EXCLUDE_DIRS = {
     ".git", ".codex", ".kiro", ".mimocode", ".opencode", ".vscode",
     ".vercel", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache",
     "node_modules", "dist", "build", "out", ".venv", "venv", "env",
-    "runtime", "uploads", "assets",
+    "runtime", "uploads", "assets", ".backups", ".skill-staging", ".mcacp", ".postman",
+    "_backup", "showreel", ".cache", "coverage", "htmlcov",
 }
 # поддеревья, которые отбрасываются целиком (результаты сборки, БД, логи)
-EXCLUDE_SUBTREE_PREFIXES = ("backend/data", "data", "desktop/build", "portable")
+EXCLUDE_SUBTREE_PREFIXES = (
+    "backend/data", "data", "desktop/build", "portable/app", "portable/data",
+    "training/backend", "audit/reports",
+)
 EXCLUDE_EXT = {
     ".pyc", ".pyo", ".sqlite3", ".sqlite3-shm", ".sqlite3-wal", ".db",
     ".log", ".exe", ".ico", ".png", ".jpg", ".jpeg", ".gif", ".webp",
     ".svg", ".woff", ".woff2", ".ttf", ".eot", ".map", ".tgz", ".pdf",
     ".xlsx", ".xls", ".zip", ".7z", ".dll", ".pdb", ".bak",
+    ".sqlite", ".sqlite-wal", ".sqlite-shm", ".pem", ".key", ".dump", ".lock", ".status",
 }
 EXCLUDE_FILES = {"package-lock.json", "pnpm-lock.yaml", "yarn.lock", ".env", ".env.bak", "PROJECT_MAP.md"}
-EXCLUDE_PREFIXES = ("_distill_", "__dream_")
+EXCLUDE_PREFIXES = ("_distill_", "__dream_", ".coverage", "diag_", ".npmrc", ".pypirc")
+ROOT_LOCAL = ("piggy_", "piggy-", "task.id")
 SCAN_EXTS = {".py", ".ts", ".tsx", ".js", ".mjs", ".cjs"}
-MAX_PER_FILE = 200
-MAX_PER_FILE_ROUTES = 250
 
-# ---- регулярные выражения для извлечения сигнатур ----
-ROUTE_RE = re.compile(r"^@(?:app|router)\.(get|post|put|delete|patch|api_route|websocket)\(")
-STR_RE = re.compile(r"[\"']([^\"']+)[\"']")
-DEF_RE = re.compile(r"^(async def|def) (\w+)\(")
-CLASS_RE = re.compile(r"^class (\w+)")
+ROUTE_METHODS = {"get", "post", "put", "delete", "patch", "api_route", "websocket"}
 TS_PATTERNS = [
     re.compile(r"^export default (?:async )?function (\w+)"),
     re.compile(r"^export (?:async )?function (\w+)"),
@@ -87,7 +87,14 @@ def collect_files() -> list[Path]:
                 continue
             if fname in EXCLUDE_FILES:
                 continue
-            if fname.startswith(EXCLUDE_PREFIXES):
+            normalized = fname.lower()
+            if normalized.startswith(EXCLUDE_PREFIXES) or ".bak." in normalized:
+                continue
+            if len(rel.parts) == 1 and normalized.startswith(ROOT_LOCAL):
+                continue
+            if normalized.startswith(".env") and normalized != ".env.example":
+                continue
+            if (ROOT / rel).is_symlink():
                 continue
             if rel.suffix.lower() in EXCLUDE_EXT:
                 continue
@@ -148,7 +155,7 @@ def snapshot(files: list[Path]) -> str:
     for rel in files:
         try:
             st = (ROOT / rel).stat()
-            h.update(f"{rel.as_posix()}|{st.st_size}|{st.st_mtime_ns}\n".encode("utf-8"))
+            h.update(f"{rel.as_posix()}|{st.st_size}|{st.st_mtime_ns}\n".encode())
         except OSError:
             pass
     return h.hexdigest()
@@ -157,106 +164,61 @@ def snapshot(files: list[Path]) -> str:
 # --------------------------------------------------------------------------
 # извлечение сигнатур из Python
 # --------------------------------------------------------------------------
-def _join_signature(lines: list[str], idx: int) -> str:
-    parts = [lines[idx - 1].strip()]
-    base_indent = len(lines[idx - 1]) - len(lines[idx - 1].lstrip())
-    j = idx
-    while j < len(lines):
-        ln = lines[j]
-        if ln.strip() == "":
-            j += 1
-            continue
-        indent = len(ln) - len(ln.lstrip())
-        if indent <= base_indent:
-            break
-        parts.append(ln.strip())
-        stripped = ln.rstrip()
-        if stripped.endswith("):"):
-            break
-        if re.search(r"\)\s*->", stripped):
-            if j + 1 < len(lines) and lines[j + 1].strip().startswith("->"):
-                parts.append(lines[j + 1].strip())
-            break
-        j += 1
-        if j - idx > 14:
-            parts.append("\u2026")
-            break
-    text = re.sub(r"\s+", " ", " ".join(parts))
-    return text[:180]
+def _route(decorator: ast.expr, handler: str) -> str | None:
+    if not isinstance(decorator, ast.Call) or not isinstance(decorator.func, ast.Attribute):
+        return None
+    target = decorator.func
+    if not isinstance(target.value, ast.Name) or target.value.id not in {"app", "router"}:
+        return None
+    if target.attr not in ROUTE_METHODS:
+        return None
+    path = decorator.args[0] if decorator.args else next(
+        (kw.value for kw in decorator.keywords if kw.arg == "path"), None
+    )
+    if isinstance(path, ast.Constant) and isinstance(path.value, str):
+        label = path.value
+    else:
+        label = ast.unparse(path) if path is not None else "?"
+    return f"`{target.attr.upper()} {label}` -> `{handler}` (декоратор: стр. {decorator.lineno})"
 
 
-def _class_label(lines: list[str], idx: int) -> str:
-    line = lines[idx - 1]
-    text = line.strip()
-    if not text.rstrip().endswith("(") and "(" in text:
-        return re.sub(r"\s+", " ", text)[:120]
-    parts = [text]
-    j = idx
-    while j < len(lines):
-        ln = lines[j].strip()
-        if not ln:
-            j += 1
-            continue
-        parts.append(ln)
-        if ln.rstrip().endswith("):") or ln.endswith(")"):
-            break
-        j += 1
-        if j - idx > 8:
-            parts.append("\u2026")
-            break
-    return re.sub(r"\s+", " ", " ".join(parts))[:120]
+def _signature(node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> str:
+    params = getattr(node, "type_params", ())
+    if params:
+        name += "[" + ", ".join(ast.unparse(p) for p in params) + "]"
+    if isinstance(node, ast.ClassDef):
+        bases = ", ".join(ast.unparse(b) for b in [*node.bases, *node.keywords])
+        return f"class {name}({bases}):" if bases else f"class {name}:"
+    prefix = "async def" if isinstance(node, ast.AsyncFunctionDef) else "def"
+    result = f" -> {ast.unparse(node.returns)}" if node.returns else ""
+    return f"{prefix} {name}({ast.unparse(node.args)}){result}:"
 
 
-def extract_python(rel: Path):
-    """Возвращает (routes, defs) — списки строк карты."""
-    text = (ROOT / rel).read_text(encoding="utf-8", errors="replace")
-    lines = text.splitlines()
+def extract_python(rel: Path) -> tuple[list[str], list[str]]:
+    """Индексируем объявления, не выполняя код и не включая тела функций."""
+    try:
+        tree = ast.parse((ROOT / rel).read_text(encoding="utf-8-sig"), filename=rel.as_posix())
+    except SyntaxError as exc:
+        # Watcher может застать файл посреди редактирования.
+        return [], [f"Не удалось разобрать Python (стр. {exc.lineno or 1})."]
+    except UnicodeError:
+        return [], ["Не удалось прочитать Python в UTF-8."]
     routes: list[str] = []
-    defs: list[str] = []
-    current_class = None
-    class_indent = -1
-    pending = None  # [METHOD, строка_декоратора, path]
-    for i, line in enumerate(lines, 1):
-        stripped = line.strip()
-        if pending is not None:
-            if pending[2] is None:
-                m = STR_RE.search(line)
-                if m and not stripped.startswith("@"):
-                    pending[2] = m.group(1)
-            m = DEF_RE.match(stripped)
-            if m:
-                routes.append(
-                    f"`{pending[0]} {pending[2] or '?'}` -> `{m.group(2)}` (декоратор: стр. {pending[1]})"
-                )
-                pending = None
-                continue
-            if i - pending[1] > 25:
-                pending = None
-        if pending is None:
-            m = ROUTE_RE.match(stripped)
-            if m:
-                sm = STR_RE.search(stripped)
-                paren = stripped.find("(")
-                first_arg = ""
-                if paren >= 0:
-                    first_arg = stripped[paren + 1:].split(",", 1)[0].strip().strip(")")
-                pending = [m.group(1).upper(), i, sm.group(1) if sm else (first_arg or None)]
-                continue
-        m = CLASS_RE.match(stripped)
-        if m:
-            current_class = m.group(1)
-            class_indent = len(line) - len(line.lstrip())
-            defs.append(f"`{_class_label(lines, i)}` (стр. {i})")
-            continue
-        m = DEF_RE.match(stripped)
-        if m:
-            indent = len(line) - len(line.lstrip())
-            name = m.group(2)
-            sig = _join_signature(lines, i)
-            label = f"{current_class}.{name}" if current_class and indent > class_indent else name
-            defs.append(f"`{label}{sig}` (стр. {i})")
-            continue
-    return routes, defs
+    definitions: list[str] = []
+    parents: list[ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef] = []
+    nodes = (n for n in ast.walk(tree) if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)))
+    for node in sorted(nodes, key=lambda n: n.lineno):
+        while parents and (parents[-1].end_lineno or 0) < node.lineno:
+            parents.pop()
+        parents.append(node)
+        name = ".".join(parent.name for parent in parents)
+        if not isinstance(node, ast.ClassDef):
+            for entry in node.decorator_list:
+                if route := _route(entry, name):
+                    routes.append(route)
+        signature = _signature(node, name).replace("`", r"\x60")
+        definitions.append(f"`{signature}` (стр. {node.lineno})")
+    return routes, definitions
 
 
 # --------------------------------------------------------------------------
@@ -274,8 +236,6 @@ def extract_ts(rel: Path) -> list[str]:
                 name = m.group(1)
                 entries.append(f"`{name}` (стр. {i})" + ("" if exported else " — локальный"))
                 break
-        if len(entries) >= MAX_PER_FILE:
-            break
     return entries
 
 
@@ -308,7 +268,7 @@ def render_tree_lines(node: dict, prefix: str = "") -> list[str]:
             if k == "ui" and all(v is None for v in child.values()):
                 lines.append(
                     prefix + ("    " if last else "\u2502   ")
-                    + "\u2514\u2500\u2500 (%d shadcn/ui-файлов \u2014 не индексируются)" % _count_files(child)
+                    + f"\u2514\u2500\u2500 ({_count_files(child)} shadcn/ui-файлов \u2014 не индексируются)"
                 )
             else:
                 lines.extend(render_tree_lines(child, prefix + ("    " if last else "\u2502   ")))
@@ -319,13 +279,15 @@ def render_tree_lines(node: dict, prefix: str = "") -> list[str]:
 # секции карты
 # --------------------------------------------------------------------------
 def render_mermaid() -> list[str]:
-    has = lambda d: (ROOT / d).is_dir()  # noqa: E731
+    def has(folder: str) -> bool:
+        return (ROOT / folder).is_dir()
+
     out = ["graph TD"]
-    out.append('    BE["backend/ \u2014 FastAPI + SQLAlchemy"] --> DB[("SQLite: backend/data/crm.sqlite3")]')
+    out.append('    BE["backend/ \u2014 FastAPI + SQLAlchemy"] --> DB[("PostgreSQL / SQLite")]')
     if has("backend"):
         out.append('    BOT["backend/bot.py \u2014 Telegram polling-бот"] --> DB')
     if has("frontend"):
-        out.append('    FE["frontend/ \u2014 CRM-минапп (React/Vite): admin/owner/worker/client"] -->|HTTP /api| BE')
+        out.append('    FE["frontend/ \u2014 CRM-минапп (React/Vite): admin/owner/worker/client/accountant"] -->|HTTP /api| BE')
     if has("carwash"):
         out.append('    CWS["carwash/ \u2014 лендинг автомойки (React)"] -->|HTTP| BE')
     if has("Showcase"):
@@ -333,7 +295,9 @@ def render_mermaid() -> list[str]:
     if has("api"):
         out.append('    API["api/ \u2014 Vercel serverless (api/index.py)"] --> BE')
     if has("native"):
-        out.append('    EL["native/electron/ \u2014 Windows-десктоп (Electron)"] -->|HTTPS| BE')
+        out.append('    EL["native/electron/ — Windows-десктоп (Electron)"] -->|HTTP 127.0.0.1| BE')
+    if (ROOT / "crm_queue.py").is_file():
+        out.append('    QUEUE["crm_queue.py — Vercel Queues"] --> BE')
     return out
 
 
@@ -344,7 +308,9 @@ def _file_lines(rel: Path) -> int:
         return 0
 
 
-def _section_for_files(files: list[Path], title: str) -> list[str]:
+def _section_for_files(
+    files: list[Path], title: str, *, indexed: dict[Path, tuple[list[str], list[str]]] | None = None,
+) -> list[str]:
     if not files:
         return []
     out = [f"## {title}", ""]
@@ -355,23 +321,19 @@ def _section_for_files(files: list[Path], title: str) -> list[str]:
         nl = _file_lines(rel)
         out.append(f"### {rels} ({nl} строк)")
         if rel.suffix == ".py":
-            routes, defs = extract_python(rel)
+            routes, defs = indexed[rel] if indexed and rel in indexed else extract_python(rel)
             if routes:
                 out.append("")
                 out.append(f"Роуты ({len(routes)}):")
                 out.append("")
                 out.append("```")
-                out.extend(f"  {r}" for r in routes[:MAX_PER_FILE_ROUTES])
-                if len(routes) > MAX_PER_FILE_ROUTES:
-                    out.append(f"  ...ещё {len(routes) - MAX_PER_FILE_ROUTES}")
+                out.extend(f"  {r}" for r in routes)
                 out.append("```")
             if defs:
                 out.append("")
                 out.append(f"Классы и функции ({len(defs)}):")
                 out.append("")
-                out.extend(f"- {d}" for d in defs[:MAX_PER_FILE])
-                if len(defs) > MAX_PER_FILE:
-                    out.append(f"- ...ещё {len(defs) - MAX_PER_FILE}")
+                out.extend(f"- {d}" for d in defs)
         elif rel.suffix in {".ts", ".tsx", ".js", ".mjs", ".cjs"}:
             entries = extract_ts(rel)
             if entries:
@@ -391,7 +353,7 @@ def render_map(files: list[Path]) -> str:
     lines: list[str] = []
     lines.append("# PROJECT_MAP \u2014 карта проекта")
     lines.append("")
-    lines.append(f"> Автосгенерировано {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}. **НЕ РЕДАКТИРОВАТЬ ВРУЧНУЮ.**")
+    lines.append(f"> Автосгенерировано {datetime.now(UTC).strftime('%Y-%m-%d %H:%M UTC')}. **НЕ РЕДАКТИРОВАТЬ ВРУЧНУЮ.**")
     lines.append("")
     lines.append("**Обновление:**")
     lines.append("")
@@ -403,7 +365,13 @@ def render_map(files: list[Path]) -> str:
     lines.append("")
     lines.append("## Статистика")
     lines.append("")
+    backend_index = {
+        f: extract_python(f)
+        for f in scan_files if f.parts[:2] == ("backend", "app") and f.suffix == ".py"
+    }
+    api_count = sum(len(routes) for routes, _ in backend_index.values())
     lines.append(f"- Файлов кода: **{len(scan_files)}**")
+    lines.append(f"- Декораторов FastAPI: **{api_count}**")
     lines.append(f"- Строк кода: **{total_lines:,}**".replace(",", " "))
     if by_ext:
         lines.append("- По расширениям: " + ", ".join(f"`{k}`: {v}" for k, v in sorted(by_ext.items())))
@@ -422,21 +390,27 @@ def render_map(files: list[Path]) -> str:
     lines.append("```")
     lines.append("")
 
-    backend = [f for f in scan_files if f.parts[:1] == ("backend",) and "data" not in f.parts[:2] and "/data" not in f.as_posix()]
+    backend = [f for f in scan_files if f.parts[:1] == ("backend",)]
     frontend = [f for f in scan_files if f.parts[:2] == ("frontend", "src") and f.suffix in {".ts", ".tsx"}]
     carwash = [f for f in scan_files if f.parts[:2] == ("carwash", "src") and f.suffix in {".ts", ".tsx"}]
     showcase = [f for f in scan_files if f.parts[:2] == ("Showcase", "src") and f.suffix in {".ts", ".tsx"}]
     api_files = [f for f in scan_files if f.parts[:1] == ("api",)]
     electron = [f for f in scan_files if f.parts[:2] == ("native", "electron")]
-    scripts_list = [f for f in scan_files if f.parts[:1] == ("scripts",)]
+    desktop = [f for f in scan_files if f.parts[:1] == ("desktop",)]
+    training = [f for f in scan_files if f.parts[:3] == ("training", "frontend", "src")]
+    demo = [f for f in scan_files if f.parts[:2] == ("fa", "src")]
+    scripts_list = [f for f in scan_files if f.parts[:1] == ("scripts",) or f.parts[:2] == ("audit", "scripts")]
     root_files = [f for f in scan_files if len(f.parts) == 1 and f.name not in EXCLUDE_FILES]
 
-    lines.extend(_section_for_files(backend, "Backend (Python)"))
+    lines.extend(_section_for_files(backend, "Backend (Python)", indexed=backend_index))
     lines.extend(_section_for_files(frontend, "Frontend \u2014 CRM-минапп (frontend/src)") or _section_for_files(frontend, "Frontend"))
     lines.extend(_section_for_files(carwash, "Carwash \u2014 лендинг (carwash/src)"))
     lines.extend(_section_for_files(showcase, "Showcase \u2014 лендинг (Showcase/src)"))
     lines.extend(_section_for_files(api_files, "API (Vercel serverless)"))
     lines.extend(_section_for_files(electron, "Native (Electron)"))
+    lines.extend(_section_for_files(desktop, "Desktop (PyInstaller)"))
+    lines.extend(_section_for_files(training, "Учебная сборка (training/frontend)"))
+    lines.extend(_section_for_files(demo, "Автономная демонстрация (fa)"))
 
     if scripts_list or root_files:
         lines.append("## Скрипты и корневые файлы")
@@ -449,7 +423,7 @@ def render_map(files: list[Path]) -> str:
     lines.append("## Недавно изменённые файлы")
     lines.append("")
     for f in recent:
-        t = datetime.fromtimestamp((ROOT / f).stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+        t = datetime.fromtimestamp((ROOT / f).stat().st_mtime, UTC).strftime("%Y-%m-%d %H:%M UTC")
         lines.append(f"- `{f.as_posix()}` ({t})")
     lines.append("")
 
@@ -495,7 +469,7 @@ def regenerate(quiet: bool = False) -> None:
     old = OUT.read_text(encoding="utf-8") if OUT.exists() else None
     if old is None or _strip_stamp(old) != _strip_stamp(content):
         OUT.write_text(content, encoding="utf-8", newline="\n")
-        print(f"[map] PROJECT_MAP.md обновлён ({len(files)} файлов, {len(content)} байт)")
+        print(f"[map] PROJECT_MAP.md обновлён ({len(files)} файлов, {len(content.encode('utf-8'))} байт)")
     elif not quiet:
         print("[map] изменений нет \u2014 карта актуальна")
 

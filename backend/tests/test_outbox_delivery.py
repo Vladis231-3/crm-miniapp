@@ -12,23 +12,20 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import unittest
 import urllib.parse
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
-from pathlib import Path
 from unittest import mock
 from urllib.error import HTTPError
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if name in {"app", "backend.app", "bot"} or name.startswith(("app.", "backend.app.")):
-            del sys.modules[name]
+if __package__:
+    from .isolation import new_database_path, reset_app_modules
+else:
+    from isolation import new_database_path, reset_app_modules
 
 
 def build_init_data(telegram_id: str) -> str:
@@ -36,7 +33,7 @@ def build_init_data(telegram_id: str) -> str:
 
 
 CONFIGURED = mock.patch(
-    "app.google_calendar.is_configured", return_value=True
+    "app.google_calendar.can_sync", return_value=True
 )
 
 
@@ -44,9 +41,7 @@ class OutboxDeliveryTests(unittest.TestCase):
     ADMIN_TG_ID = "777071"
 
     def setUp(self) -> None:
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_suite_{uuid4().hex}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -572,44 +567,26 @@ class OutboxDeliveryTests(unittest.TestCase):
         self.assertIn("Вам назначена запись", payload["text"])
 
     def test_tg_disabled_sends_directly(self) -> None:
-        import os
-        from unittest.mock import patch
-
         from sqlalchemy import func, select
 
-        from app.database import SessionLocal
-        from app.models import Outbox, StaffUser
-
-        with SessionLocal() as db:
-            owner = db.scalar(select(StaffUser).where(StaffUser.login == "owner"))
-            if owner is not None:
-                owner.telegram_chat_id = "555124"
-            db.commit()
-        self.shutdown_app()
-        os.environ["OUTBOX_TG_ENABLED"] = "false"
-        try:
+        with mock.patch.dict(os.environ, {"OUTBOX_TG_ENABLED": "false"}):
             self.restart_app()
             self._set_staff_telegram_ids()
-            with SessionLocal() as db:
-                owner = db.scalar(select(StaffUser).where(StaffUser.login == "owner"))
-                if owner is not None:
-                    owner.telegram_chat_id = "555124"
-                db.commit()
-            with patch("app.main._send_telegram_safe") as direct:
+            # После перезапуска у приложения новый движок и новые модели.
+            from app.database import SessionLocal
+            from app.models import Outbox, StaffUser
+
+            with SessionLocal.begin() as db:
+                owner = db.scalars(select(StaffUser).where(StaffUser.login == "owner")).one()
+                owner.telegram_chat_id = "555124"
+            with mock.patch("app.main._send_telegram_safe") as direct:
                 self.make_booking()
-                self.assertTrue(direct.called)
+            recipients = [call.args[0] for call in direct.call_args_list]
+            self.assertEqual(recipients.count("555124"), 1)
+            self.assertEqual(recipients.count(self.ADMIN_TG_ID), 1)
             with SessionLocal() as db:
-                count = (
-                    db.scalar(
-                        select(func.count())
-                        .select_from(Outbox)
-                        .where(Outbox.kind == "tg_message")
-                    )
-                    or 0
-                )
+                count = db.scalar(select(func.count()).select_from(Outbox).where(Outbox.kind == "tg_message"))
             self.assertEqual(count, 0)
-        finally:
-            os.environ.pop("OUTBOX_TG_ENABLED", None)
 
     def test_cron_outbox_guards(self) -> None:
         self.shutdown_app()
@@ -640,9 +617,7 @@ class OutboxDeliveryTests(unittest.TestCase):
         self.assertEqual(body["claimed"], 1)
         self.assertEqual(body["sent"], 1)
 
-    def test_serverless_dual_write(self) -> None:
-        # T4/Vercel: daemon мёртв — после коммита и строка outbox, и прямой
-        # best-effort вызов (мгновенная доставка как раньше).
+    def test_serverless_first_attempt_takes_only_its_own_job(self) -> None:
         from unittest.mock import patch
 
         self.shutdown_app()
@@ -651,11 +626,11 @@ class OutboxDeliveryTests(unittest.TestCase):
             self.restart_app()
             self._set_staff_telegram_ids()
             admin_token = build_init_data(self.ADMIN_TG_ID)
-            # Мокаем уровень выше: без настроенного Google внутренний sync
-            # вышел бы раньше; проверяем сам факт dual-write ветки.
-            with patch(
-                "app.main._google_sync_booking", return_value=None
-            ) as mock_sync:
+            with (
+                patch("app.main._google_sync_booking") as direct,
+                patch("app.google_calendar.can_sync", return_value=True),
+                patch("app.google_calendar.sync_booking_to_calendar", return_value=("event", True)) as mock_sync,
+            ):
                 booking = self.client.post(
                     "/api/bookings",
                     headers={"Authorization": admin_token},
@@ -678,7 +653,9 @@ class OutboxDeliveryTests(unittest.TestCase):
                     },
                 )
                 self.assertEqual(booking.status_code, 200, booking.text)
+                direct.assert_not_called()
                 mock_sync.assert_called_once()
+                self.assertEqual(mock_sync.call_args.args[2].id, booking.json()["id"])
             self.telegram.assert_called_once()
             tg = [r for r in self.outbox_rows() if r.kind == "tg_message"]
             self.assertEqual([r.status for r in tg], ["sent"])
@@ -686,7 +663,7 @@ class OutboxDeliveryTests(unittest.TestCase):
                 row for row in self.outbox_rows() if row.kind == "google_upsert"
             ]
             self.assertEqual(len(rows), 1)
-            self.assertEqual(rows[0].status, "pending")
+            self.assertEqual(rows[0].status, "sent")
         finally:
             os.environ.pop("VERCEL", None)
 

@@ -1,4 +1,23 @@
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+// Адрес лендинга не служит запасным адресом учебной CRM.
+const PUBLIC_API = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+
+function trainingApi(): string {
+  const configured = import.meta.env.VITE_TRAINING_API_BASE_URL?.trim();
+  if (!configured || typeof window === 'undefined') return '';
+  try {
+    const endpoint = new URL(configured);
+    const publicEndpoint = new URL(PUBLIC_API || '/', window.location.origin);
+    if (endpoint.origin === publicEndpoint.origin || endpoint.username || endpoint.password
+      || endpoint.search || endpoint.hash) return '';
+    if (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:'
+      && ['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname))) return '';
+    return endpoint.href.replace(/\/$/, '');
+  } catch {
+    return '';
+  }
+}
+
+export const TRAINING_API = trainingApi();
 
 declare global {
   interface Window {
@@ -49,7 +68,7 @@ declare global {
 
 type RequestOptions = {
   method?: string;
-  body?: unknown;
+  body?: object;
 };
 
 function getInitData(): string {
@@ -101,17 +120,13 @@ export function getTelegramInitData() {
   return window.Telegram?.WebApp?.initData || '';
 }
 
-function isHelpMode(): boolean {
-  try {
-    if (typeof window === 'undefined') return false;
-    const params = new URLSearchParams(window.location.search);
-    if (params.has('help') || params.has('training') || params.get('demo') === '1') return true;
-    if (window.location.pathname === '/help' || window.location.pathname.endsWith('/help')) return true;
-    if (window.location.href.includes('help=1') || window.location.href.includes('?help') || window.location.href.includes('&help')) return true;
-  } catch {
-    return false;
-  }
-  return false;
+export function isHelpMode(): boolean {
+  if (typeof window === 'undefined') return true;
+  const { pathname, search, hash } = window.location;
+  const params = new URLSearchParams(search);
+  return params.has('help') || params.has('training') || params.get('demo') === '1'
+    || /(?:^|[?#&])help(?:[=&]|$)/.test(hash) || /\/help\/?$/.test(pathname)
+    || (!TRAINING_API && pathname !== '/about' && pathname !== '/works');
 }
 
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -266,14 +281,17 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     'Content-Type': 'application/json',
   };
 
-  const initData = getInitData();
-  if (initData) {
-    headers.Authorization = initData;
-  }
+  const landing = ['/about', '/works'].includes(window.location.pathname);
+  const isPublic = landing && ((method === 'GET' && path === '/api/content')
+    || (method === 'POST' && path === '/api/contact'));
+  if (!isPublic && !TRAINING_API) throw new Error('Учебный сервер не настроен');
+  const initData = isPublic ? '' : getInitData();
+  if (initData) headers.Authorization = initData;
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+  const response = await fetch(`${isPublic ? PUBLIC_API : TRAINING_API}${path}`, {
     method,
     headers,
+    credentials: isPublic ? 'omit' : 'same-origin',
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 
@@ -291,14 +309,14 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
 }
 
 export async function apiDownload(path: string, fallbackFileName: string): Promise<string> {
-  if (isHelpMode()) throw new Error('Демо-режим (/help) — выгрузка отключена');
+  if (!TRAINING_API || isHelpMode()) throw new Error('Демо-режим (/help) — выгрузка отключена');
   const headers: Record<string, string> = {};
   const initData = getInitData();
   if (initData) {
     headers.Authorization = initData;
   }
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+  const response = await fetch(`${TRAINING_API}${path}`, {
     method: 'GET',
     headers,
   });
@@ -321,11 +339,11 @@ export async function apiDownload(path: string, fallbackFileName: string): Promi
 }
 
 export async function apiUploadFile(file: File): Promise<{ url: string }> {
-  if (isHelpMode()) throw new Error('Демо-режим (/help) — загрузка отключена');
+  if (!TRAINING_API || isHelpMode()) throw new Error('Демо-режим (/help) — загрузка отключена');
   const initData = getInitData();
   const formData = new FormData();
   formData.append('file', file);
-  const response = await fetch(`${API_BASE_URL}/api/upload`, {
+  const response = await fetch(`${TRAINING_API}/api/upload`, {
     method: 'POST',
     headers: initData ? { Authorization: initData } : {},
     body: formData,
@@ -337,14 +355,14 @@ export async function apiUploadFile(file: File): Promise<{ url: string }> {
 }
 
 export async function apiBlobUrl(path: string): Promise<string> {
-  if (isHelpMode()) throw new Error('Демо-режим (/help) — фото недоступно');
+  if (!TRAINING_API || isHelpMode()) throw new Error('Демо-режим (/help) — фото недоступно');
   const headers: Record<string, string> = {};
   const initData = getInitData();
   if (initData) {
     headers.Authorization = initData;
   }
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+  const response = await fetch(`${TRAINING_API}${path}`, {
     method: 'GET',
     headers,
   });

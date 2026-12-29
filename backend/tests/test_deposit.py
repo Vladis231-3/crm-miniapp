@@ -15,24 +15,16 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import unittest
 import urllib.parse
-from pathlib import Path
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if (
-            name == "app"
-            or name.startswith(("app.", "backend.app."))
-            or name == "backend.app"
-            or name == "bot"
-        ):
-            del sys.modules[name]
+if __package__:
+    from .isolation import branch_now, new_database_path, reset_app_modules
+else:
+    from isolation import branch_now, new_database_path, reset_app_modules
 
 
 def build_init_data(telegram_id: str) -> str:
@@ -45,9 +37,7 @@ class DepositTests(unittest.TestCase):
     ADMIN_TG_ID = "777902"
 
     def setUp(self) -> None:
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_suite_{uuid4().hex}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -89,9 +79,10 @@ class DepositTests(unittest.TestCase):
     # ------------------------------------------------------------------
 
     def _set_staff_telegram_ids(self) -> None:
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import StaffUser
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             owner = db.scalar(select(StaffUser).where(StaffUser.login == "owner"))
@@ -210,9 +201,10 @@ class DepositTests(unittest.TestCase):
         self.assertEqual(wash_txn["plate"], normalize_plate("M001AA", "russian"))
         self.assertEqual(wash_txn["balance_after"], 3000)
 
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import PiggyBankTransaction
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             deposits = db.scalars(
@@ -232,9 +224,10 @@ class DepositTests(unittest.TestCase):
         self._topup(client_id, 4000)
         self._record_wash(client_id, 1500)
 
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import Booking, OwnerProfitShare, PiggyBankTransaction
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             booking = db.scalar(select(Booking).where(Booking.client_id == client_id))
@@ -284,9 +277,10 @@ class DepositTests(unittest.TestCase):
         self.assertEqual(overview["balance"], 4000, "month_return вернул 1500 на баланс")
 
     def test_settle_month_replays_custom_service_settings(self) -> None:
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import Booking, OwnerProfitShare, PiggyBankTransaction, Service
-        from sqlalchemy import select
 
         client_id = self._create_client()
         self._activate_deposit(client_id, 4000)
@@ -512,9 +506,10 @@ class DepositTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(self._overview(client_id)["balance"], 3500)
 
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import Booking, OwnerProfitShare, PiggyBankTransaction
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             returns = db.scalars(
@@ -567,9 +562,10 @@ class DepositTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200, response.text)
 
+        from sqlalchemy import select
+
         from app.database import SessionLocal
         from app.models import Booking, OwnerProfitShare, PiggyBankTransaction
-        from sqlalchemy import select
 
         with SessionLocal() as db:
             returns = db.scalars(
@@ -603,14 +599,13 @@ class DepositTests(unittest.TestCase):
             self.assertEqual(
                 sum(
                     s.amount for s in shares
-                    if s.booking_id == sorted(by_booking)[-1]
+                    if s.booking_id == max(by_booking)
                 ) > 0,
                 True,
             )
         self.assertEqual(self._overview(client_id)["balance"], 3000)
 
     def test_washes_plan_carryover_from_previous_month(self) -> None:
-        from datetime import date
         from uuid import uuid4 as _uuid4
 
         from app.database import SessionLocal
@@ -625,7 +620,7 @@ class DepositTests(unittest.TestCase):
             depositWashesCarryover=True,
         )
 
-        today = date.today()
+        today = branch_now().date()
         prev_month = (
             f"{today.month - 1 if today.month > 1 else 12:02d}."
             f"{today.year - 1 if today.month == 1 else today.year}"

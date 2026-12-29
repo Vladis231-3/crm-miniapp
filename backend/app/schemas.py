@@ -25,6 +25,9 @@ BookingStatus = Literal[
     "admin_review",
 ]
 PaymentType = Literal["cash", "transfer", "invoice", "credit"]
+MasterPayType = Literal["", "percent", "fixed"]
+PiggyPayType = Literal["", "percent", "fixed", "rest", "none"]
+OwnerPayType = Literal["", "percent"]
 PayrollEntryKind = Literal["bonus", "advance", "deduction", "payout", "adjustment", "fine"]
 
 NAME_PATTERN = re.compile(r"^[A-Za-zА-Яа-яЁё0-9][A-Za-zА-Яа-яЁё0-9' -]{1,59}$")
@@ -229,8 +232,13 @@ class ClientProfileInput(BaseModel):
         return self
 
 
+class ClientArchiveRequest(BaseModel):
+    archived: bool = Field(strict=True)
+
+
 class ClientSummaryPayload(BaseModel):
     id: str
+    archivedAt: datetime | None = None
     name: str
     phone: str
     car: str = ""
@@ -584,6 +592,16 @@ class BookingPayload(BaseModel):
     mainBaseAmount: int | None = None
 
 
+class WorkerBookingEarnings(BaseModel):
+    estimated: bool
+    base: int
+    materialsCost: int
+    subtractTotal: int
+    mainEarned: int
+    additionalEarned: int
+    total: int
+
+
 class WorkerCalendarBookingPayload(BaseModel):
     id: str
     clientName: str
@@ -803,11 +821,11 @@ class ServicePayload(BaseModel):
     active: bool = True
     materialConsumption: int | None = None
     isFixedMaster: bool = False
-    masterPayType: Literal["", "percent", "fixed"] = ""
+    masterPayType: MasterPayType = ""
     masterPayValue: int = 0
-    piggyPayType: Literal["", "percent", "fixed", "rest", "none"] = ""
+    piggyPayType: PiggyPayType = ""
     piggyPayValue: int = 0
-    ownerPayType: Literal["", "percent"] = ""
+    ownerPayType: OwnerPayType = ""
     ownerPayValue: int = 0
     ownerSplitEnabled: bool = True
     materials: list[dict] = Field(default_factory=list)
@@ -1141,6 +1159,7 @@ class SettingsBundlePayload(BaseModel):
 
 
 class SessionPayload(BaseModel):
+    databaseResetEnabled: bool = False
     role: Role
     actorId: str
     sessionId: str = ""
@@ -1151,6 +1170,13 @@ class SessionPayload(BaseModel):
     isPreview: bool = False
     realRole: Role | None = None
     realDisplayName: str | None = None
+
+
+class SessionClientsPayload(BaseModel):
+    session: SessionPayload
+    clients: list[ClientSummaryPayload]
+    clientCount: int
+    nextAfterId: str | None = None
 
 
 class SessionBookingHistoryPayload(BaseModel):
@@ -1175,6 +1201,8 @@ class BootstrapPayload(BaseModel):
     clientProfile: ClientProfilePayload | None = None
     staffProfile: WorkerPayload | None = None
     clients: list[ClientSummaryPayload]
+    clientCount: int = 0
+    clientsDeferred: bool = False
     bookings: list[BookingPayload]
     # Граница для GET /api/auth/session/booking-history?before=ДД.ММ.ГГГГ.
     bookingHistoryFrom: str | None = None
@@ -1303,12 +1331,10 @@ def _normalize_booking_date(value: str) -> str:
     v = value.strip()
     if not v:
         return ""
-    if re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", v):
-        return v
-    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", v)
-    if m:
-        return f"{m.group(3)}.{m.group(2)}.{m.group(1)}"
-    raise ValueError("Дата должна быть в формате ДД.ММ.ГГГГ или ГГГГ-ММ-ДД")
+    try:
+        return parse_date_param(v).strftime("%d.%m.%Y")
+    except ValueError as exc:
+        raise ValueError("Укажите существующую дату в формате ДД.ММ.ГГГГ или ГГГГ-ММ-ДД") from exc
 
 
 def _normalize_booking_time(value: str) -> str:
@@ -1348,6 +1374,7 @@ class BookingCreateRequest(BaseModel):
     referralSource: str | None = None
     isRepeatVisit: bool = False
     notifyWorkers: bool = False
+    notifyClient: bool = False
     isOutsource: bool = False
     outsourceAmount: int | None = Field(default=None, ge=0, le=10_000_000)
     outsourcerId: str | None = None
@@ -1546,20 +1573,21 @@ class WorkerBroadcastResponse(BaseModel):
 
 
 class StockItemCreateRequest(BaseModel):
-    name: str
-    qty: float = Field(ge=0)
-    unit: str
-    unitPrice: float = Field(ge=0)
-    category: str
+    name: str = Field(min_length=1, max_length=120)
+    qty: float = Field(ge=0, allow_inf_nan=False)
+    unit: str = Field(min_length=1, max_length=16)
+    unitPrice: float = Field(ge=0, allow_inf_nan=False)
+    category: str = Field(default="", max_length=120)
     categoryId: str | None = None
+    clientRequestId: str | None = Field(default=None, max_length=64)
 
 
 class StockItemUpdateRequest(BaseModel):
-    name: str | None = None
-    qty: float | None = Field(default=None, ge=0)
-    unit: str | None = None
-    unitPrice: float | None = Field(default=None, ge=0)
-    category: str | None = None
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    qty: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    unit: str | None = Field(default=None, min_length=1, max_length=16)
+    unitPrice: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    category: str | None = Field(default=None, max_length=120)
     categoryId: str | None = None
 
 
@@ -1649,12 +1677,32 @@ class OwnerReminderDispatchRequest(BaseModel):
     force: bool = False
 
 
+class DeliveryStatus(BaseModel):
+    serverless: bool
+    scheduledJobsConfigured: bool
+    delayedJobsEnabled: bool
+    lastQueueCheck: datetime | None
+    lastQueueError: datetime | None
+    telegramUpdatesPending: int
+    telegramUpdatesFailed: int
+    telegramConfigured: bool
+    ownerChats: int
+    pending: int
+    failed: int
+    oldestPendingSeconds: int | None
+    lastReminderCheck: datetime | None
+    lastReminderDelaySeconds: int | None
+    lastReportSuccess: datetime | None
+
+
 class OwnerReminderDispatchPayload(BaseModel):
     message: str
     targetDate: str
     clientReminders: int
     workerReminders: int
     telegramDelivered: int
+    telegramQueued: int = 0
+    telegramFailed: int = 0
 
 
 class StaffLoginRequest(BaseModel):
@@ -1680,6 +1728,7 @@ class OwnerDatabaseResetPreviewPayload(BaseModel):
     boxesReset: int
     scheduleReset: int
     settingsReset: int
+    tableCounts: dict[str, int] = Field(default_factory=dict)
 
 
 class OwnerDatabaseResetStartRequest(BaseModel):
@@ -1779,10 +1828,36 @@ class ContentPayload(BaseModel):
 
 
 class ContactPayload(BaseModel):
-    name: str = Field(max_length=100)
+    source: Literal["crm", "training", "carwash", "showcase"] = "crm"
+    clientRequestId: str | None = Field(default=None, max_length=64)
+    name: str = Field(min_length=1, max_length=100)
     phone: str = Field(default="", max_length=32)
     service: str = Field(default="", max_length=120)
     message: str = Field(default="", max_length=2000)
+
+
+class ContactReceipt(BaseModel):
+    id: str
+    message: str = "Заявка принята"
+
+
+ContactDelivery = Literal["none", "pending", "sent", "failed", "partial"]
+
+
+class ContactItem(BaseModel):
+    id: str
+    createdAt: datetime
+    source: str
+    name: str
+    phone: str
+    service: str
+    message: str
+    delivery: ContactDelivery
+
+
+class ContactPage(BaseModel):
+    items: list[ContactItem]
+    before: str | None
 
 
 class ResetPasswordRequest(BaseModel):
@@ -2203,6 +2278,8 @@ class WalletResponse(BaseModel):
 
 class OwnerProfitShareItem(BaseModel):
     id: str
+    payoutId: str | None = None
+    paidAt: datetime | None = None
     bookingId: str
     service: str = ""
     clientName: str = ""
@@ -2607,9 +2684,9 @@ class MoneyFlowSummary(BaseModel):
     depositTopups: float = 0  # пополнения депозитов клиентов (предоплата)
     # Выплаты и расходы из кассы за период
     totalOut: float = 0
-    workerPayouts: int = 0  # выплаты мастерам (расчёт зарплаты)
+    workerPayouts: float = 0  # выплаты мастерам (расчёт зарплаты)
     ownerPayouts: float = 0  # выплаты владельцам из долей прибыли
-    advances: int = 0  # авансы (деньги выданы сразу)
+    advances: float = 0  # авансы (деньги выданы сразу)
     expensesTotal: float = 0  # расходы (без зеркал премий/авансов)
     # Куда распределилась выручка по записям периода
     allocatedWorkers: int = 0
@@ -2657,6 +2734,14 @@ class DepositSubscriptionUpdateRequest(BaseModel):
     depositBillingDay: int | None = Field(default=None, ge=1, le=31)
     depositWashPrice: int | None = Field(default=None, ge=0, le=100_000_000)
 
+    @field_validator("depositStartMonth")
+    @classmethod
+    def validate_start_month(cls, value: str) -> str:
+        value = value.strip()
+        if value:
+            parse_date_param("01." + value)
+        return value
+
     @field_validator("depositPlan")
     @classmethod
     def validate_plan(cls, value: str) -> str:
@@ -2666,41 +2751,34 @@ class DepositSubscriptionUpdateRequest(BaseModel):
         return value
 
 
-class DepositTopUpRequest(BaseModel):
+class DepositAmountRequest(BaseModel):
     clientId: str = Field(min_length=1, max_length=64)
+    date: str = ""
+    note: str = Field(default="", max_length=255)
+    clientRequestId: str | None = Field(default=None, max_length=64)
+
+    @field_validator("date")
+    @classmethod
+    def validate_date(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            return ""
+        if not re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", value):
+            raise ValueError("Дата должна быть в формате ДД.ММ.ГГГГ")
+        return parse_date_param(value).strftime("%d.%m.%Y")
+
+
+class DepositTopUpRequest(DepositAmountRequest):
     amount: float = Field(ge=1, le=100_000_000)
-    date: str = ""
-    note: str = ""
-    # T5: ключ идемпотентности, см. BookingCreateRequest.clientRequestId.
-    clientRequestId: str | None = Field(default=None, max_length=64)
-
-    @field_validator("date")
-    @classmethod
-    def validate_date(cls, value: str) -> str:
-        value = value.strip()
-        if value and not re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", value):
-            raise ValueError("Дата должна быть в формате ДД.ММ.ГГГГ")
-        return value
 
 
-class DepositAdjustRequest(BaseModel):
-    clientId: str = Field(min_length=1, max_length=64)
+class DepositAdjustRequest(DepositAmountRequest):
     amount: float = Field(ge=-100_000_000, le=100_000_000)
-    note: str = ""
-    date: str = ""
-    # T5: ключ идемпотентности, см. BookingCreateRequest.clientRequestId.
-    clientRequestId: str | None = Field(default=None, max_length=64)
-
-    @field_validator("date")
-    @classmethod
-    def validate_date(cls, value: str) -> str:
-        value = value.strip()
-        if value and not re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", value):
-            raise ValueError("Дата должна быть в формате ДД.ММ.ГГГГ")
-        return value
 
 
 class DepositWashRequest(BaseModel):
+    clientRequestId: str | None = Field(default=None, max_length=64)
+    customService: bool = False
     clientId: str = Field(min_length=1, max_length=64)
     car: str = ""
     plate: str = ""
@@ -2714,6 +2792,11 @@ class DepositWashRequest(BaseModel):
     workerId: str = ""
     workerName: str = ""
     workerPercent: int = Field(default=0, ge=0, le=100)
+
+    @field_validator("time")
+    @classmethod
+    def normalize_wash_time(cls, value: str) -> str:
+        return _normalize_booking_time(value.strip()) if value.strip() else ""
 
     @field_validator("date")
     @classmethod
@@ -2741,8 +2824,9 @@ class DepositSettleRequest(BaseModel):
     @field_validator("month")
     @classmethod
     def validate_month(cls, value: str) -> str:
-        if not re.fullmatch(r"\d{2}\.\d{4}", value.strip()):
+        if not re.fullmatch(r"(?:0[1-9]|1[0-2])\.\d{4}", value.strip()):
             raise ValueError("Месяц должен быть в формате ММ.ГГГГ")
+        parse_date_param("01." + value.strip())
         return value.strip()
 
 

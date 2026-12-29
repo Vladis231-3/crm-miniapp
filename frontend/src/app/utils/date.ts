@@ -64,9 +64,9 @@ export function startOfDay(date: Date): Date {
   return next;
 }
 
-export function getLastNDates(count: number): Date[] {
+export function getLastNDates(count: number, anchor = new Date()): Date[] {
   return Array.from({ length: count }, (_, index) => {
-    const date = startOfDay(new Date());
+    const date = startOfDay(anchor);
     date.setDate(date.getDate() - (count - index - 1));
     return date;
   });

@@ -1,99 +1,117 @@
 from __future__ import annotations
 
-
-
 import asyncio
-import hmac as hmac_mod
-import html
-import os
-
-import logging
-
-import re
-
-import secrets
-
 import base64
-
+import json as _json_stdlib
+import logging
+import os
+import re
+import secrets
 import sys
-
+import time as time_module
 import zlib
-
-from datetime import date, datetime, timedelta, timezone, tzinfo
-
+from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Set as AbstractSet
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, replace
+from dataclasses import field as dataclass_field
+from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from decimal import Decimal
-
-from pathlib import Path
-
-from threading import Event, Thread
-
 from functools import lru_cache
-from collections.abc import Iterable
-from dataclasses import dataclass, field, replace
+from http.client import HTTPException as HTTPClientError
 from itertools import chain, islice
-from typing import TYPE_CHECKING, Annotated, Any, Callable
-
+from math import isfinite
+from pathlib import Path
+from threading import Event, Lock, Thread
+from typing import TYPE_CHECKING, Annotated, Any, Literal
+from typing import cast as type_cast
 from uuid import uuid4
 
-from contextlib import asynccontextmanager
-
-from pydantic import ValidationError
-
-
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request, UploadFile, status
-from fastapi.exceptions import RequestValidationError
-
-from fastapi.middleware.cors import CORSMiddleware
-
-
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
-
+from fastapi import (
+    BackgroundTasks,
+    Depends,
+    FastAPI,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+    status,
+)
 from fastapi.encoders import jsonable_encoder
-import json as _json_stdlib
-
-from math import isinf as _math_isinf
-
-from sqlalchemy import DateTime, Numeric, String, and_, case, cast, delete as sa_delete, inspect, or_, select, func, update as sa_update
-
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from pydantic import ValidationError
+from sqlalchemy import (
+    ColumnElement,
+    DateTime,
+    Numeric,
+    String,
+    and_,
+    case,
+    cast,
+    func,
+    inspect,
+    or_,
+    select,
+)
+from sqlalchemy import delete as sa_delete
+from sqlalchemy import update as sa_update
 from sqlalchemy.exc import IntegrityError
-
-from sqlalchemy.orm import Session, defer, joinedload, load_only, selectinload
-
-import time as time_module
-
-
-
-from .complaints import (
-
-    COMPLAINT_DURATION_DAYS,
-
-    COMPLAINT_PERCENT_DEDUCTION,
-
-    COMPLAINT_THRESHOLD,
-
-    adjusted_booking_percent,
-
-    clamp_worker_percent,
-
-    complaint_active_until,
-
-    complaint_status_for_percent,
-
+from sqlalchemy.orm import (
+    InstrumentedAttribute,
+    Session,
+    defer,
+    joinedload,
+    load_only,
+    selectinload,
 )
 
-from .config import get_settings, PERSISTENT_DATA_DIR
-from .date_utils import parse_date_param, parse_dmy, validate_range
-from .finance import money, money_int, salary_base_for_period
+from . import booking_changes
+from .audit_log import log_action
+from .authz import authorize_role
+from .booking_changes import BookingBefore
+from .booking_materials import (
+    allocated_materials,
+    is_material_expense,
+    report_material_cost,
+    sync_material_costs,
+    validate_posted_materials,
+)
+from .client_archive import change_archive, phone_candidates, unique_phone_match
+from .complaints import (
+    COMPLAINT_DURATION_DAYS,
+    COMPLAINT_PERCENT_DEDUCTION,
+    COMPLAINT_THRESHOLD,
+    adjusted_booking_percent,
+    clamp_worker_percent,
+    complaint_active_until,
+    complaint_status_for_percent,
+)
+from .config import PERSISTENT_DATA_DIR, get_settings
+from .contacts import contact_page, save_contact
+from .database import Base, engine, get_db, session_scope
+from .date_utils import business_timezone, parse_date_param, parse_dmy, validate_range
+from .date_utils import parse_booking_wall_time as _parse_booking_datetime
+from .deposit_operations import (
+    flush_transaction as _flush_deposit,
+)
+from .deposit_operations import (
+    lock_client as _lock_deposit_client,
+)
+from .deposit_operations import (
+    replay_transaction as _deposit_replay,
+)
+from .deposit_operations import (
+    require_active as _require_deposit_active,
+)
+from .deposit_operations import (
+    resolve_wash_service as _resolve_wash_service,
+)
+from .finance import money, money_int, period_profit, salary_base_for_period
 from .finance_sync import is_piggy_budget_expense, sync_expense_piggy_transaction
 from .frontend_assets import FrontendAssets
-from .piggy_reporting import in_piggy_period, period_balances, piggy_day
-from .piggy_rules import PiggyRule, additional_shares
-from .money_formula import formula_signature, formula_tail_error
-from .report_queries import (
-    ReportSplits, SplitCatalog, booking_split_options, id_batches, in_period,
-    load_report_splits, load_split_catalog, split_service,
-)
-
 from .google_calendar import (
     GOOGLE_CALENDAR_INVITES_KEY,
     GOOGLE_CALENDAR_LAST_SYNC_KEY,
@@ -116,339 +134,203 @@ from .google_calendar import (
     sync_booking_to_calendar,
     upsert_connection,
 )
-
-from .database import Base, engine, get_db, session_scope
-
+from .migrations_extra import EXTRA_MIGRATIONS, REFERENCE_DATA_ID
+from .money_formula import formula_signature, formula_tail_error
 from .outbox import (
-    enqueue_google_sync, enqueue_tg_message, process_outbox_batch, start_outbox_worker_if_configured,
+    enqueue_google_sync,
+    enqueue_tg_message,
+    process_outbox_batch,
+    start_outbox_worker_if_configured,
 )
-
+from .piggy_reporting import DailyAmount, in_piggy_period, period_balances, piggy_day
+from .piggy_rules import PiggyRule, additional_shares
+from .piggy_window import (
+    BOOKING_BOUND_PIGGY_TX_TYPES,
+    PIGGY_BUCKET_TX_TYPES,
+)
+from .piggy_window import (
+    live_piggy_query as _live_piggy_query,
+)
+from .piggy_window import (
+    load_window as load_piggy_window,
+)
+from .record_integrity import (
+    check_deposit_booking_edit,
+    check_posted_split,
+    lock_payable_shares,
+    protect_bookings,
+    protect_cleanup,
+    protect_clients,
+    validate_deposit_restore,
+)
+from .record_integrity import (
+    lock_money_record as _lock_money_record,
+)
+from .reminder_jobs import ELIGIBLE as BOOKING_REMINDER_ELIGIBLE_STATUSES
+from .reminder_jobs import locked_state, reminder_timing
+from .report_queries import (
+    ReportSplits,
+    SplitCatalog,
+    booking_split_options,
+    id_batches,
+    in_period,
+    load_report_splits,
+    load_split_catalog,
+    split_service,
+)
+from .request_identity import check_replay, lookup_saved, request_identity
+from .reset_plan import clear_operational_data
+from .reset_plan import reset_preview as _owner_database_reset_preview
 from .runtime_migrations import run_startup_migrations
-
-from .migrations_extra import EXTRA_MIGRATIONS
-
-from .audit_log import log_action
-
-from .authz import authorize_role
+from .session_queries import (
+    INLINE_CLIENTS,
+    client_count,
+    client_directory,
+    dashboard_budget,
+    directory_page,
+)
+from .vercel_jobs import wake_after_write
 
 if TYPE_CHECKING:
-    from .exports import GeneratedExport, OwnerSummaryExportData, OwnerSummaryReport
+    from .exports import (
+        GeneratedExport,
+        OwnerSummaryExportData,
+        OwnerSummaryReport,
+        ReportPeriod,
+        ReportSegment,
+    )
 
+
+from .error_notifier import install_error_notifying, unhandled_exception_handler
 from .models import (
-
+    DEFAULT_SHIFT_PAY,
     AdditionalServiceWorker,
-
     AppSetting,
-
     AuditLog,
-
     Booking,
-
     BookingAdditionalService,
-
+    BookingMaterial,
     BookingWorker,
-
     Box,
-
     Client,
-
     DataCleanupBatch,
-
-    TrashItem,
-
     DataConsent,
-
+    DepositMonth,
+    DepositTransaction,
     Expense,
-
     Income,
-
     Notification,
-
     Outsourcer,
     OwnerProfitShare,
-
-    Penalty,
-
     PayrollEntry,
-
+    Penalty,
     PiggyBankTransaction,
-
-    PiggyDeletion,
-
     PiggyCashCount,
-
+    PiggyDeletion,
     ScheduleEntry,
-
     Service,
-
     StaffUser,
-
-    StockItem,
-
     StockCategory,
-
+    StockItem,
     StockWriteOff,
-
-    BookingMaterial,
-
     TelegramLinkCode,
-
+    TrashItem,
     UploadedFile,
-
     WeeklyArchive,
-
-    DepositTransaction,
-
-    DepositMonth,
-
-    DEFAULT_SHIFT_PAY,
-
 )
-
 from .schemas import (
-
-    AdditionalServicePayload,
-
-    AdditionalServiceWorkerPayload,
-
+    DATA_CLEANUP_ENTITY_DESCRIPTIONS,
     AddAdditionalServiceRequest,
-
-    UpdateAdditionalServiceRequest,
-
-    AdminNotificationSettings,
-
-    AdminShiftInspectionPayload,
-
-    AdminShiftInspectionReviewRequest,
-
-    AdminShiftInspectionSubmitRequest,
-
-    AdminProfilePayload,
-
-    OwnerShiftOpeningRequest,
-
-    BookingAvailabilityPayload,
-
-    BookingAvailabilitySlotPayload,
-
-    BookingCreateRequest,
-
-    BookingPayload,
-
-    BookingServiceItem,
-
-    BookingUpdateRequest,
-
-    BookingWorkerPayload,
-
     AddBookingServiceRequest,
-
-    BootstrapPayload,
-
-    SessionBookingHistoryPayload,
-
-    BoxPayload,
-
-    ChangePasswordRequest,
-
-    ClientRegisterRequest,
-
-    ConsentCheckResponse,
-
-    ConsentRecordPayload,
-
-    StaffLinkRequest,
-
-    ClientCreateRequest,
-
-    ClientCardUpdateRequest,
-
-    ClientProfileInput,
-
-    ClientProfilePayload,
-
-    ClientSummaryPayload,
-
-    ClientVehiclePayload,
-
-    EmployeeSettingPayload,
-
-    ExpenseCreateRequest,
-
-    ExpensePayload,
-
-    ExpenseUpdateRequest,
-
-    GenericMessage,
-
-    IncomeCreateRequest,
-
-    IncomePayload,
-
-    IncomeUpdateRequest,
-
-    NotificationCreateRequest,
-
-    NotificationPayload,
-
-    OwnerCompanyPayload,
-
-    OwnerDatabaseResetApprovePayload,
-
-    OwnerDatabaseResetApproveRequest,
-
-    OwnerDatabaseResetExecutePayload,
-
-    OwnerDatabaseResetExecuteRequest,
-
-    OwnerReminderDispatchPayload,
-
-    OwnerReminderDispatchRequest,
-
-    OwnerDatabaseResetPreviewPayload,
-
-    StaffLoginRequest,
-
-    OwnerDatabaseResetStartPayload,
-
-    OwnerDatabaseResetStartRequest,
-
-    OwnerExportDeliveryPayload,
-
-    GoogleCredentialsPayload,
-
-    GoogleInvitePayload,
-
-    OwnerIntegrationsPayload,
-
-    OwnerNotificationSettings,
-
+    AdditionalServicePayload,
+    AdditionalServiceWorkerPayload,
+    AdminNotificationSettings,
+    AdminProfilePayload,
+    AdminShiftInspectionMasterPayload,
+    AdminShiftInspectionPayload,
+    AdminShiftInspectionReviewRequest,
+    AdminShiftInspectionSubmitRequest,
+    AdminShiftInspectionSupplyPayload,
+    ArchiveAdditionalServiceItem,
+    ArchiveBookingItem,
+    ArchiveBookingWorkerItem,
+    ArchiveOwnerItem,
+    ArchivePayrollItem,
+    ArchiveResponse,
+    ArchiveSummary,
+    AuditLogListPayload,
+    AuditLogPayload,
     AuthSessionPayload,
-
-    OutsourcerCreateRequest,
-    OutsourcerPayload,
-    OutsourcerUpdateRequest,
-    OwnerProfitShareItem,
-
-    OwnerProfitShareSummary,
-
-    OwnerSalaryDetailResponse,
-
-    OwnerSecurityPayload,
-
-    PayOwnerSalaryRequest,
-
-    PayOwnerSalaryResponse,
-
-    PiggyBankDetailingBreakdown,
-
-    PiggyBankResponse,
-    PiggyPeriodSummary,
-
-    PiggyBankAdjustRequest,
-
-    PiggyCashCountRequest,
-
-    PiggyBankDepositRequest,
-
-    PiggyBankRepayRequest,
-
-    PiggyBankOwnPurchase,
-    PiggyBankSpenderDebt,
-
-    PiggyNotCountedItem,
-
-    PiggyBankTransactionPayload,
-
-    PiggyBankWashBreakdown,
-
-    PiggyBankWithdrawRequest,
-
-    ReadAllNotificationsRequest,
-
-    WorkerBroadcastRequest,
-
-    WorkerBroadcastResponse,
-
-    SchedulePayload,
-
-    ServicePayload,
-
-    normalize_split_order,
-
-    OwnerPayoutSettings,
-
-    SplitPreviewRequest,
-
-    SplitPreviewResponse,
-
-    SplitPreviewAsvcPiggy,
-
-    SplitPreviewStep,
-
-    SessionPayload,
-
-    ShiftChecklistPayload,
-
-    ShiftChecklistItemPayload,
-
-    ShiftChecklistSubmitRequest,
-
-    SettingsBundlePayload,
-
-    StockItemCreateRequest,
-
-    SwitchRoleRequest,
-
-    RolePreviewActor,
-
-    RolePreviewOption,
-
-    RolePreviewRequest,
-
-    RolePreviewState,
-
-    StockItemPayload,
-
-    StockItemUpdateRequest,
-
-    StockWriteOffRequest,
-
-    StockWriteOffPayload,
-
-    StockCategoryPayload,
-
-    StockCategoryCreateRequest,
-
-    StockCategoryUpdateRequest,
-
-    BookingMaterialPayload,
-
+    BookingAdditionalServiceItem,
+    BookingAsvcPiggyItem,
+    BookingAsvcWorkerItem,
+    BookingAvailabilityPayload,
+    BookingAvailabilitySlotPayload,
+    BookingCreateRequest,
     BookingHistoryItem,
     BookingHistoryTotals,
-
-    BookingTotalsPiggyItem,
-
-    BookingTotalsWorkerItem,
-
-    BookingTotalsOwnerItem,
-
-    BookingAdditionalServiceItem,
-
-    BookingAsvcPiggyItem,
-
-    BookingAsvcWorkerItem,
-
+    BookingMaterialPayload,
     BookingMoneySplitDetail,
-
     BookingMoneySplitOwnerItem,
-
     BookingMoneySplitUpdateRequest,
-
     BookingMoneySplitWorkerItem,
-
+    BookingPayload,
     BookingPiggyTxItem,
-
+    BookingServiceItem,
+    BookingStatus,
+    BookingTotalsOwnerItem,
+    BookingTotalsPiggyItem,
+    BookingTotalsWorkerItem,
+    BookingUpdateRequest,
+    BookingWorkerPayload,
+    BootstrapPayload,
+    BoxPayload,
+    ChangePasswordRequest,
+    ClientArchiveRequest,
+    ClientCardUpdateRequest,
+    ClientCreateRequest,
+    ClientProfileInput,
+    ClientProfilePayload,
+    ClientRegisterRequest,
+    ClientSummaryPayload,
+    ClientVehiclePayload,
+    ConsentCheckResponse,
+    ConsentRecordPayload,
+    ContactPage,
+    ContactPayload,
+    ContactReceipt,
+    ContentAboutPayload,
+    ContentHeroPayload,
+    ContentPayload,
+    ContentServicePayload,
+    DataCleanupBatchPayload,
+    DataCleanupExecutePayload,
+    DataCleanupPreviewItem,
+    DataCleanupPreviewPayload,
+    DataCleanupRequest,
+    DeliveryStatus,
+    DepositAdjustRequest,
+    DepositMonthBreakdown,
+    DepositMonthPayload,
+    DepositOverview,
+    DepositSettleRequest,
+    DepositStats,
+    DepositSubscriptionUpdateRequest,
+    DepositSummaryItem,
+    DepositTopUpRequest,
+    DepositTransactionPayload,
+    DepositWashRequest,
+    EmployeeSettingPayload,
+    ExpenseCreateRequest,
+    ExpensePayload,
+    ExpenseUpdateRequest,
+    GenericMessage,
+    GoogleCredentialsPayload,
+    GoogleInvitePayload,
+    IncomeCreateRequest,
+    IncomePayload,
+    IncomeUpdateRequest,
+    MasterPayType,
     MoneyFlowDistribution,
     MoneyFlowDistributionOwnerItem,
     MoneyFlowDistributionWorkerItem,
@@ -456,202 +338,151 @@ from .schemas import (
     MoneyFlowPersonItem,
     MoneyFlowResponse,
     MoneyFlowSummary,
-
-    normalize_plate,
-
-    normalize_phone,
-
-    normalize_phone_digits,
-
-    normalize_vehicle_name,
-
-    PenaltyCreateRequest,
-
-    PenaltyPayload,
-
-    PayrollEntryCreateRequest,
-
-    PayrollEntryPayload,
-
-    PayrollEntryUpdateRequest,
-
-    PaySalaryRequest,
-
-    PaySalaryResponse,
-
-    OwnerMasterRoleRequest,
-
-    SalaryBookingItem,
-
-    SalaryDetailResponse,
-
-    SalaryPayoutItem,
-
-    TelegramDeliveryResult,
-
-    TelegramBroadcastPayload,
-
-    TelegramLinkCodePayload,
-
-    ShiftAttendancePayload,
-
-    WorkerNotificationSettings,
-
-    WorkerPayrollBookingPayload,
-
-    WorkerPayrollSummaryPayload,
-    WorkerProfileSummary,
-
-    WorkerPayload,
-
-    WorkerCreateRequest,
-
-    WorkerProfilePayload,
-
-    WorkerCalendarBookingPayload,
-
-    ContentPayload,
-
-    ContentAboutPayload,
-
-    ContentServicePayload,
-
-    ContentHeroPayload,
-
-    ContactPayload,
-
-    ResetPasswordRequest,
-
+    NotificationCreateRequest,
+    NotificationPayload,
+    OutsourcerCreateRequest,
+    OutsourcerPayload,
+    OutsourcerUpdateRequest,
     OverrideEarnedRequest,
-
-    WalletResponse,
-
-    WeeklyArchivePayload,
-
-    ArchiveBookingItem,
-
-    ArchiveBookingWorkerItem,
-
-    ArchiveAdditionalServiceItem,
-
-    ArchivePayrollItem,
-
-    ArchiveOwnerItem,
-
-    ArchiveSummary,
-
-    ArchiveResponse,
-
-    DepositSubscriptionUpdateRequest,
-
-    DepositTopUpRequest,
-
-    DepositAdjustRequest,
-
-    DepositWashRequest,
-
-    DepositSettleRequest,
-
-    DepositTransactionPayload,
-
-    DepositMonthPayload,
-
-    DepositStats,
-
-    DepositMonthBreakdown,
-
-    DepositOverview,
-
-    DepositSummaryItem,
-
-    DataCleanupRequest,
-
-    DataCleanupPreviewItem,
-
-    DataCleanupPreviewPayload,
-
-    DataCleanupExecutePayload,
-
-    DataCleanupBatchPayload,
-
-    AuditLogPayload,
-
-    AuditLogListPayload,
-
+    OwnerCompanyPayload,
+    OwnerDatabaseResetApprovePayload,
+    OwnerDatabaseResetApproveRequest,
+    OwnerDatabaseResetExecutePayload,
+    OwnerDatabaseResetExecuteRequest,
+    OwnerDatabaseResetPreviewPayload,
+    OwnerDatabaseResetStartPayload,
+    OwnerDatabaseResetStartRequest,
+    OwnerExportDeliveryPayload,
+    OwnerIntegrationsPayload,
+    OwnerMasterRoleRequest,
+    OwnerNotificationSettings,
+    OwnerPayoutSettings,
+    OwnerPayType,
+    OwnerProfitShareItem,
+    OwnerProfitShareSummary,
+    OwnerReminderDispatchPayload,
+    OwnerReminderDispatchRequest,
+    OwnerSalaryDetailResponse,
+    OwnerSecurityPayload,
+    OwnerShiftOpeningRequest,
+    OwnerWeightItem,
+    PaymentType,
+    PayOwnerSalaryRequest,
+    PayOwnerSalaryResponse,
+    PayrollEntryCreateRequest,
+    PayrollEntryPayload,
+    PayrollEntryUpdateRequest,
+    PaySalaryRequest,
+    PaySalaryResponse,
+    PenaltyCreateRequest,
+    PenaltyPayload,
+    PiggyBankAdjustRequest,
+    PiggyBankDepositRequest,
+    PiggyBankDetailingBreakdown,
+    PiggyBankOwnPurchase,
+    PiggyBankRepayRequest,
+    PiggyBankResponse,
+    PiggyBankSpenderDebt,
+    PiggyBankTransactionPayload,
+    PiggyBankWashBreakdown,
+    PiggyBankWithdrawRequest,
+    PiggyCashCountRequest,
+    PiggyNotCountedItem,
+    PiggyPayType,
+    PiggyPeriodSummary,
+    ReadAllNotificationsRequest,
+    ResetPasswordRequest,
+    RolePreviewActor,
+    RolePreviewOption,
+    RolePreviewRequest,
+    RolePreviewState,
+    SalaryBookingItem,
+    SalaryDetailResponse,
+    SalaryPayoutItem,
+    SchedulePayload,
+    ServicePayload,
+    SessionBookingHistoryPayload,
+    SessionClientsPayload,
+    SessionPayload,
+    SettingsBundlePayload,
+    ShiftAttendancePayload,
+    ShiftChecklistItemPayload,
+    ShiftChecklistPayload,
+    ShiftChecklistSubmitRequest,
+    SplitPreviewAsvcPiggy,
+    SplitPreviewRequest,
+    SplitPreviewResponse,
+    SplitPreviewStep,
+    StaffLinkRequest,
+    StaffLoginRequest,
+    StockCategoryCreateRequest,
+    StockCategoryPayload,
+    StockCategoryUpdateRequest,
+    StockItemCreateRequest,
+    StockItemPayload,
+    StockItemUpdateRequest,
+    StockWriteOffPayload,
+    StockWriteOffRequest,
+    SwitchRoleRequest,
+    TelegramBroadcastPayload,
+    TelegramDeliveryResult,
+    TelegramLinkCodePayload,
     TrashItemPayload,
-
     TrashListPayload,
-
-    TrashRestoreRequest,
-
     TrashPurgeRequest,
-
-    DATA_CLEANUP_ENTITY_DESCRIPTIONS,
-
+    TrashRestoreRequest,
+    UpdateAdditionalServiceRequest,
+    WalletResponse,
+    WeeklyArchivePayload,
+    WorkerBookingEarnings,
+    WorkerBroadcastRequest,
+    WorkerBroadcastResponse,
+    WorkerCalendarBookingPayload,
+    WorkerCreateRequest,
+    WorkerNotificationSettings,
+    WorkerPayload,
+    WorkerPayrollBookingPayload,
+    WorkerPayrollSummaryPayload,
+    WorkerProfilePayload,
+    WorkerProfileSummary,
+    normalize_phone,
+    normalize_phone_digits,
+    normalize_plate,
+    normalize_split_order,
+    normalize_vehicle_name,
 )
-
-from zoneinfo import ZoneInfo
-
 from .security import (
-
     hash_one_time_code,
-
     hash_password,
-
     secure_equals,
-
     validate_telegram_init_data,
-
     verify_password,
-
 )
-
 from .seed import seed_database
-
 from .telegram_linking import create_link_code, ensure_staff_chat_id_available
-
-from .error_notifier import install_error_notifying, unhandled_exception_handler
-
-
 
 try:
 
     from backend.bot import (
-
         process_telegram_update,
-
         run_polling,
-
         send_telegram_document,
-
         send_telegram_message,
-
         send_telegram_photo,
-
         sync_telegram_webhook,
-
         telegram_webhook_secret,
-
     )
 
 except ImportError:
 
     from bot import (
-
         process_telegram_update,
-
         run_polling,
-
         send_telegram_document,
-
         send_telegram_message,
-
         send_telegram_photo,
-
         sync_telegram_webhook,
-
         telegram_webhook_secret,
-
     )
 
 
@@ -662,9 +493,7 @@ settings = get_settings()
 
 logger = logging.getLogger(__name__)
 
-# T4: serverless (Vercel) — daemon-потоки не переживают вызов: после коммита
-# делаем и outbox-строку (для ретраев/аудита), и прямой best-effort вызов
-# (мгновенная доставка как раньше). Воркер/крон добирают остальное.
+# На Vercel первую попытку выполняет тот же обработчик очереди после commit.
 IS_SERVERLESS = bool(os.getenv("VERCEL"))
 
 
@@ -763,6 +592,8 @@ ROLE_PREVIEW_DESCRIPTIONS: dict[str, str] = {
 }
 
 OWNER_DATABASE_RESET_SETTING_KEY = "owner_database_reset"
+# Расширение состава очищаемых таблиц требует нового согласия владельца.
+OWNER_DATABASE_RESET_PLAN_VERSION = 2
 
 BOOKING_REMINDER_STATE_KEY = "booking_reminder_dispatch_state"
 
@@ -800,7 +631,6 @@ BOOKING_ACTIVE_STATUSES = {"new", "confirmed", "scheduled", "in_progress"}
 
 BOOKING_CLIENT_CANCELLABLE_STATUSES = {"new", "confirmed", "scheduled", "admin_review"}
 
-BOOKING_REMINDER_ELIGIBLE_STATUSES = {"new", "confirmed", "scheduled"}
 
 BOOKING_WORKER_MESSAGE_STATUSES = {
 
@@ -984,10 +814,13 @@ async def _validation_error_handler(
     NaN/Infinity это ломает JSON-сериализацию ответа (ValueError → 500 вместо
     422), поэтому такие значения заменяются строковым представлением.
     """
-    errors = exc.errors()
+    errors = [dict(error) for error in exc.errors()]
     for error in errors:
         value = error.get("input")
-        if isinstance(value, float) and (value != value or _math_isinf(value)):
+        if isinstance(value, (dict, list, tuple, bytes, bytearray)):
+            # Внутри объекта могут быть NaN или сразу все поля заявки.
+            error.pop("input")
+        elif isinstance(value, float) and not isfinite(value):
             error["input"] = repr(value)
     # AsciiJSONResponse (ensure_ascii): единственный JSON-ответ вне default_response_class —
     # 422 с кириллицей обязан оставаться чистым ASCII, как остальные ответы API.
@@ -1158,7 +991,7 @@ async def serve_single_page_app(request: Request, call_next):
 
     candidate = (frontend_dist / path.lstrip("/")).resolve()
 
-    if candidate.is_file() and str(candidate).startswith(str(frontend_dist.resolve())):
+    if candidate.is_file() and candidate.is_relative_to(frontend_dist.resolve()):
 
         headers = HTML_NO_CACHE_HEADERS if candidate.suffix == ".html" else None
 
@@ -1176,39 +1009,45 @@ async def serve_single_page_app(request: Request, call_next):
 
 
 
-def on_startup() -> None:
-    """Стартап-последовательность (вызывается из lifespan)."""
+_database_ready = False
+_database_init_lock = Lock()
 
-    global bot_thread, _text_repair_attempted
 
-    Base.metadata.create_all(bind=engine)
+def _initialize_reference_data() -> None:
+    with session_scope() as db:
+        if engine.dialect.name == "postgresql":
+            from sqlalchemy import text
 
-    run_startup_migrations(_apply_runtime_migrations, extra_migrations=EXTRA_MIGRATIONS)
-
-    db = next(get_db())
-
-    try:
-
+            db.execute(text("SELECT pg_advisory_xact_lock(1096043855, 2)"))
         seed_database(db, include_demo_staff=settings.allow_demo_seed_data, is_production=settings.is_production)
-
         _ensure_owner_accounts(db)
-
-        _repair_text_data(db)
-
         _normalize_worker_rules(db)
-
         _normalize_service_and_box_resources(db)
-
         _apply_default_shift_pay(db)
 
-        db.commit()
-        _text_repair_attempted = True
 
-    finally:
+def ensure_database_ready(*, startup: bool = False) -> None:
+    """Одинаковая схема для HTTP без lifespan, обычного старта и фоновой очереди."""
+    global _database_ready
+    if _database_ready and not startup:
+        return
+    with _database_init_lock:
+        if _database_ready and not startup:
+            return
+        _database_ready = False
+        result = run_startup_migrations(
+            _apply_runtime_migrations, extra_migrations=EXTRA_MIGRATIONS,
+            create_schema=lambda: Base.metadata.create_all(bind=engine),
+        )
+        if startup and REFERENCE_DATA_ID not in result["applied"]:
+            _initialize_reference_data()
+        _database_ready = True
 
-        db.close()
 
-
+def on_startup() -> None:
+    """Инициализация из lifespan. Фоновые процессы не нужны обработчику очереди."""
+    global bot_thread
+    ensure_database_ready(startup=True)
 
     if (
 
@@ -1265,9 +1104,9 @@ def on_startup() -> None:
 
         bot_thread.start()
 
-    start_google_sync_thread()
-
-    start_outbox_worker_if_configured()
+    if not IS_SERVERLESS:
+        start_google_sync_thread()
+        start_outbox_worker_if_configured()
 
 
 def start_google_sync_thread() -> None:
@@ -1305,7 +1144,7 @@ def start_google_sync_thread() -> None:
 
 def _now() -> datetime:
 
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _business_tz() -> tzinfo:
@@ -1314,15 +1153,16 @@ def _business_tz() -> tzinfo:
     Сервер (Vercel) живёт в UTC, поэтому «сегодня» нужно брать в зоне бизнеса:
     иначе зарплатные операции и окна отчётов сдвигаются на 3 часа.
     """
-    name = (settings.app_timezone or "Europe/Moscow").strip()
-    try:
-        return ZoneInfo(name)
-    except Exception:  # noqa: BLE001 — нет tzdata / битая зона: фиксированный MSK
-        return timezone(timedelta(hours=3))
+    return business_timezone(settings.app_timezone)
 
 
 def _business_now() -> datetime:
     return datetime.now(_business_tz())
+
+
+def _business_wall_time() -> datetime:
+    """Сравнение с локальными полями date и time без часового пояса в БД."""
+    return _business_now().replace(tzinfo=None)
 
 
 def _local_today() -> date:
@@ -1335,9 +1175,9 @@ def _local_day_bounds(date_str: str) -> tuple[datetime, datetime]:
     Периоды ЗП считаются по локальному календарю, а created_at хранится в UTC —
     иначе записи, созданные ночью, попадают не в тот день."""
     local_tz = _business_tz()
-    day = datetime.strptime(date_str, "%d.%m.%Y")
-    start = day.replace(tzinfo=local_tz).astimezone(timezone.utc)
-    end = day.replace(hour=23, minute=59, second=59, tzinfo=local_tz).astimezone(timezone.utc)
+    day = datetime.strptime(date_str, "%d.%m.%Y").replace(tzinfo=local_tz)
+    start = day.astimezone(UTC)
+    end = day.replace(hour=23, minute=59, second=59).astimezone(UTC)
     return start, end
 
 
@@ -1348,9 +1188,9 @@ def _as_utc(value: datetime) -> datetime:
 
     if value.tzinfo is None:
 
-        return value.replace(tzinfo=timezone.utc)
+        return value.replace(tzinfo=UTC)
 
-    return value.astimezone(timezone.utc)
+    return value.astimezone(UTC)
 
 
 def _format_moscow_dt(dt: datetime | None) -> str:
@@ -1392,42 +1232,16 @@ def _safe_text(value: Any) -> str:
 
 
 
-def _client_by_phone(db: Session, phone: str) -> Client | None:
-
-    if not phone.strip():
-
-        return None
-
-    try:
-
-        target_phone = normalize_phone_digits(phone)
-
-    except ValueError:
-
-        return None
-
-    exact = db.scalar(select(Client).where(Client.phone == phone, Client.deleted_at.is_(None)))
-
-    if exact is not None:
-
-        return exact
-
-    for client in db.scalars(select(Client).where(Client.phone != "", Client.deleted_at.is_(None))).all():
-
-        try:
-
-            if normalize_phone_digits(client.phone) == target_phone:
-
-                return client
-
-        except ValueError:
-
-            continue
-
-    return None
-
-
-
+def _client_by_phone(db: Session, phone: str, *, selected: Client | None = None) -> Client | None:
+    matches = phone_candidates(db, phone, selected=selected)
+    if len(matches) > 1:
+        raise HTTPException(
+            409, "Номер указан у нескольких клиентов. Уточните карточку в списке клиентов или у администратора.",
+        )
+    client = unique_phone_match(db, phone, candidates=matches)
+    if matches and client is None:
+        raise HTTPException(409, "Номер клиента изменился. Обновите данные перед повтором.")
+    return client
 
 
 def _owner_query():
@@ -1639,7 +1453,7 @@ def _ensure_permanent_telegram_owners(db: Session) -> None:
 
 def _ensure_owner_accounts(db: Session) -> None:
 
-    owners = db.scalars(_owner_query()).all()
+    owners = list(db.scalars(_owner_query()))
 
     primary_owner = next((owner for owner in owners if owner.is_primary_owner), None)
 
@@ -2250,7 +2064,7 @@ def _apply_runtime_migrations() -> None:
 
     if "telegram_link_codes" not in inspector.get_table_names():
 
-        TelegramLinkCode.__table__.create(bind=engine)
+        Base.metadata.tables[TelegramLinkCode.__tablename__].create(bind=engine)
 
     else:
 
@@ -2569,7 +2383,7 @@ def _apply_runtime_migrations() -> None:
 
     if "payroll_entries" not in inspector.get_table_names():
 
-        PayrollEntry.__table__.create(bind=engine)
+        Base.metadata.tables[PayrollEntry.__tablename__].create(bind=engine)
 
     else:
 
@@ -2583,7 +2397,7 @@ def _apply_runtime_migrations() -> None:
 
     if "incomes" not in inspector.get_table_names():
 
-        Income.__table__.create(bind=engine)
+        Base.metadata.tables[Income.__tablename__].create(bind=engine)
 
     # salary_per_shift column migration
 
@@ -2743,30 +2557,7 @@ def _apply_runtime_migrations() -> None:
 
 
 
-    # Миграция: percent INTEGER -> NUMERIC(7,5) для поддержки дробных процентов
-
-    if engine.dialect.name == "postgresql":
-
-        for table, column in [("staff_users", "default_percent"), ("booking_workers", "percent")]:
-
-            col_info = next(
-
-                (c for c in inspector.get_columns(table) if c["name"] == column), None
-
-            )
-
-            if col_info and str(col_info.get("type", "")).upper().startswith("INT"):
-
-                with engine.begin() as connection:
-
-                    connection.exec_driver_sql(
-
-                        f"ALTER TABLE {table} ALTER COLUMN {column} TYPE NUMERIC(7,5) USING {column}::numeric"
-
-                    )
-
-
-
+    # Расширение колонок процентов вынесено в миграцию 019.
     # Миграция расписания: старая схема (0=Пн..6=Вс) -> новая (0=Сб, 1=Вс, 2=Пн..6=Пт)
 
     if "schedule_entries" in inspector.get_table_names():
@@ -2879,32 +2670,19 @@ def _apply_runtime_migrations() -> None:
 
                 with engine.begin() as connection:
 
-                    try:
+                    # Сбой DDL должен откатить этап, иначе вместо JSON или
+                    # строки в старых записях может появиться числовая единица.
+                    connection.exec_driver_sql(
+                        f"ALTER TABLE services ADD COLUMN {col} {col_type} NOT NULL DEFAULT {col_default}"
+                    )
 
-                        connection.exec_driver_sql(
-
-                            f"ALTER TABLE services ADD COLUMN {col} {col_type} NOT NULL DEFAULT {col_default}"
-
-                        )
-
-                    except Exception:
-
-                        connection.exec_driver_sql(
-
-                            f"ALTER TABLE services ADD COLUMN {col} {col_type} NOT NULL DEFAULT 1"
-
-                        )
-
-
-
-    # Миграция: таблица долей прибыли владельцев
-
+    # Миграция таблицы долей прибыли владельцев
     if "owner_profit_shares" not in inspector.get_table_names():
 
-        OwnerProfitShare.__table__.create(bind=engine)
+        Base.metadata.tables[OwnerProfitShare.__tablename__].create(bind=engine)
 
     if "stock_categories" not in inspector.get_table_names():
-        StockCategory.__table__.create(bind=engine)
+        Base.metadata.tables[StockCategory.__tablename__].create(bind=engine)
 
     stock_columns = {col["name"] for col in inspector.get_columns("stock_items")} if "stock_items" in inspector.get_table_names() else set()
     if "category_id" not in stock_columns and "stock_items" in inspector.get_table_names():
@@ -2914,7 +2692,7 @@ def _apply_runtime_migrations() -> None:
             )
 
     if "booking_materials" not in inspector.get_table_names():
-        BookingMaterial.__table__.create(bind=engine)
+        Base.metadata.tables[BookingMaterial.__tablename__].create(bind=engine)
 
     # Миграция: override распределения денег по записи (JSON: {materialsCost})
     if "bookings" in inspector.get_table_names():
@@ -3057,9 +2835,9 @@ def _apply_runtime_migrations() -> None:
                         f"ALTER TABLE {_table} ADD COLUMN deleted_at TIMESTAMP"
                     )
     if "data_cleanup_batches" not in inspector.get_table_names():
-        DataCleanupBatch.__table__.create(bind=engine)
+        Base.metadata.tables[DataCleanupBatch.__tablename__].create(bind=engine)
     if "trash_items" not in inspector.get_table_names():
-        TrashItem.__table__.create(bind=engine)
+        Base.metadata.tables[TrashItem.__tablename__].create(bind=engine)
     # Горячие индексы (AUDIT-16): create_all их не добавляет в существующие БД.
     # CREATE INDEX IF NOT EXISTS валиден и в SQLite, и в PostgreSQL.
     for index_statement in (
@@ -3079,11 +2857,8 @@ def _apply_runtime_migrations() -> None:
         "CREATE INDEX IF NOT EXISTS ix_trash_batch_id ON trash_items (batch_id)",
         "CREATE INDEX IF NOT EXISTS ix_trash_entity ON trash_items (entity_type, entity_id)",
     ):
-        try:
-            with engine.begin() as connection:
-                connection.exec_driver_sql(index_statement)
-        except Exception:
-            logger.warning("Index creation skipped: %s", index_statement)
+        with engine.begin() as connection:
+            connection.exec_driver_sql(index_statement)
 
 
 
@@ -3317,7 +3092,7 @@ def _sanitize_notification_message(message: str) -> str:
 
 
 
-_TEXT_REPAIR_TARGETS: tuple[tuple[type, tuple[str, ...]], ...] = (
+_TEXT_REPAIR_TARGETS: tuple[tuple[type[Base], tuple[str, ...]], ...] = (
     (StaffUser, ("name", "city", "experience", "specialty", "about")),
     (Client, ("name", "car", "plate", "notes")),
     (Service, ("name", "category", "description")),
@@ -3347,11 +3122,7 @@ def _repair_text_data(db: Session) -> None:
         fixed_message = _sanitize_notification_message(notification.message)
 
         if not fixed_message:
-
-            db.delete(notification)
-
-            changed = True
-
+            # При обновлении схемы данные с пустым/неразборчивым текстом сохраняем.
             continue
 
         if fixed_message != notification.message:
@@ -3382,43 +3153,12 @@ def _repair_text_data(db: Session) -> None:
 
 
 
-_text_repair_attempted = False
-
-
-
-def get_db_with_text_repair() -> Any:
-
-    """get_db с гарантированным одноразовым ремонтом mojibake.
-
-    Vercel serverless не исполняет FastAPI startup-события, поэтому ремонт
-
-    выполняется при первом запросе с БД (один раз на процесс, собственная
-
-    сессия с commit). Повторный запуск безвреден — ремонт идемпотентен.
-
-    """
-
-    global _text_repair_attempted
-
-    if not _text_repair_attempted:
-
-        _text_repair_attempted = True
-
-        try:
-
-            with session_scope() as repair_db:
-
-                _repair_text_data(repair_db)
-
-        except Exception:
-
-            logger.warning("TEXT_REPAIR: стартовый ремонт mojibake не удался", exc_info=True)
-
+def get_db_after_migrations() -> Any:
+    ensure_database_ready()
     yield from get_db()
 
 
-
-app.dependency_overrides[get_db] = get_db_with_text_repair
+app.dependency_overrides[get_db] = get_db_after_migrations
 
 
 
@@ -3742,6 +3482,7 @@ def _client_summary_payload(
     return ClientSummaryPayload(
 
         id=client.id,
+        archivedAt=_as_utc(client.archived_at) if client.archived_at else None,
 
         name=client.name,
 
@@ -3835,27 +3576,7 @@ def _booking_status_short_label(status_value: str) -> str:
 
 def _format_local_datetime(value: datetime) -> str:
 
-    return _as_utc(value).astimezone().strftime("%d.%m.%Y %H:%M")
-
-
-
-
-
-def _parse_booking_datetime(date_value: str, time_value: str) -> datetime | None:
-
-    raw = f"{date_value.strip()} {time_value.strip()}"
-
-    for fmt in ("%d.%m.%Y %H:%M", "%Y-%m-%d %H:%M"):
-
-        try:
-
-            return datetime.strptime(raw, fmt)
-
-        except ValueError:
-
-            continue
-
-    return None
+    return _as_utc(value).astimezone(_business_tz()).strftime("%d.%m.%Y %H:%M")
 
 
 
@@ -3950,11 +3671,7 @@ def _booking_slot_fields_changed(booking: Booking, updates: dict) -> bool:
 
         return True
 
-    if "duration" in updates and updates.get("duration") != booking.duration:
-
-        return True
-
-    return False
+    return "duration" in updates and updates.get("duration") != booking.duration
 
 
 
@@ -4014,7 +3731,7 @@ def _ensure_booking_datetime_not_in_past(date_value: str, time_value: str, role:
 
         )
 
-    current_local = datetime.now().replace(second=0, microsecond=0)
+    current_local = _business_wall_time().replace(second=0, microsecond=0)
 
     if scheduled_at < current_local:
 
@@ -4169,7 +3886,7 @@ def _slot_occupancy(
     )
     if booking_id:
         query = query.where(Booking.id != booking_id)
-    matches = Booking.box.in_(box_names)
+    matches: ColumnElement[bool] = Booking.box.in_(box_names)
     if worker_ids:
         # LEFT JOIN сохраняет занятость бокса, даже если мастер ещё не назначен.
         query = query.add_columns(BookingWorker.worker_id, BookingWorker.worker_name).outerjoin(
@@ -4285,17 +4002,17 @@ def _booking_slot_availability(
         duration = ((duration + 59) // 60) * 60
     active_boxes, hourly_prices = _booking_box_catalog(
         db, resource_group or _service_resource_group(service),
-        rental_fallback=service.price if rental else None,
+        rental_fallback=service.price if rental and service is not None else None,
     )
     busy_intervals: dict[str, list[tuple[datetime, datetime]]] = {}
     for row, interval in _slot_occupancy(db, date_value, active_boxes):
         if row.box != DETAILING_REQUEST_BOX:
             busy_intervals.setdefault(row.box, []).append(interval)
-    for intervals in busy_intervals.values():
-        intervals.sort(reverse=True)
+    for box_intervals in busy_intervals.values():
+        box_intervals.sort(reverse=True)
 
     slots: list[BookingAvailabilitySlotPayload] = []
-    now_local = datetime.now().replace(second=0, microsecond=0)
+    now_local = _business_wall_time().replace(second=0, microsecond=0)
 
     for slot in _build_schedule_slots(open_minutes, close_minutes):
 
@@ -4384,7 +4101,7 @@ def _ensure_booking_has_no_conflicts(
 
     duration: int,
 
-    box: str,
+    box: str | None,
 
     worker_ids: set[str],
 
@@ -4453,6 +4170,8 @@ def _resolve_booking_write_conflict(
     exc: IntegrityError,
     *,
     op_key: str | None,
+    fingerprint: str | None = None,
+    role: str | None = None,
     booking_id: str | None = None,
     box: str | None = None,
     date_value: str | None = None,
@@ -4468,7 +4187,8 @@ def _resolve_booking_write_conflict(
     if op_key:
         existing = _find_by_op_key(db, Booking, op_key)
         if existing is not None:
-            return _booking_payload_for_response(db, existing)
+            check_replay(existing, fingerprint)
+            return _booking_payload_for_response(db, existing, role)
     if box:
         clash = db.scalar(
             select(Booking.id).where(
@@ -4507,7 +4227,7 @@ def _load_penalties(
         ))
     if worker_ids is not None:
         query = query.where(Penalty.worker_id.in_(worker_ids))
-    return db.scalars(query).all()
+    return list(db.scalars(query))
 
 
 
@@ -4694,7 +4414,7 @@ def _payroll_bookings_query(worker_ids: list[str] | set[str]):
 
 def _worker_payroll_summaries(
     db: Session,
-    workers: list[StaffUser],
+    workers: Sequence[StaffUser],
     complaints_by_worker: dict[str, list[Penalty]],
     *,
     loaded_bookings: list[Booking] | None = None,
@@ -4746,9 +4466,9 @@ class _WorkerPayrollTotals:
     revenue: int = 0
     earned: int = 0
     extra: int = 0
-    by_kind: dict[str, int] = field(default_factory=dict)
-    bookings: list[WorkerPayrollBookingPayload] = field(default_factory=list)
-    entries: list[PayrollEntry] = field(default_factory=list)
+    by_kind: dict[str, int] = dataclass_field(default_factory=dict)
+    bookings: list[WorkerPayrollBookingPayload] = dataclass_field(default_factory=list)
+    entries: list[PayrollEntry] = dataclass_field(default_factory=list)
 
     def add_booking(self, booking: Booking, earned: int, extra: int) -> None:
         self.completed += 1
@@ -4759,7 +4479,7 @@ class _WorkerPayrollTotals:
 
 def _worker_payroll_summaries_from_data(
     db: Session,
-    workers: list[StaffUser],
+    workers: Sequence[StaffUser],
     completed_bookings: Iterable[Booking],
     entries: Iterable[PayrollEntry],
     complaints_by_worker: dict[str, list[Penalty]],
@@ -4868,7 +4588,7 @@ def _worker_payroll_summaries_from_data(
             summary.entries.append(entry)
     actor_ids = {entry.actor_id for summary in totals.values() for entry in summary.entries}
     for missing in id_batches(actor_ids - actors.keys()):
-        actors.update(db.execute(select(StaffUser.id, StaffUser.name).where(StaffUser.id.in_(missing))).all())
+        actors.update({key: name for key, name in db.execute(select(StaffUser.id, StaffUser.name).where(StaffUser.id.in_(missing)))})
     result: dict[str, WorkerPayrollSummaryPayload] = {}
     from datetime import date as _date
     # Инспекции смен не зависят от мастера — вычисляем один раз для всех,
@@ -5061,7 +4781,7 @@ def _booking_payload(
 
         price=booking.price,
 
-        status=booking.status,
+        status=type_cast(BookingStatus, booking.status),
 
         workers=[
 
@@ -5095,11 +4815,11 @@ def _booking_payload(
 
         box=booking.box,
 
-        paymentType={"card": "transfer", "online": "invoice"}.get(booking.payment_type, booking.payment_type),
+        paymentType=type_cast(PaymentType, {"card": "transfer", "online": "invoice"}.get(booking.payment_type, booking.payment_type)),
 
         paymentSettled=booking.payment_settled,
 
-        createdAt=booking.created_at,
+        createdAt=_as_utc(booking.created_at),
 
         notes=booking.notes,
 
@@ -5119,7 +4839,7 @@ def _booking_payload(
                 name=mat.name,
                 qty=mat.qty,
                 unit=mat.unit,
-                unitPrice=mat.unit_price,
+                unitPrice=float(mat.unit_price),
             )
             for mat in booking.materials
         ],
@@ -5222,7 +4942,7 @@ def _stock_payload(item: StockItem) -> StockItemPayload:
         name=item.name,
         qty=item.qty,
         unit=item.unit,
-        unitPrice=item.unit_price,
+        unitPrice=float(item.unit_price),
         category=item.category,
         categoryId=item.category_id,
     )
@@ -5231,13 +4951,17 @@ def _stock_payload(item: StockItem) -> StockItemPayload:
 
 
 
-def _repayment_expense_ids(db: Session) -> set[str]:
+def _repayment_expense_ids(db: Session, ids: list[str] | None = None) -> set[str]:
     """Расход уже признан при покупке за свои. Погашение меняет только кассу и долг."""
-    return set(db.scalars(select(PiggyBankTransaction.expense_id).where(
+    query = select(PiggyBankTransaction.expense_id).where(
         PiggyBankTransaction.deleted_at.is_(None),
         PiggyBankTransaction.transaction_type == "debt_repayment",
         PiggyBankTransaction.expense_id.is_not(None),
-    )))
+    )
+    if ids is None:
+        return {value for value in db.scalars(query) if value is not None}
+    return {value for batch in id_batches(ids)
+            for value in db.scalars(query.where(PiggyBankTransaction.expense_id.in_(batch))) if value is not None}
 
 
 def _expense_payload(expense: Expense, repayment_ids: set[str] | None = None) -> ExpensePayload:
@@ -5248,7 +4972,7 @@ def _expense_payload(expense: Expense, repayment_ids: set[str] | None = None) ->
 
         title=expense.title,
 
-        amount=money(expense.amount),
+        amount=float(money(expense.amount)),
 
         category=expense.category,
 
@@ -5272,7 +4996,7 @@ def _income_payload(income: Income) -> IncomePayload:
 
         id=income.id,
 
-        amount=money(income.amount),
+        amount=float(money(income.amount)),
 
         source=income.source,
 
@@ -5348,11 +5072,11 @@ def _service_payload(service: Service) -> ServicePayload:
         materialConsumption=service.material_consumption,
 
         isFixedMaster=service.is_fixed_master,
-        masterPayType=service.master_pay_type or "",
+        masterPayType=type_cast(MasterPayType, service.master_pay_type or ""),
         masterPayValue=service.master_pay_value or 0,
-        piggyPayType=service.piggy_pay_type or "",
+        piggyPayType=type_cast(PiggyPayType, service.piggy_pay_type or ""),
         piggyPayValue=service.piggy_pay_value or 0,
-        ownerPayType=service.owner_pay_type or "",
+        ownerPayType=type_cast(OwnerPayType, service.owner_pay_type or ""),
         ownerPayValue=service.owner_pay_value or 0,
         ownerSplitEnabled=service.owner_split_enabled if service.owner_split_enabled is not None else True,
         materials=service.materials or [],
@@ -5545,7 +5269,7 @@ def _settings_payload(db: Session) -> SettingsBundlePayload:
 
     owner_security_default = {"twoFactor": False}
 
-    defaults = {
+    defaults: dict[str, dict[str, Any]] = {
         "admin_profile": admin_profile_default,
         "admin_notification_settings": _ADMIN_NOTIFICATION_DEFAULTS,
         "owner_company": owner_company_default,
@@ -5740,7 +5464,7 @@ def _scoped_settings_payload(
 def _session_payload(session_data: dict) -> SessionPayload:
 
     return SessionPayload(
-
+        databaseResetEnabled=session_data["role"] == "owner" and not session_data.get("isPreview") and _database_reset_enabled(),
         role=session_data["role"],
 
         actorId=session_data["actorId"],
@@ -5765,7 +5489,7 @@ def _session_payload(session_data: dict) -> SessionPayload:
 
 def _mark_overdue_bookings_for_admin_review(db: Session) -> None:
 
-    now_local = datetime.now().replace(second=0, microsecond=0)
+    now_local = _business_wall_time().replace(second=0, microsecond=0)
 
     changed = False
 
@@ -5835,6 +5559,7 @@ def _build_bootstrap(
     compact: bool = False,
     include_history: bool = False,
     defer_history: bool = False,
+    session_version: int = 1,
 ) -> BootstrapPayload:
 
     role = session_data["role"]
@@ -5873,9 +5598,12 @@ def _build_bootstrap(
     workers = [] if role == "client" else db.scalars(workers_query).all()
 
     clients: list[ClientSummaryPayload] = []
+    dashboard_v2 = session_version == 2 and compact and defer_history and not include_history
+    directory_count = 0
+    clients_deferred = False
     stock_items: list[StockItemPayload] = []
     expenses: list[ExpensePayload] = []
-    stock_rows = []
+    stock_rows: Sequence[StockItem] = []
 
     # Старые клиенты читают полные суммы и историю из compact-сессии.
     # Новый интерфейс запрашивает расчёт и архив отдельно при открытии экрана.
@@ -5896,10 +5624,15 @@ def _build_bootstrap(
     stock_query = select(StockItem).order_by(StockItem.name)
 
     expense_query = select(Expense).where(Expense.deleted_at.is_(None)).order_by(
-
-        Expense.date.desc(), Expense.created_at.desc()
-
+        Expense.date.desc(), Expense.created_at.desc(), Expense.id.desc(),
     )
+    income_query = select(Income).where(Income.deleted_at.is_(None)).order_by(
+        Income.created_at.desc(), Income.id.desc(),
+    )
+    if dashboard_v2 and role in {"owner", "accountant"}:
+        today = _local_today()
+        expense_query = dashboard_budget(expense_query, Expense, today)
+        income_query = dashboard_budget(income_query, Income, today)
 
 
 
@@ -5927,29 +5660,24 @@ def _build_bootstrap(
 
         if role in {"admin", "owner", "accountant"}:
 
-            vehicles_by_client = _client_vehicles_map(db)
-            clients = [
-
-                _client_summary_payload(item, vehicles_by_client)
-
-                for item in db.scalars(
-
-                    select(Client).where(Client.deleted_at.is_(None)).order_by(
-
-                        Client.updated_at.desc(), Client.created_at.desc()
-
-                    )
-
-                ).all()
-
-            ]
+            if dashboard_v2:
+                directory_count = client_count(db)
+                clients_deferred = directory_count > INLINE_CLIENTS
+            if not clients_deferred:
+                vehicles_by_client = _client_vehicles_map(db)
+                clients = [
+                    _client_summary_payload(item, vehicles_by_client)
+                    for item in db.scalars(client_directory())
+                ]
+                directory_count = len(clients)
 
             stock_rows = db.scalars(stock_query).all()
             stock_items = [_stock_payload(item) for item in stock_rows]
 
             if not compact or role != "admin":
-                repayment_ids = _repayment_expense_ids(db)
-                expenses = [_expense_payload(item, repayment_ids) for item in db.scalars(expense_query)]
+                expense_rows = db.scalars(expense_query).all()
+                repayment_ids = _repayment_expense_ids(db, [row.id for row in expense_rows] if dashboard_v2 else None)
+                expenses = [_expense_payload(item, repayment_ids) for item in expense_rows]
 
     booking_rows = db.scalars(bookings_query).unique().all()
     # Проценты по основной услуге зависят и от жалоб на других мастеров записи.
@@ -5969,7 +5697,7 @@ def _build_bootstrap(
         penalties = [_penalty_payload(item) for item in complaints_by_worker.get(actor_id, [])]
 
     # Владелец и бухгалтер запрашивают ведомость за выбранный период на экране зарплат.
-    payroll_summaries = None if skip_payroll else {}
+    payroll_summaries: dict[str, WorkerPayrollSummaryPayload] | None = None if skip_payroll else {}
     if workers and payroll_summaries is not None:
         completed = [row for row in booking_rows if row.status == "completed"]
         catalog = None
@@ -6008,7 +5736,8 @@ def _build_bootstrap(
         else None,
 
         clients=clients,
-
+        clientCount=directory_count,
+        clientsDeferred=clients_deferred,
         bookings=bookings,
         bookingHistoryFrom=history_from.strftime("%d.%m.%Y") if history_from else None,
 
@@ -6024,12 +5753,7 @@ def _build_bootstrap(
             for cat in db.scalars(select(StockCategory).order_by(StockCategory.name)).all()
         ] if not compact or role not in {"client", "worker"} else [],
         expenses=expenses,
-        incomes=[
-            _income_payload(item)
-            for item in db.scalars(
-                select(Income).where(Income.deleted_at.is_(None)).order_by(Income.created_at.desc())
-            )
-        ] if role in {"owner", "accountant"} else [],
+        incomes=[_income_payload(item) for item in db.scalars(income_query)] if role in {"owner", "accountant"} else [],
 
         penalties=penalties,
 
@@ -6226,9 +5950,9 @@ def _read_role_preview(db: Session, telegram_id: str) -> dict:
         # падало с TypeError, ошибка глоталась и предпросмотр всегда был пуст.
         set_at = datetime.fromisoformat(str(value.get("setAt", "")))
         if set_at.tzinfo is None:
-            set_at = set_at.replace(tzinfo=timezone.utc)
+            set_at = set_at.replace(tzinfo=UTC)
         else:
-            set_at = set_at.astimezone(timezone.utc)
+            set_at = set_at.astimezone(UTC)
         if _now() - set_at > timedelta(hours=24):
             if row is not None:
                 db.delete(row)
@@ -6500,7 +6224,7 @@ def register_or_login_client(
         )
         if existing is not None:
             if payload.phone:
-                phone_client = _client_by_phone(db, payload.phone)
+                phone_client = _client_by_phone(db, payload.phone, selected=existing)
                 if (
                     phone_client is not None
                     and phone_client.id != existing.id
@@ -6510,6 +6234,10 @@ def register_or_login_client(
                         status_code=status.HTTP_409_CONFLICT,
                         detail="Этот Telegram уже привязан к другому клиенту",
                     )
+            _lock_money_record(db, Client, existing.id, allow_references=True)
+            existing = db.get(Client, existing.id, populate_existing=True)
+            if existing is None or existing.deleted_at is not None or existing.telegram_id != telegram_id:
+                raise HTTPException(409, "Привязка клиента изменилась. Откройте приложение заново.")
             if payload.name:
                 existing.name = payload.name
             if payload.car:
@@ -6517,6 +6245,7 @@ def register_or_login_client(
             if payload.plate:
                 existing.plate = payload.plate
             existing.updated_at = _now()
+            change_archive(db, existing, False, "login")
             db.commit()
             db.refresh(existing)
             return _build_bootstrap(
@@ -6555,8 +6284,6 @@ def register_or_login_client(
                     )
                     phone_owner.telegram_id = telegram_id
                     phone_owner.updated_at = _now()
-                    db.commit()
-                    db.refresh(phone_owner)
                 else:
                     raise HTTPException(
                         status_code=status.HTTP_409_CONFLICT,
@@ -6570,6 +6297,8 @@ def register_or_login_client(
                 _require_client_phone_verification(db, telegram_id, payload.phone)
                 phone_owner.telegram_id = telegram_id
                 phone_owner.updated_at = _now()
+            if telegram_id:
+                change_archive(db, phone_owner, False, "login")
                 db.commit()
                 db.refresh(phone_owner)
             return _build_bootstrap(
@@ -6667,6 +6396,7 @@ async def authenticate_via_telegram(
     compact: bool = False,
     include_history: bool = False,
     defer_history: bool = False,
+    session_version: int = 1,
 ) -> BootstrapPayload:
     _check_rate_limit(_request_ip(request))
     authorization = (request.headers.get("authorization") or "").strip()
@@ -6685,6 +6415,7 @@ async def authenticate_via_telegram(
         )
     return _build_bootstrap(
         db, session_data, compact=compact, include_history=include_history, defer_history=defer_history,
+        session_version=session_version,
     )
 
 
@@ -6696,6 +6427,7 @@ def link_staff_account(
     compact: bool = False,
     include_history: bool = False,
     defer_history: bool = False,
+    session_version: int = 1,
 ) -> BootstrapPayload:
     client_ip = request.client.host if request.client else "unknown"
     # Брутфорс-защита: как в /api/auth/staff/login.
@@ -6741,6 +6473,7 @@ def link_staff_account(
         compact=compact,
         include_history=include_history,
         defer_history=defer_history,
+        session_version=session_version,
     )
 
 
@@ -6792,6 +6525,7 @@ def switch_role(
     db: Session = Depends(get_db),
     compact: bool = False,
     defer_history: bool = False,
+    session_version: int = 1,
 ) -> BootstrapPayload:
     current_role = session_data["role"]
     if current_role not in {"owner", "admin", "worker", "accountant"}:
@@ -6820,6 +6554,7 @@ def switch_role(
         compact=compact,
         include_history=not defer_history,
         defer_history=defer_history,
+        session_version=session_version,
     )
 
 
@@ -6893,9 +6628,9 @@ def _validated_booking_workers(
 
     for worker_id in ordered_ids:
 
-        worker = db_workers.get(worker_id)
+        staff_worker = db_workers.get(worker_id)
 
-        if worker is None or worker.role not in ("worker", "owner") or not worker.active:
+        if staff_worker is None or staff_worker.role not in ("worker", "owner") or not staff_worker.active:
 
             raise HTTPException(
 
@@ -6911,9 +6646,9 @@ def _validated_booking_workers(
 
             BookingWorkerPayload(
 
-                workerId=worker.id,
+                workerId=staff_worker.id,
 
-                workerName=worker.name,
+                workerName=staff_worker.name,
 
                 percent=clamp_worker_percent(worker_input.percent),
                 payType=worker_input.payType or "percent",
@@ -6938,17 +6673,14 @@ def _ensure_worker_percent_cap(workers: list) -> None:
     не-фиксированный мастер; сумма считается по всем (как totalNewBookingPercent).
     """
 
-    if any((w.payType or "percent") != "fixed" for w in workers):
-
-        if sum(float(w.percent or 0) for w in workers) > 100:
-
-            raise HTTPException(
-
-                status_code=status.HTTP_400_BAD_REQUEST,
-
-                detail="Суммарный процент мастеров не может превышать 100",
-
-            )
+    if (
+        any((w.payType or "percent") != "fixed" for w in workers)
+        and sum(float(w.percent or 0) for w in workers) > 100
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Суммарный процент мастеров не может превышать 100",
+        )
 
 
 def _ensure_subtract_fits_net(db: Session, booking: Booking, new_subtract_total: int) -> None:
@@ -7069,9 +6801,8 @@ def _send_telegram_safe(chat_id: str | None, text: str) -> None:
 
         send_telegram_message(chat_id, text)
 
-    except Exception as exc:
-
-        logger.warning("Ошибка отправки Telegram-уведомления (chat_id=%s): %s", chat_id, exc)
+    except (OSError, RuntimeError, HTTPClientError, ValueError, TypeError) as exc:
+        logger.warning("Ошибка отправки Telegram-уведомления (%s)", type(exc).__name__)
 
 
 def tg_notify(db: Session, chat_id: str | None, text: str) -> None:
@@ -7217,29 +6948,19 @@ def _all_owner_telegram_recipients(db: Session) -> list[StaffUser]:
 
 def _booking_reminder_target_date(days_ahead: int = 1) -> str:
 
-    return (datetime.now() + timedelta(days=days_ahead)).strftime("%d.%m.%Y")
+    return (_business_now() + timedelta(days=days_ahead)).strftime("%d.%m.%Y")
 
 
 def _get_booking_reminder_hours(owner_settings: dict[str, Any]) -> int:
     """Вытащить из настроек владельца за сколько часов слать напоминание (1..168)."""
-    raw = owner_settings.get("bookingReminderHours")
-    if raw is not None:
-        try:
-            hours = int(raw)
-            return max(1, min(168, hours))
-        except Exception:
-            pass
-    # fallback старый ключ в днях
-    raw_days = owner_settings.get("bookingReminderDays")
-    if raw_days is not None:
-        try:
-            return max(1, min(168, int(raw_days) * 24))
-        except Exception:
-            pass
+    for field_name, factor in (("bookingReminderHours", 1), ("bookingReminderDays", 24)):
+        raw = owner_settings.get(field_name)
+        if raw is not None:
+            try:
+                return max(1, min(168, int(raw) * factor))
+            except (TypeError, ValueError, OverflowError):
+                logger.warning("Некорректное значение настройки %s", field_name)
     return 24
-
-
-
 
 
 def _worker_notification_settings_map(db: Session) -> dict[str, dict[str, Any]]:
@@ -7430,7 +7151,7 @@ def _period_to_date_range(period: str) -> tuple[date, date]:
 
     raise HTTPException(
 
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
 
         detail="period must be week, month or year",
 
@@ -7535,115 +7256,32 @@ def _booking_worker_reminder_message(booking: Booking, worker_name: str) -> str:
 
 
 def _dispatch_booking_reminders(
-
     db: Session,
-
     *,
-
     target_date: str | None = None,
-
     force: bool = False,
-
+    pending: list[str] | None = None,
 ) -> OwnerReminderDispatchPayload:
-
-    owner_settings = _setting(
-
-        db,
-
-        "owner_notification_settings",
-
-        {
-
-            "telegramBot": True,
-
-            "emailReports": True,
-
-            "smsReminders": False,
-
-            "lowStock": True,
-
-            "dailyReport": True,
-
-            "weeklyReport": False,
-
-            "bookingReminders": True,
-
-            "bookingReminderHours": 24,
-
-            "bookingReminderDays": 1,
-
-        },
-
-    )
-
-    # интервал напоминания: от 1 часа до 7 дней (1..168 часов)
-    reminder_hours = _get_booking_reminder_hours(owner_settings)
-
-    # ручной вызов с явной датой — сохраняет старое поведение (по дате)
-    explicit_date = (target_date or "").strip()
-    if explicit_date:
-        reminder_date = explicit_date
-        use_date_filter = True
-        target_dt = None
-        window = None
-    else:
-        # автоматический режим (cron / без даты) — учитываем настройки интервала
-        if reminder_hours >= 24 and reminder_hours % 24 == 0:
-            days = reminder_hours // 24
-            reminder_date = _booking_reminder_target_date(days_ahead=days)
-            use_date_filter = True
-            target_dt = None
-            window = None
-        else:
-            # часовой режим: напоминание за N часов до точного времени записи
-            now = datetime.now()
-            target_dt = now + timedelta(hours=reminder_hours)
-            reminder_date = target_dt.strftime("%d.%m.%Y")
-            use_date_filter = False
-            # окно ±40 минут, чтобы часовой cron (раз в час) гарантированно поймал запись
-            window = timedelta(minutes=40)
-
-    if not owner_settings.get("bookingReminders", True) and not force:
-
+    """Создать уведомления и задания. Сеть вызывается только после commit."""
+    prefs = _setting(db, "owner_notification_settings", {})
+    hours = _get_booking_reminder_hours(prefs)
+    now = _business_now()
+    current_utc = now.astimezone(UTC)
+    target = (current_utc + timedelta(hours=hours)).astimezone(now.tzinfo)
+    explicit = (target_date or "").strip()
+    reminder_date = explicit or target.strftime("%d.%m.%Y")
+    if not prefs.get("bookingReminders", True) and not force:
         return OwnerReminderDispatchPayload(
-
             message="Автоматические напоминания отключены в настройках владельца.",
-
-            targetDate=reminder_date,
-
-            clientReminders=0,
-
-            workerReminders=0,
-
-            telegramDelivered=0,
-
+            targetDate=reminder_date, clientReminders=0, workerReminders=0, telegramDelivered=0,
         )
-
-
-
-    reminder_state = _booking_reminder_state(db)
-
-    deliveries = reminder_state.get("deliveries")
-
-    if not isinstance(deliveries, dict):
-
-        deliveries = {}
-
-    deliveries = _cleanup_booking_reminder_deliveries(deliveries)
-
-
-
+    state = locked_state(db, BOOKING_REMINDER_STATE_KEY)
+    old = state.mapping.get("deliveries")
+    deliveries = _cleanup_booking_reminder_deliveries(old if isinstance(old, dict) else {})
     worker_settings = _worker_notification_settings_map(db)
-
-    telegram_enabled = bool(owner_settings.get("telegramBot", True))
-
-    client_reminders = 0
-
-    worker_reminders = 0
-
-    telegram_delivered = 0
-
-
+    telegram_enabled = bool(prefs.get("telegramBot", True))
+    counts = {"client": 0, "worker": 0}
+    jobs: list[str] = []
 
     # Получатели — клиент и мастера основной услуги. Допуслуги нужны только
     # для текста, загружаем их отдельно, чтобы не умножать строки мастеров.
@@ -7669,155 +7307,73 @@ def _dispatch_booking_reminders(
         .where(*eligible)
         .order_by(Booking.time.asc(), Booking.created_at.asc())
     )
-    if use_date_filter:
-        bookings = db.scalars(query.where(Booking.date == reminder_date)).unique().all()
+    # При задержке планировщика обрабатываем все уже наступившие сроки до
+    # начала визита. Не отправляем раньше срока и не будим клиентов в полночь
+    # при интервале, кратном 24 ч. Поддерживаем и старые форматы дат.
+    if explicit:
+        days = [explicit]
     else:
-        if target_dt is None or window is None:
-            raise RuntimeError("reminder hourly mode requires target_dt and window")
-        # Окно ±40 минут может пересекать полночь. Отбираем даты до загрузки
-        # получателей, сохраняя оба формата и старые записи без ведущих нулей.
-        first = (target_dt - window).date()
-        last = (target_dt + window).date()
         days = []
         for raw in db.scalars(select(Booking.date).where(*eligible).distinct()):
-            parsed = _parse_booking_datetime(raw, "00:00")
-            if parsed is not None and first <= parsed.date() <= last:
+            day = _parse_booking_datetime(raw, "00:00")
+            if day is not None and now.date() <= day.date() <= target.date():
                 days.append(raw)
-        bookings = []
-        candidates = db.scalars(query.where(Booking.date.in_(days))).unique() if days else ()
-        for cand in candidates:
-            dt = _parse_booking_datetime(cand.date, cand.time)
-            if dt is not None and abs(dt - target_dt) <= window:
-                bookings.append(cand)
-
+    bookings = db.scalars(query.where(Booking.date.in_(days))).unique().all() if days else []
+    latest_delay = 0
     for booking in bookings:
+        when = _parse_booking_datetime(booking.date, booking.time)
+        if when is None:
+            continue
+        planned, start = reminder_timing(when, now, hours)
+        if start <= current_utc or (not explicit and planned > current_utc):
+            continue
 
-        client = booking.client
+        def notify(
+            role: str, actor: str, chat_id: str | None, text: str,
+            booking: Booking = booking, planned: datetime = planned, start: datetime = start,
+        ) -> None:
+            nonlocal latest_delay
+            prefix = "client" if role == "client" else f"worker:{actor}"
+            legacy = f"{prefix}:{booking.id}:{booking.date}"
+            key = f"{legacy}:{booking.time}:v2:{actor}"
+            # Не дублируем уже отправленное старой версией. Начиная с v2,
+            # смена интервала не создаёт второе напоминание на тот же визит.
+            if not force and any(k in deliveries for k in (key, legacy, f"{legacy}:{booking.time}:{hours}h")):
+                return
+            db.add(Notification(
+                id=f"n-{uuid4()}", recipient_role=role, recipient_id=actor, message=text,
+                read=False, created_at=_now(),
+            ))
+            counts[role] += 1
+            deliveries[key] = current_utc.isoformat()
+            latest_delay = max(latest_delay, int((current_utc - planned).total_seconds()))
+            if telegram_enabled and chat_id:
+                job = enqueue_tg_message(db, chat_id, text, reminder={
+                    "kind": role, "actor": actor, "booking": booking.id,
+                    "date": booking.date, "time": booking.time, "box": booking.box,
+                    "planned": planned.isoformat(), "expires": start.isoformat(),
+                })
+                if job:
+                    jobs.append(job.id)
 
-        if use_date_filter:
-            client_key = f"client:{booking.id}:{reminder_date}"
-        else:
-            client_key = f"client:{booking.id}:{booking.date}:{booking.time}:{reminder_hours}h"
-
-        client_message = _booking_client_reminder_message(booking)
-
-        if client is not None and (force or client_key not in deliveries):
-
-            db.add(
-
-                Notification(
-
-                    id=f"n-{uuid4()}",
-
-                    recipient_role="client",
-
-                    recipient_id=client.id,
-
-                    message=client_message,
-
-                    read=False,
-
-                    created_at=_now(),
-
-                )
-
-            )
-
-            client_reminders += 1
-
-            deliveries[client_key] = _serialize_state_datetime(_now())
-
-            if telegram_enabled and client.telegram_id:
-
-                _send_telegram_safe(client.telegram_id, client_message)
-
-                telegram_delivered += 1
-
-
-
+        if booking.client is not None:
+            notify("client", booking.client.id, booking.client.telegram_id, _booking_client_reminder_message(booking))
         for link in booking.worker_links:
+            if worker_settings.get(link.worker_id, {}).get("reminders", False):
+                notify("worker", link.worker_id, link.worker.telegram_chat_id if link.worker else None,
+                       _booking_worker_reminder_message(booking, link.worker_name))
 
-            worker_preferences = worker_settings.get(link.worker_id, {})
-
-            if not worker_preferences.get("reminders", False):
-
-                continue
-
-            if use_date_filter:
-                worker_key = f"worker:{link.worker_id}:{booking.id}:{reminder_date}"
-            else:
-                worker_key = f"worker:{link.worker_id}:{booking.id}:{booking.date}:{booking.time}:{reminder_hours}h"
-
-            if not force and worker_key in deliveries:
-
-                continue
-
-            worker = link.worker
-
-            worker_message = _booking_worker_reminder_message(booking, link.worker_name)
-
-            db.add(
-
-                Notification(
-
-                    id=f"n-{uuid4()}",
-
-                    recipient_role="worker",
-
-                    recipient_id=link.worker_id,
-
-                    message=worker_message,
-
-                    read=False,
-
-                    created_at=_now(),
-
-                )
-
-            )
-
-            worker_reminders += 1
-
-            deliveries[worker_key] = _serialize_state_datetime(_now())
-
-            if telegram_enabled and worker is not None and worker.telegram_chat_id:
-
-                _send_telegram_safe(worker.telegram_chat_id, worker_message)
-
-                telegram_delivered += 1
-
-
-
-    reminder_state["deliveries"] = deliveries
-
-    _upsert_setting(db, BOOKING_REMINDER_STATE_KEY, reminder_state)
-
-
-
+    state.value = {**state.mapping, "deliveries": deliveries, "lastCheck": current_utc.isoformat()}
+    if not explicit and any(counts.values()):
+        state.value = {**state.mapping, "lastDelaySeconds": latest_delay}
+    db.flush()
+    if pending is not None:
+        pending.extend(jobs)
     return OwnerReminderDispatchPayload(
-
-        message=(
-
-            "Напоминания отправлены."
-
-            if client_reminders or worker_reminders
-
-            else f"Для даты {reminder_date} активных записей для напоминаний не найдено."
-
-        ),
-
-        targetDate=reminder_date,
-
-        clientReminders=client_reminders,
-
-        workerReminders=worker_reminders,
-
-        telegramDelivered=telegram_delivered,
-
+        message="Напоминания созданы." if sum(counts.values()) else "Нет новых напоминаний.",
+        targetDate=reminder_date, clientReminders=counts["client"], workerReminders=counts["worker"],
+        telegramDelivered=0, telegramQueued=len(jobs),
     )
-
-
-
 
 
 def _latest_completed_visits_query():
@@ -7843,31 +7399,29 @@ def _latest_completed_visits_query():
     )
 
 
-def _dispatch_return_visit_reminders(db: Session) -> int:
-
-    reminder_state = _return_reminder_state(db)
-
-    deliveries = reminder_state.get("deliveries")
-
-    if not isinstance(deliveries, dict):
-
-        deliveries = {}
-
-    deliveries = _cleanup_return_reminder_deliveries(deliveries)
-
-
-
+def _dispatch_return_visit_reminders(
+    db: Session, *, pending: list[str] | None = None, once_daily: bool = False,
+    preferences: dict | None = None,
+) -> int:
+    prefs = preferences if preferences is not None else _setting(db, "owner_notification_settings", {})
+    if not prefs.get("bookingReminders", True):
+        return 0
+    state = locked_state(db, RETURN_REMINDER_STATE_KEY)
+    today = _local_today().isoformat()
+    if once_daily and state.mapping.get("checked") == today:
+        return 0
+    old = state.mapping.get("deliveries")
+    deliveries = _cleanup_return_reminder_deliveries(old if isinstance(old, dict) else {})
+    threshold = _business_wall_time() - timedelta(days=5)
     sent_count = 0
-
-    for booking in db.execute(_latest_completed_visits_query()):
-
+    for booking in db.execute(_latest_completed_visits_query().where(Client.deleted_at.is_(None))):
         last_visit = _parse_booking_datetime(booking.date, booking.time) or _as_utc(
 
             booking.created_at
 
-        ).replace(tzinfo=None)
+        ).astimezone(_business_tz()).replace(tzinfo=None)
 
-        if last_visit > datetime.now() - timedelta(days=5):
+        if last_visit > threshold:
 
             continue
 
@@ -7909,22 +7463,43 @@ def _dispatch_return_visit_reminders(db: Session) -> int:
 
         )
 
-        _send_telegram_safe(booking.telegram_id, message)
-
-        deliveries[reminder_key] = _serialize_state_datetime(_now())
-
+        if prefs.get("telegramBot", True) and booking.telegram_id:
+            job = enqueue_tg_message(db, booking.telegram_id, message, reminder={
+                "kind": "return", "actor": booking.client_id, "booking": booking.id,
+                "expires": (_now() + timedelta(days=1)).isoformat(),
+            })
+            if job is not None and pending is not None:
+                pending.append(job.id)
+        deliveries[reminder_key] = _as_utc(_now()).isoformat()
         sent_count += 1
-
-
-
-    reminder_state["deliveries"] = deliveries
-
-    _upsert_setting(db, RETURN_REMINDER_STATE_KEY, reminder_state)
-
+    state.value = {**state.mapping, "deliveries": deliveries, "checked": today}
+    db.flush()
     return sent_count
 
 
-
+def _run_reminders(
+    db: Session, target_date: str | None = None, *, automatic: bool = False, deliver_now: bool = True,
+) -> OwnerReminderDispatchPayload:
+    jobs: list[str] = []
+    dispatch = _dispatch_booking_reminders(db, target_date=target_date, pending=jobs)
+    visits = _dispatch_return_visit_reminders(db, pending=jobs, once_daily=automatic)
+    db.commit()
+    # Небольшая первая пачка. Остальные и повторы подберёт очередь.
+    sent = failed = 0
+    if deliver_now:
+        wake_after_write()
+    if jobs and deliver_now and settings.telegram_bot_token:
+        try:
+            stats = process_outbox_batch(tg_ids=tuple(jobs[:8]), limit=8)
+            sent, failed = stats["sent"], stats["failed"] + stats["gone"]
+        except Exception:
+            logger.exception("Напоминания сохранены, требуется повторная обработка очереди")
+    return dispatch.model_copy(update={
+        "message": "Напоминания созданы." if visits else dispatch.message,
+        "clientReminders": dispatch.clientReminders + visits,
+        "telegramDelivered": sent, "telegramQueued": max(0, len(jobs) - sent - failed),
+        "telegramFailed": failed,
+    })
 
 
 def _shift_checklist_payload(entry: dict[str, Any]) -> ShiftChecklistPayload:
@@ -7953,13 +7528,13 @@ def _shift_checklist_payload(entry: dict[str, Any]) -> ShiftChecklistPayload:
 
                 unit=str(item.get("unit") or ""),
 
-                startQty=int(item.get("startQty"))
+                startQty=int(item["startQty"])
 
                 if item.get("startQty") is not None
 
                 else None,
 
-                endQty=int(item.get("endQty"))
+                endQty=int(item["endQty"])
 
                 if item.get("endQty") is not None
 
@@ -7983,7 +7558,7 @@ def _shift_checklist_payload(entry: dict[str, Any]) -> ShiftChecklistPayload:
 
 def _chemistry_stock_items(db: Session) -> list[StockItem]:
 
-    return db.scalars(
+    return list(db.scalars(
 
         select(StockItem)
 
@@ -7991,7 +7566,7 @@ def _chemistry_stock_items(db: Session) -> list[StockItem]:
 
         .order_by(StockItem.name.asc())
 
-    ).all()
+    ))
 
 
 
@@ -8057,7 +7632,7 @@ def _decode_data_url_image(data_url: str) -> tuple[str, bytes]:
 
         raise HTTPException(
 
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
 
             detail="Фото слишком большое. Максимальный размер — 5 МБ.",
 
@@ -8081,7 +7656,7 @@ def _decode_data_url_image(data_url: str) -> tuple[str, bytes]:
 
         raise HTTPException(
 
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
 
             detail="Фото слишком большое. Максимальный размер — 5 МБ.",
 
@@ -8191,21 +7766,21 @@ def _admin_shift_inspection_payload(
 
         supplies=[
 
-            {
+            AdminShiftInspectionSupplyPayload(
 
-                "stockItemId": str(item.get("stockItemId") or ""),
+                stockItemId=str(item.get("stockItemId") or ""),
 
-                "name": str(item.get("name") or ""),
+                name=str(item.get("name") or ""),
 
-                "category": str(item.get("category") or ""),
+                category=str(item.get("category") or ""),
 
-                "unit": str(item.get("unit") or ""),
+                unit=str(item.get("unit") or ""),
 
-                                "qty": float(item.get("qty") or 0),
+                qty=float(item.get("qty") or 0),
 
-                "checked": bool(item.get("checked")),
+                checked=bool(item.get("checked")),
 
-            }
+            )
 
 
         
@@ -8218,15 +7793,15 @@ def _admin_shift_inspection_payload(
 
         masters=[
 
-            {
+            AdminShiftInspectionMasterPayload(
 
-                "workerId": str(item.get("workerId") or ""),
+                workerId=str(item.get("workerId") or ""),
 
-                "workerName": str(item.get("workerName") or ""),
+                workerName=str(item.get("workerName") or ""),
 
-                "checked": bool(item.get("checked")),
+                checked=bool(item.get("checked")),
 
-            }
+            )
 
             for item in entry.get("masters", [])
 
@@ -8244,7 +7819,7 @@ def _admin_shift_caption(entry: dict[str, Any]) -> str:
 
     checked_supplies = [
 
-        item.get("name")
+        str(item["name"])
 
         for item in entry.get("supplies", [])
 
@@ -8254,7 +7829,7 @@ def _admin_shift_caption(entry: dict[str, Any]) -> str:
 
     checked_masters = [
 
-        item.get("workerName")
+        str(item["workerName"])
 
         for item in entry.get("masters", [])
 
@@ -8546,13 +8121,12 @@ def _parse_state_datetime(value: Any) -> datetime | None:
 
 def _owner_database_reset_state(db: Session) -> dict[str, Any] | None:
 
-    row = db.get(AppSetting, OWNER_DATABASE_RESET_SETTING_KEY)
-
-    if row is None or not isinstance(row.value, dict):
-
-        return None
-
-    return row.value
+    if db.get_bind().dialect.name == "sqlite":
+        db.execute(sa_update(AppSetting).where(
+            AppSetting.key == OWNER_DATABASE_RESET_SETTING_KEY,
+        ).values(key=AppSetting.key))
+    row = db.get(AppSetting, OWNER_DATABASE_RESET_SETTING_KEY, with_for_update=True, populate_existing=True)
+    return dict(row.value) if row is not None and isinstance(row.value, dict) else None
 
 
 
@@ -8594,58 +8168,16 @@ def _normalize_database_reset_phrase(value: str) -> str:
 
 
 
-def _owner_database_reset_preview(
-
-    db: Session,
-
-) -> OwnerDatabaseResetPreviewPayload:
-
-    return OwnerDatabaseResetPreviewPayload(
-
-        ownersPreserved=len(
-
-            db.scalars(select(StaffUser.id).where(StaffUser.role == "owner")).all()
-
-        ),
-
-        employeesDeleted=len(
-
-            db.scalars(
-
-                select(StaffUser.id).where(
-
-                    StaffUser.role.in_(("admin", "worker", "accountant"))
-
-                )
-
-            ).all()
-
-        ),
-
-        clientsDeleted=len(db.scalars(select(Client.id)).all()),
-
-        bookingsDeleted=len(db.scalars(select(Booking.id)).all()),
-
-        notificationsDeleted=len(db.scalars(select(Notification.id)).all()),
-
-        stockItemsDeleted=len(db.scalars(select(StockItem.id)).all()),
-
-        expensesDeleted=len(db.scalars(select(Expense.id)).all()),
-
-        penaltiesDeleted=len(db.scalars(select(Penalty.id)).all()),
-
-        servicesReset=len(db.scalars(select(Service.id)).all()),
-
-        boxesReset=len(db.scalars(select(Box.id)).all()),
-
-        scheduleReset=len(db.scalars(select(ScheduleEntry.id)).all()),
-
-        settingsReset=len(db.scalars(select(AppSetting.key)).all()),
-
-    )
+def _database_reset_enabled() -> bool:
+    return not settings.is_production or os.getenv("ALLOW_DATABASE_RESET", "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
 
 
-
+def _require_reset_enabled(session_data: dict) -> None:
+    _ensure_staff_role(session_data, {"owner"})
+    if not _database_reset_enabled() or session_data.get("isPreview"):
+        raise HTTPException(403, "Сброс базы отключён для этого окружения или режима просмотра.")
 
 
 def _owner_database_reset_warnings(
@@ -8666,7 +8198,7 @@ def _owner_database_reset_warnings(
 
         (
 
-            "Будут удалены все сотрудники с ролями администратор и мастер "
+             "Будут удалены администраторы, мастера и бухгалтеры "
 
             f"({preview.employeesDeleted} сотрудников)."
 
@@ -8680,7 +8212,8 @@ def _owner_database_reset_warnings(
 
         ),
 
-        f"Сохранятся только аккаунты владельцев ({preview.ownersPreserved}).",
+        "Также удалятся доходы, депозиты, выплаты, архивы, корзина и очередь отправки.",
+        f"Сохранятся владельцы ({preview.ownersPreserved}), журнал аудита, согласия и загруженные файлы.",
 
         "СДЕЛАЙТЕ БЭКАП БД перед выполнением: операция необратима, откат только из внешней копии.",
 
@@ -8692,47 +8225,7 @@ def _owner_database_reset_warnings(
 
 def _perform_owner_database_reset(db: Session) -> None:
 
-    db.execute(sa_delete(TelegramLinkCode))
-
-    db.execute(sa_delete(Notification))
-
-    db.execute(sa_delete(BookingWorker))
-
-    db.execute(sa_delete(Booking))
-
-    db.execute(sa_delete(PayrollEntry))
-
-    db.execute(sa_delete(Penalty))
-
-    db.execute(sa_delete(PiggyBankTransaction))
-
-    db.execute(sa_delete(PiggyDeletion))
-
-    db.execute(sa_delete(Expense))
-
-    db.execute(sa_delete(StockItem))
-
-    db.execute(sa_delete(Client))
-
-    db.execute(sa_delete(Service))
-
-    db.execute(sa_delete(Box))
-
-    db.execute(sa_delete(ScheduleEntry))
-
-    db.execute(sa_delete(AppSetting))
-
-    db.execute(
-
-        sa_delete(StaffUser).where(
-
-            StaffUser.role.in_(("admin", "worker", "accountant"))
-
-        )
-
-    )
-
-
+    clear_operational_data(db)
 
     for owner in db.scalars(select(StaffUser).where(StaffUser.role == "owner")).all():
 
@@ -8772,12 +8265,7 @@ def start_owner_database_reset(
     db: Session = Depends(get_db),
 ) -> OwnerDatabaseResetStartPayload:
     """Шаг 1 сброса базы: подтверждение паролем, код уходит владельцу в Telegram."""
-    _ensure_staff_role(session_data, {"owner"})
-    if settings.is_production and os.getenv("ALLOW_DATABASE_RESET", "false").strip().lower() not in {"1", "true", "yes", "on"}:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Сброс базы отключён в production (ALLOW_DATABASE_RESET=true + бэкап вне приложения)",
-        )
+    _require_reset_enabled(session_data)
     staff = db.get(StaffUser, session_data["actorId"])
     if staff is None or not verify_password(payload.password, staff.password_hash):
         raise HTTPException(
@@ -8794,12 +8282,15 @@ def start_owner_database_reset(
         )
     code = f"{secrets.randbelow(1_000_000):06d}"
     expires_at = _now() + timedelta(minutes=OWNER_DATABASE_RESET_CODE_LIFETIME_MINUTES)
+    locked_state(db, OWNER_DATABASE_RESET_SETTING_KEY)
     request_id = f"odr-{uuid4()}"
     preview = _owner_database_reset_preview(db)
     _save_owner_database_reset_state(
         db,
         {
             "requestId": request_id,
+            "planVersion": OWNER_DATABASE_RESET_PLAN_VERSION,
+            "requestedBy": session_data["actorId"],
             "codeHash": hash_one_time_code(code, settings.app_secret),
             "codeExpiresAt": expires_at.isoformat(),
             "confirmationPhrase": _normalize_database_reset_phrase(
@@ -8840,10 +8331,12 @@ def approve_owner_database_reset(
     db: Session = Depends(get_db),
 ) -> OwnerDatabaseResetApprovePayload:
     """Шаг 2: проверка кода из Telegram и фразы-подтверждения."""
-    _ensure_staff_role(session_data, {"owner"})
+    _require_reset_enabled(session_data)
     state = _owner_database_reset_state(db)
     if (
         state is None
+        or state.get("planVersion") != OWNER_DATABASE_RESET_PLAN_VERSION
+        or state.get("requestedBy") != session_data["actorId"]
         or state.get("requestId") != payload.requestId
         or not state.get("codeHash")
     ):
@@ -8857,7 +8350,7 @@ def approve_owner_database_reset(
     except ValueError:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Заявка повреждена")
     if expires_at.tzinfo is not None:
-        expires_at = expires_at.astimezone(timezone.utc)
+        expires_at = expires_at.astimezone(UTC)
     if _now() > expires_at:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Код истёк — начните заново")
     expected_hash = str(state.get("codeHash"))
@@ -8873,6 +8366,7 @@ def approve_owner_database_reset(
             detail="Фраза подтверждения не совпадает",
         )
     finalize_after = _now() + timedelta(seconds=OWNER_DATABASE_RESET_DELAY_SECONDS)
+    state.pop("codeHash", None)
     state["approved"] = True
     state["finalizeAfter"] = finalize_after.isoformat()
     _save_owner_database_reset_state(db, state)
@@ -8901,10 +8395,12 @@ def execute_owner_database_reset(
     db: Session = Depends(get_db),
 ) -> OwnerDatabaseResetExecutePayload:
     """Шаг 3: запуск очистки (не раньше finalizeAfter из approve)."""
-    _ensure_staff_role(session_data, {"owner"})
+    _require_reset_enabled(session_data)
     state = _owner_database_reset_state(db)
     if (
         state is None
+        or state.get("planVersion") != OWNER_DATABASE_RESET_PLAN_VERSION
+        or state.get("requestedBy") != session_data["actorId"]
         or state.get("requestId") != payload.requestId
         or not state.get("approved", False)
     ):
@@ -8918,7 +8414,7 @@ def execute_owner_database_reset(
     except ValueError:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Заявка повреждена")
     if finalize_after.tzinfo is not None:
-        finalize_after = finalize_after.astimezone(timezone.utc)
+        finalize_after = finalize_after.astimezone(UTC)
     if _now() < finalize_after:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -9014,34 +8510,34 @@ def _data_cleanup_collect(db: Session, entities: list[str], period) -> dict[str,
         result["bookings"] = list(db.scalars(q).all())
 
     if "incomes" in entities:
-        q = select(Income).where(Income.deleted_at.is_(None))
+        income_q = select(Income).where(Income.deleted_at.is_(None))
         if mode == "range":
             for c in _range_filter_dmy(Income.date):
-                q = q.where(c)
+                income_q = income_q.where(c)
         else:
             for c in _older_filter_dmy(Income.date, bound_b if isinstance(bound_b, date) else bound_a):
-                q = q.where(c)
-        result["incomes"] = list(db.scalars(q).all())
+                income_q = income_q.where(c)
+        result["incomes"] = list(db.scalars(income_q).all())
 
     if "expenses" in entities:
-        q = select(Expense).where(Expense.deleted_at.is_(None))
+        expense_q = select(Expense).where(Expense.deleted_at.is_(None))
         if mode == "range":
             for c in _range_filter_dmy(Expense.date):
-                q = q.where(c)
+                expense_q = expense_q.where(c)
         else:
             for c in _older_filter_dmy(Expense.date, bound_b if isinstance(bound_b, date) else bound_a):
-                q = q.where(c)
-        result["expenses"] = list(db.scalars(q).all())
+                expense_q = expense_q.where(c)
+        result["expenses"] = list(db.scalars(expense_q).all())
 
     if "piggy" in entities:
-        q = select(PiggyBankTransaction).where(PiggyBankTransaction.deleted_at.is_(None))
+        piggy_q = select(PiggyBankTransaction).where(PiggyBankTransaction.deleted_at.is_(None))
         if mode == "range":
             for c in _range_filter_dmy(PiggyBankTransaction.date):
-                q = q.where(c)
+                piggy_q = piggy_q.where(c)
         else:
             for c in _older_filter_dmy(PiggyBankTransaction.date, bound_b if isinstance(bound_b, date) else bound_a):
-                q = q.where(c)
-        result["piggy"] = list(db.scalars(q).all())
+                piggy_q = piggy_q.where(c)
+        result["piggy"] = list(db.scalars(piggy_q).all())
 
     # CASCADE bookings -> piggy: удаление записей тянет связанные начисления
     # копилки в корзину, иначе после удаления bookings в истории копилки
@@ -9175,16 +8671,16 @@ def _data_cleanup_collect(db: Session, entities: list[str], period) -> dict[str,
         result["payroll"] = [r for r in rows if _created_at_in_scope(r.created_at, getattr(r, "entry_date", None))]
 
     if "clients" in entities:
-        rows = list(db.scalars(select(Client).where(Client.deleted_at.is_(None))).all())
-        result["clients"] = [r for r in rows if _created_at_in_scope(r.created_at)]
+        clients = list(db.scalars(select(Client).where(Client.deleted_at.is_(None))).all())
+        result["clients"] = [r for r in clients if _created_at_in_scope(r.created_at)]
 
     if "notifications" in entities:
-        rows = list(db.scalars(select(Notification).where(Notification.deleted_at.is_(None))).all())
-        result["notifications"] = [r for r in rows if _created_at_in_scope(r.created_at)]
+        notifications = list(db.scalars(select(Notification).where(Notification.deleted_at.is_(None))).all())
+        result["notifications"] = [r for r in notifications if _created_at_in_scope(r.created_at)]
 
     if "writeoffs" in entities:
-        rows = list(db.scalars(select(StockWriteOff).where(StockWriteOff.deleted_at.is_(None))).all())
-        result["writeoffs"] = [r for r in rows if _created_at_in_scope(r.created_at)]
+        writeoffs = list(db.scalars(select(StockWriteOff).where(StockWriteOff.deleted_at.is_(None))).all())
+        result["writeoffs"] = [r for r in writeoffs if _created_at_in_scope(r.created_at)]
 
     return result
 
@@ -9211,8 +8707,8 @@ def _data_cleanup_label(entity: str, obj: Any) -> tuple[str, str]:
             msg = str(getattr(obj, "message", "") or "")
             d = _as_utc(obj.created_at).date().strftime("%d.%m.%Y") if getattr(obj, "created_at", None) else ""
             return (msg[:120], str(d or ""))
-    except Exception:
-        pass
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        logger.warning("Некорректная подпись при просмотре очистки %s", entity)
     return (str(getattr(obj, "id", "")), "")
 
 
@@ -9220,6 +8716,7 @@ def _data_cleanup_preview_payload(db: Session, payload: DataCleanupRequest) -> D
     period = _data_cleanup_resolve_period(payload)
     mode, dmy_from, dmy_to, _parsed_from, _parsed_to, bound_a, bound_b = period
     collected = _data_cleanup_collect(db, payload.entities, period)
+    protect_cleanup(db, collected, lock=False)
     items: list[DataCleanupPreviewItem] = []
     total = 0
     if mode == "older_than":
@@ -9284,7 +8781,7 @@ def _data_cleanup_preview_payload(db: Session, payload: DataCleanupRequest) -> D
         mode=mode,
         dateFrom=dmy_from,
         dateTo=dmy_to,
-        olderThanDays=int(payload.olderThanDays) if mode == "older_than" else None,
+        olderThanDays=payload.olderThanDays if mode == "older_than" else None,
         cutoffDate=cutoff_dmy,
         expiresAt=_now() + timedelta(days=DATA_CLEANUP_TRASH_DAYS),
         items=items,
@@ -9292,7 +8789,25 @@ def _data_cleanup_preview_payload(db: Session, payload: DataCleanupRequest) -> D
     )
 
 
-def _trash_get_entity(obj_type: str, entity_id: str, db: Session) -> Any | None:
+def _locked_trash_items(
+    db: Session, payload: TrashRestoreRequest | TrashPurgeRequest,
+) -> list[TrashItem]:
+    if payload.batchId:
+        target = TrashItem.batch_id == payload.batchId
+        if db.get_bind().dialect.name == "sqlite":
+            _lock_money_record(db, DataCleanupBatch, payload.batchId)
+    elif payload.itemIds:
+        target = TrashItem.id.in_(payload.itemIds)
+        if db.get_bind().dialect.name == "sqlite":
+            _lock_money_record(db, TrashItem, payload.itemIds[0])
+    else:
+        raise HTTPException(422, "Укажите batchId или itemIds")
+    return list(db.scalars(select(TrashItem).where(
+        target, TrashItem.restored_at.is_(None), TrashItem.purged_at.is_(None),
+    ).order_by(TrashItem.id).with_for_update()))
+
+
+def _trash_get_entity(obj_type: str, entity_id: str, db: Session, *, restoring: bool = False) -> Any | None:
     mapping = {
         "bookings": Booking,
         "clients": Client,
@@ -9306,28 +8821,50 @@ def _trash_get_entity(obj_type: str, entity_id: str, db: Session) -> Any | None:
     model = mapping.get(obj_type)
     if model is None:
         return None
-    return db.get(model, entity_id)
+    return db.get(model, entity_id, with_for_update=restoring, populate_existing=restoring)
+
+
+def _purge_trash_entity(db: Session, item: TrashItem) -> None:
+    obj = _trash_get_entity(item.entity_type, item.entity_id, db)
+    if obj is None:
+        return
+    protect_cleanup(db, {item.entity_type: [obj]}, lock=True)
+    db.refresh(obj, with_for_update=True)
+    # Старый элемент корзины не может удалить уже восстановленную или
+    # удалённую повторно запись из другого пакета.
+    removed = getattr(obj, "deleted_at", None)
+    if removed is None or _as_utc(removed) != _as_utc(item.deleted_at):
+        raise HTTPException(409, "Запись изменена после очистки. Обновите корзину.")
+    if item.entity_type == "bookings":
+        # Удаляем дочерние строки и на обновлённых БД без каскадных ключей.
+        for child in (BookingWorker, BookingAdditionalService, BookingMaterial):
+            db.execute(sa_delete(child).where(child.booking_id == obj.id))
+    db.delete(obj)
 
 
 def _trash_purge_expired(db: Session) -> int:
     now = _now()
-    expired = db.scalars(
-        select(TrashItem).where(
-            TrashItem.purged_at.is_(None),
-            TrashItem.restored_at.is_(None),
-            TrashItem.expires_at <= now,
-        )
-    ).all()
+    query = select(TrashItem).where(
+        TrashItem.purged_at.is_(None),
+        TrashItem.restored_at.is_(None),
+        TrashItem.expires_at <= now,
+    ).order_by(TrashItem.id)
+    if db.get_bind().dialect.name == "sqlite":
+        candidate = db.scalar(query.with_only_columns(TrashItem.id).limit(1))
+        if not candidate:
+            return 0
+        _lock_money_record(db, TrashItem, candidate)
+    expired = db.scalars(query.with_for_update(skip_locked=True)).all()
     purged = 0
     for item in expired:
-        obj = _trash_get_entity(item.entity_type, item.entity_id, db)
-        if obj is not None:
-            # Жёсткое удаление просроченной корзины.
-            if item.entity_type == "bookings" and getattr(obj, "deleted_at", None) is not None:
-                db.execute(sa_delete(BookingWorker).where(BookingWorker.booking_id == obj.id))
-                db.execute(sa_delete(BookingAdditionalService).where(BookingAdditionalService.booking_id == obj.id))
-                db.execute(sa_delete(BookingMaterial).where(BookingMaterial.booking_id == obj.id))
-            db.delete(obj)
+        try:
+            _purge_trash_entity(db, item)
+        except HTTPException as error:
+            if error.status_code != 409:
+                raise
+            # В старой корзине могут оставаться связанные с выплатами строки.
+            # Сохраняем их доступными для восстановления.
+            continue
         item.purged_at = now
         purged += 1
     if purged:
@@ -9355,13 +8892,14 @@ def execute_data_cleanup(
     period = _data_cleanup_resolve_period(payload)
     mode, dmy_from, dmy_to, _parsed_from, _parsed_to, _bound_a, _bound_b = period
     collected = _data_cleanup_collect(db, payload.entities, period)
+    protect_cleanup(db, collected, lock=True)
     total = sum(len(v) for v in collected.values())
     if total == 0:
         raise HTTPException(status_code=400, detail="По заданному периоду ничего не найдено — удалять нечего")
     now = _now()
     expires_at = now + timedelta(days=DATA_CLEANUP_TRASH_DAYS)
     batch_id = f"cln-{uuid4()}"
-    older_days = int(payload.olderThanDays) if mode == "older_than" else None
+    older_days = payload.olderThanDays if mode == "older_than" else None
     batch = DataCleanupBatch(
         id=batch_id,
         created_at=now,
@@ -9384,6 +8922,8 @@ def execute_data_cleanup(
             if getattr(obj, "deleted_at", None) is not None:
                 continue
             obj.deleted_at = now
+            if entity == "bookings" and (obj.google_event_id or obj.google_event_ids or settings.outbox_google_enabled):
+                enqueue_google_sync(db, obj.id, "delete")
             label, item_date = _data_cleanup_label(entity, obj)
             db.add(
                 TrashItem(
@@ -9407,6 +8947,8 @@ def execute_data_cleanup(
         detail=f"total={total} counts={counts}",
     )
     db.commit()
+    if counts.get("bookings"):
+        wake_after_write()
     return DataCleanupExecutePayload(
         batchId=batch_id,
         message=f"В корзину перемещено записей: {total}. Восстановить можно в течение {DATA_CLEANUP_TRASH_DAYS} дней.",
@@ -9569,35 +9111,21 @@ def restore_trash(
 ) -> GenericMessage:
     _ensure_staff_role(session_data, {"owner"})
     now = _now()
-    if payload.batchId:
-        items = db.scalars(
-            select(TrashItem).where(
-                TrashItem.batch_id == payload.batchId,
-                TrashItem.restored_at.is_(None),
-                TrashItem.purged_at.is_(None),
-            )
-        ).all()
-    elif payload.itemIds:
-        items = db.scalars(
-            select(TrashItem).where(
-                TrashItem.id.in_(list(payload.itemIds)),
-                TrashItem.restored_at.is_(None),
-                TrashItem.purged_at.is_(None),
-            )
-        ).all()
-    else:
-        raise HTTPException(status_code=422, detail="Укажите batchId или itemIds")
+    items = _locked_trash_items(db, payload)
     if not items:
         raise HTTPException(status_code=404, detail="В корзине ничего не найдено для восстановления")
     restored = 0
     touched_batches: set[str] = set()
     for item in items:
-        obj = _trash_get_entity(item.entity_type, item.entity_id, db)
-        if obj is not None and getattr(obj, "deleted_at", None) is not None:
-            obj.deleted_at = None
-            restored += 1
-        elif obj is not None:
-            restored += 1
+        obj = _trash_get_entity(item.entity_type, item.entity_id, db, restoring=True)
+        if obj is None or obj.deleted_at is None or _as_utc(obj.deleted_at) != _as_utc(item.deleted_at):
+            raise HTTPException(409, "Запись изменена после очистки. Обновите корзину.")
+        if item.entity_type == "bookings":
+            validate_deposit_restore(db, obj)
+        obj.deleted_at = None
+        if item.entity_type == "bookings" and (obj.google_event_id or obj.google_event_ids or settings.outbox_google_enabled):
+            enqueue_google_sync(db, obj.id, "upsert")
+        restored += 1
         item.restored_at = now
         touched_batches.add(item.batch_id)
     for bid in touched_batches:
@@ -9624,6 +9152,8 @@ def restore_trash(
         detail=f"restored={restored} batches={len(touched_batches)}",
     )
     db.commit()
+    if restored and any(item.entity_type == "bookings" for item in items):
+        wake_after_write()
     return GenericMessage(message=f"Восстановлено записей: {restored}")
 
 
@@ -9635,38 +9165,13 @@ def purge_trash(
 ) -> GenericMessage:
     _ensure_staff_role(session_data, {"owner"})
     now = _now()
-    if payload.batchId:
-        items = db.scalars(
-            select(TrashItem).where(
-                TrashItem.batch_id == payload.batchId,
-                TrashItem.restored_at.is_(None),
-                TrashItem.purged_at.is_(None),
-            )
-        ).all()
-    elif payload.itemIds:
-        items = db.scalars(
-            select(TrashItem).where(
-                TrashItem.id.in_(list(payload.itemIds)),
-                TrashItem.restored_at.is_(None),
-                TrashItem.purged_at.is_(None),
-            )
-        ).all()
-    else:
-        raise HTTPException(status_code=422, detail="Укажите batchId или itemIds")
+    items = _locked_trash_items(db, payload)
     if not items:
         raise HTTPException(status_code=404, detail="В корзине ничего не найдено для удаления")
     purged = 0
     touched_batches: set[str] = set()
     for item in items:
-        obj = _trash_get_entity(item.entity_type, item.entity_id, db)
-        if obj is not None:
-            if item.entity_type == "bookings":
-                db.execute(sa_delete(BookingWorker).where(BookingWorker.booking_id == obj.id))
-                db.execute(
-                    sa_delete(BookingAdditionalService).where(BookingAdditionalService.booking_id == obj.id)
-                )
-                db.execute(sa_delete(BookingMaterial).where(BookingMaterial.booking_id == obj.id))
-            db.delete(obj)
+        _purge_trash_entity(db, item)
         item.purged_at = now
         touched_batches.add(item.batch_id)
         purged += 1
@@ -9874,7 +9379,7 @@ def _owner_export_file(
 
             b for b in bookings
 
-            if _booking_matches_segment(b, service_map.get(b.service_id), segment)
+            if _booking_matches_segment(b, service_map.get(b.service_id), type_cast(Literal["wash", "detailing"], segment))
 
         ]
 
@@ -9904,11 +9409,7 @@ def _owner_export_file(
 
                 return False
 
-            if parsed_to and parsed > parsed_to:
-
-                return False
-
-            return True
+            return not (parsed_to and parsed > parsed_to)
 
         bookings = [b for b in bookings if _in_range(b.date)]
 
@@ -9954,7 +9455,7 @@ def _owner_export_file(
 
         shift_pay_map[worker.id] = 0 if segment == "detailing" else sc * (getattr(worker, "salary_per_shift", 0) or 0)
 
-    export_kind = "report" if kind == "report" else "pdf"
+    export_kind: Literal["report", "pdf"] = "report" if kind == "report" else "pdf"
 
     from .exports import build_owner_export
 
@@ -9966,19 +9467,19 @@ def _owner_export_file(
 
         company_name=str(company_settings.get("name") or "ATMOSFERA"),
 
-        bookings=bookings,
+        bookings=list(bookings),
 
         expenses=expenses,
 
         penalties=penalties,
 
-        workers=workers,
+        workers=list(workers),
 
-        stock_items=stock_items,
+        stock_items=list(stock_items),
 
-        services=services,
+        services=list(services),
 
-        incomes=incomes,
+        incomes=list(incomes),
 
         payroll_entries=list(payroll_entries_list),
 
@@ -10002,24 +9503,6 @@ def _owner_export_file(
 # вклад и авто-возврат за материалы приходят из денег клиента. Отменили или
 # удалили запись — денег нет, в баланс они не входят. Само снятие на
 # материалы (material_withdrawal) — реальная трата, остаётся всегда.
-BOOKING_BOUND_PIGGY_TX_TYPES = ("deposit_24percent", "material_repayment")
-
-
-def _live_piggy_query():
-    tx = PiggyBankTransaction
-    return select(tx).where(
-        tx.deleted_at.is_(None),
-        or_(
-            tx.transaction_type.not_in(BOOKING_BOUND_PIGGY_TX_TYPES),
-            tx.booking_id.is_(None),
-            tx.booking_id == "",
-            select(Booking.id).where(
-                Booking.id == tx.booking_id, Booking.status == "completed", Booking.deleted_at.is_(None)
-            ).exists(),
-        ),
-    )
-
-
 def _live_piggy_transactions(
     db: Session, *, types: Iterable[str] | None = None,
     start: date | None = None, end: date | None = None,
@@ -10083,7 +9566,7 @@ def _piggy_bank_export_file(
 
         raise HTTPException(
 
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
 
             detail="Копилка: all, wash, detailing или general",
 
@@ -10159,12 +9642,14 @@ class _PartialBroadcastError(Exception):
 
 async def _partial_broadcast_error_handler(
 
-    request: Request, exc: _PartialBroadcastError
+    request: Request, exc: Exception
 
 ) -> AsciiJSONResponse:
 
     """HTTP 207: файл доставлен не всем получателям (отчёт по доставке в теле)."""
 
+    if not isinstance(exc, _PartialBroadcastError):
+        raise exc
     logger.warning(
 
         "Partial Telegram broadcast on %s %s: delivered=%d failed=%d",
@@ -10228,13 +9713,20 @@ def _send_export_to_telegram(
 
             results.append(TelegramDeliveryResult(owner_id=recipient.id, success=True, error=None))
 
-        except Exception as exc:
+        except (OSError, RuntimeError, HTTPClientError, ValueError, TypeError) as exc:
+            results.append(TelegramDeliveryResult(
+                owner_id=recipient.id, success=False, error=f"Сбой отправки ({type(exc).__name__})",
+            ))
 
-            results.append(TelegramDeliveryResult(owner_id=recipient.id, success=False, error=str(exc)))
-
-    # Create in-app notifications for ALL active owners
-
+    # Получатель видит статус своего файла, в том числе при частичной отправке.
+    by_recipient = {result.owner_id: result.success for result in results}
     for owner in all_owners:
+        if owner.id not in by_recipient:
+            outcome = "Telegram не привязан."
+        elif by_recipient[owner.id]:
+            outcome = "Файл отправлен в Telegram."
+        else:
+            outcome = "Telegram не подтвердил отправку файла."
 
         db.add(
 
@@ -10246,7 +9738,7 @@ def _send_export_to_telegram(
 
                 recipient_id=owner.id,
 
-                message=export_file.telegram_caption or "Экспорт отправлен",
+                message=f"{export_file.telegram_caption or 'Файл подготовлен'}\n{outcome}",
 
                 read=False,
 
@@ -10298,7 +9790,7 @@ def _send_export_to_telegram(
 
         return OwnerExportDeliveryPayload(
 
-            message="Файл не отправлен — нет получателей с привязанным Telegram.",
+            message=f"Файл не отправлен. Telegram не подтвердил доставку. Ошибок отправки — {failed}.",
 
             fileName=export_file.file_name,
 
@@ -10326,7 +9818,7 @@ class _OwnerSummaryBatch:
     """Данные одного запуска. Время и набор операций едины для всех получателей."""
 
     company_name: str
-    period: str
+    period: ReportPeriod
     period_as_of: datetime
     generated_at: datetime
     bookings: list[Booking]
@@ -10335,9 +9827,9 @@ class _OwnerSummaryBatch:
     incomes: list[Income]
     piggy_transactions: list[PiggyBankTransaction]
     penalties: list[Penalty]
-    _prepared: dict[str, OwnerSummaryExportData] = field(default_factory=dict, init=False)
+    _prepared: dict[str, OwnerSummaryExportData] = dataclass_field(default_factory=dict, init=False)
 
-    def report(self, segment: str) -> OwnerSummaryReport:
+    def report(self, segment: ReportSegment) -> OwnerSummaryReport:
         from .exports import build_owner_summary_report
 
         return build_owner_summary_report(
@@ -10346,7 +9838,7 @@ class _OwnerSummaryBatch:
             expenses=self.expenses, incomes=self.incomes,
         )
 
-    def export(self, db: Session, owner: StaffUser, segment: str) -> GeneratedExport:
+    def export(self, db: Session, owner: StaffUser, segment: ReportSegment) -> GeneratedExport:
         from .exports import prepare_owner_summary_export, render_owner_summary_export
 
         if segment not in self._prepared:
@@ -10390,11 +9882,12 @@ def _owner_summary_files(
 
         )
 
-    batch = _load_owner_summary_batch(db, period)
-    return batch.report(segment), batch.export(db, owner, segment)
+    batch = _load_owner_summary_batch(db, "daily" if period == "daily" else "weekly")
+    scope: Literal["wash", "detailing"] = "wash" if segment == "wash" else "detailing"
+    return batch.report(scope), batch.export(db, owner, scope)
 
 
-def _load_owner_summary_batch(db: Session, period: str, *, last_closed_day: bool = False) -> _OwnerSummaryBatch:
+def _load_owner_summary_batch(db: Session, period: ReportPeriod, *, last_closed_day: bool = False) -> _OwnerSummaryBatch:
     from .exports import _summary_period_bounds
 
     _mark_overdue_bookings_for_admin_review(db)
@@ -10469,8 +9962,8 @@ def _load_owner_summary_batch(db: Session, period: str, *, last_closed_day: bool
     penalties = db.scalars(select(Penalty).order_by(Penalty.created_at.desc())).all()
     return _OwnerSummaryBatch(
         company_name=str(company_settings.get("name") or "ATMOSFERA"),
-        period=period, period_as_of=period_as_of, generated_at=generated_at, bookings=bookings, services=services,
-        expenses=expenses, incomes=incomes, piggy_transactions=piggy_transactions, penalties=penalties,
+        period=period, period_as_of=period_as_of, generated_at=generated_at, bookings=list(bookings), services=list(services),
+        expenses=expenses, incomes=list(incomes), piggy_transactions=piggy_transactions, penalties=list(penalties),
     )
 
 
@@ -10523,9 +10016,10 @@ def _send_owner_summary_report(
 
             results.append(TelegramDeliveryResult(owner_id=recipient.id, success=True, error=None))
 
-        except Exception as exc:
-
-            results.append(TelegramDeliveryResult(owner_id=recipient.id, success=False, error=str(exc)))
+        except (OSError, RuntimeError, HTTPClientError, ValueError, TypeError) as exc:
+            results.append(TelegramDeliveryResult(
+                owner_id=recipient.id, success=False, error=f"Сбой отправки ({type(exc).__name__})",
+            ))
 
     _notify_owner_summary(db, all_owners, report)
 
@@ -10551,7 +10045,7 @@ def _send_owner_summary_report(
 
         msg = GenericMessage(
 
-            message="Отчёт сохранён в уведомлениях, но нет получателей с привязанным Telegram для отправки файла."
+            message=f"Отчёт сохранён в уведомлениях. Файл не отправлен в Telegram. Ошибок отправки — {failed}."
 
         )
 
@@ -10666,7 +10160,7 @@ def send_owner_summary_report_to_telegram(
     segment: str,
     session_data: dict = Depends(_require_session),
     db: Session = Depends(get_db),
-) -> GenericMessage:
+) -> Response:
     _ensure_staff_role(session_data, {"owner"})
     report, export_file = _owner_summary_files(db, session_data["actorId"], period, segment)
     return _send_owner_summary_report(db, session_data["actorId"], report, export_file)
@@ -10752,7 +10246,7 @@ def _additional_services_block(booking: Booking) -> str:
             dur_str = f", {int(dur)} мин" if dur else ""
             out_str = " · аутсорс" if getattr(asvc, "is_outsource", False) else ""
             lines.append(f"• {name} — {price_str}{dur_str}{out_str}")
-        except Exception:
+        except (TypeError, ValueError, OverflowError):
             lines.append(f"• {(getattr(asvc, 'name', '') or 'Доп. услуга').strip()}")
     return "\nДоп. услуги:\n" + "\n".join(lines)
 
@@ -10911,7 +10405,7 @@ def _booking_box_catalog(
     if rental_fallback is None:
         query = query.where(Box.active.is_(True))
     names = []
-    hourly_prices = {}
+    hourly_prices: dict[str, int] = {}
     for box in db.scalars(query):
         if rental_fallback is not None:
             # Как и _box_by_name при сохранении, учитываем первое совпадение
@@ -10998,7 +10492,7 @@ def _normalize_service_and_box_resources(db: Session) -> None:
 
     # Группа ресурсов услуг больше не привязывается к категории принудительно.
 
-    boxes = db.scalars(select(Box).order_by(Box.name.asc())).all()
+    boxes = list(db.scalars(select(Box).order_by(Box.name.asc())))
 
     if boxes:
 
@@ -11814,7 +11308,7 @@ def _notify_worker_about_payroll_entry(
 
     kind: str,
 
-    amount: int,
+    amount: int | Decimal,
 
     note: str,
 
@@ -11933,6 +11427,7 @@ def update_client_me(
             client.plate_type = payload.plateType
 
     client.updated_at = _now()
+    change_archive(db, client, False, "profile", session_data)
     db.commit()
     db.refresh(client)
 
@@ -11951,26 +11446,40 @@ def update_client_me(
 
 
 
+@app.patch("/api/clients/{client_id}/archive", response_model=ClientSummaryPayload)
+def archive_client(
+    client_id: str,
+    payload: ClientArchiveRequest,
+    session_data: dict = Depends(_require_session),
+    db: Session = Depends(get_db),
+) -> ClientSummaryPayload:
+    _ensure_staff_role(session_data, {"admin", "owner"})
+    _lock_money_record(db, Client, client_id)
+    client = db.get(Client, client_id, populate_existing=True)
+    if client is None or client.deleted_at is not None:
+        raise HTTPException(404, "Клиент не найден")
+    change_archive(db, client, payload.archived, "directory", session_data)
+    db.commit()
+    db.refresh(client)
+    return _client_summary_payload(client, _client_vehicles_map(db))
+
+
 @app.delete("/api/clients/{client_id}", response_model=GenericMessage)
 def delete_client(
     client_id: str,
     session_data: dict = Depends(_require_session),
     db: Session = Depends(get_db),
 ) -> GenericMessage:
-    """Удаляет клиента вместе с его бронями (FK CASCADE) и уведомлениями.
-
-    Доступ — admin/owner. Сессии клиента безтокеновые (initData), поэтому
-    отдельный отзыв не нужен: резолвер больше не найдёт этого клиента.
-    """
+    """Физическое удаление разрешено только для профиля без истории."""
     _ensure_staff_role(session_data, {"admin", "owner"})
-    client = db.get(Client, client_id)
-    if client is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Client not found"
-        )
-    # Core-уровень: БД сама каскадит bookings -> booking_workers/additional_services
-    # (ORM-удаление вместо этого пыталось занулить NOT NULL booking.client_id).
-    db.execute(sa_delete(Notification).where(Notification.recipient_id == client_id))
+    protect_clients(db, [client_id])
+    client = db.get(Client, client_id, populate_existing=True)
+    if client is None or client.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Клиент не найден")
+    db.execute(sa_delete(Notification).where(
+        Notification.recipient_id == client_id, Notification.recipient_role == "client"
+    ))
+    log_action(db, action="client.delete", session_data=session_data, object_type="client", object_id=client_id)
     db.execute(sa_delete(Client).where(Client.id == client_id))
     db.commit()
     return GenericMessage(message="Клиент удалён")
@@ -12093,6 +11602,15 @@ def create_client(
     existing = _client_by_phone(db, payload.phone)
 
     if existing is not None:
+        if existing.archived_at:
+            _lock_money_record(db, Client, existing.id)
+            db.refresh(existing)
+            if (
+                unique_phone_match(db, payload.phone) is existing
+                and change_archive(db, existing, False, "new_client", session_data)
+            ):
+                db.commit()
+                return _client_summary_payload(existing, _client_vehicles_map(db))
 
         raise HTTPException(
 
@@ -12135,8 +11653,9 @@ def create_client(
 @app.get("/api/health", response_model=GenericMessage)
 
 
-def health() -> GenericMessage:
-
+def health(response: Response) -> GenericMessage:
+    if not settings.allow_insecure_client_auth:
+        response.headers["X-Atmosfera-Ready"] = "crm"
     return GenericMessage(message="ok")
 
 
@@ -12255,8 +11774,7 @@ def _default_content() -> ContentPayload:
 
 
 def _normalize_legacy_content(value: dict) -> dict:
-    """Мигрирует старый формат контента (hero.title строкой + hero.titleHighlight)
-    в новый (hero.title => {before, highlight, after})."""
+    """Показываем старый заголовок в новом формате без записи в настройки."""
     hero = value.get("hero")
     if not isinstance(hero, dict):
         return value
@@ -12264,48 +11782,30 @@ def _normalize_legacy_content(value: dict) -> dict:
     if not isinstance(title_val, str):
         return value
     highlight = hero.get("titleHighlight") or ""
+    if not isinstance(highlight, str):
+        return value
     before, after = "", ""
     if highlight and highlight in title_val:
         idx = title_val.index(highlight)
         before, after = title_val[:idx], title_val[idx + len(highlight):]
     else:
         before = title_val
-    hero["title"] = {"before": before, "highlight": highlight, "after": after}
-    hero.pop("titleHighlight", None)
-    return value
+    normalized = dict(hero)
+    normalized["title"] = {"before": before, "highlight": highlight, "after": after}
+    normalized.pop("titleHighlight", None)
+    return {**value, "hero": normalized}
 
 
 def _get_content(db: Session) -> ContentPayload:
-
     row = db.get(AppSetting, "content")
-
     if row is None or not isinstance(row.value, dict):
         return _default_content()
-
     try:
-
-        return ContentPayload.model_validate(row.value)
-
+        return ContentPayload.model_validate(_normalize_legacy_content(row.value))
     except ValidationError:
-
-        normalized = _normalize_legacy_content(dict(row.value))
-
-        try:
-
-            content = ContentPayload.model_validate(normalized)
-
-        except ValidationError:
-
-            content = _default_content()
-
-        row.value = content.model_dump()
-
-        db.commit()
-
-        return content
-
-
-
+        # Даже если часть старого формата не распознана, публичный GET
+        # не должен заменить исходные настройки и ссылки на файлы шаблоном.
+        return _default_content()
 
 
 @app.get("/api/content", response_model=ContentPayload)
@@ -12391,7 +11891,7 @@ def _upload_headers(filename: str) -> dict[str, str]:
 
 @app.post("/api/upload")
 async def upload_file(
-    file: UploadFile = ...,
+    file: UploadFile,
     session_data: dict = Depends(_require_session),
     db: Session = Depends(get_db),
 ) -> dict:
@@ -12462,66 +11962,32 @@ async def serve_upload(filename: str, db: Session = Depends(get_db)) -> Response
 
 
 
-@app.post("/api/contact", response_model=GenericMessage)
-
+@app.post("/api/contact", response_model=ContactReceipt)
 def submit_contact(
-
     payload: ContactPayload,
-
     request: Request,
-
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
-
-) -> GenericMessage:
-
-    # H-02: публичная форма без защиты позволяла спам/флуд в Telegram
-    # владельцев и удержание воркера синхронными 60s-ретраями.
+) -> ContactReceipt:
     _check_rate_limit(_request_ip(request))
-
-    name = (payload.name or "").strip()
-
-    phone = (payload.phone or "").strip()
-
-    service = (payload.service or "").strip()
-
-    message_text = (payload.message or "").strip()
-
-    parts = [f"✉️ <b>Новая заявка с сайта</b>\n"]
-
-    if name:
-
-        parts.append(f"<b>Имя:</b> {html.escape(name)}")
-
-    if phone:
-
-        parts.append(f"<b>Телефон:</b> {html.escape(phone)}")
-
-    if service:
-
-        parts.append(f"<b>Услуга:</b> {html.escape(service)}")
-
-    if message_text:
-
-        parts.append(f"<b>Сообщение:</b> {html.escape(message_text)}")
-
-    text = "\n".join(parts)
-    # Telegram режет текст на 4096 символах (400 без truncate) — режем заранее,
-    # чтобы переполненная заявка не уходила в ретраи и не держала воркер.
-    if len(text) > 3500:
-        text = text[:3500] + "\n…"
-
-    owners = _all_owner_telegram_recipients(db)
-
-    for owner in owners:
-
-        # C-001: публичная форма не должна ронять 500 из-за недоступности
-        # Telegram — заявка принята, недоставка лишь логируется.
-        _send_telegram_safe(owner.telegram_chat_id, text)
-
-    return GenericMessage(message="Заявка отправлена")
+    prefs = _setting(db, "owner_notification_settings", {})
+    recipients = _all_owner_telegram_recipients(db) if prefs.get("telegramBot", True) else []
+    receipt, jobs = save_contact(db, payload, [row.telegram_chat_id for row in recipients])
+    if jobs:
+        wake_after_write()
+    if jobs and settings.telegram_bot_token:
+        background_tasks.add_task(_deliver_booking_messages, jobs)
+    return receipt
 
 
-
+@app.get("/api/owner/contact-requests", response_model=ContactPage)
+def get_contact_requests(
+    before: str | None = None,
+    session_data: dict = Depends(_require_session),
+    db: Session = Depends(get_db),
+) -> ContactPage:
+    _ensure_staff_role(session_data, {"owner"})
+    return contact_page(db, before)
 
 
 @app.post(settings.telegram_webhook_path, response_model=GenericMessage)
@@ -12560,13 +12026,16 @@ def handle_telegram_webhook(
 
         )
 
-    try:
+    if type(payload.get("update_id")) is not int:
+        raise HTTPException(422, "Ожидается числовой update_id")
+    from .polling import process_once
 
-        process_telegram_update(payload)
-
-    except Exception:
-
-        logger.exception("Telegram webhook handler failed")
+    ensure_database_ready()
+    bot_id = settings.telegram_bot_token.partition(":")[0]
+    # Подтверждаем только сохранённое событие. Ошибка записи в БД должна
+    # вернуть Telegram неуспешный ответ, чтобы он повторил запрос.
+    if not process_once(bot_id, payload, process_telegram_update):
+        wake_after_write()
 
     return GenericMessage(message="ok")
 
@@ -12713,6 +12182,7 @@ def update_stock_category(
         if len(name) > 120:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Название категории слишком длинное (макс. 120)")
         cat.name = name
+        db.execute(sa_update(StockItem).where(StockItem.category_id == cat.id).values(category=name))
     if "parentId" in data:
         new_parent_id = _normalize_parent_id(data["parentId"])
         _validate_stock_category_parent(db, category_id, new_parent_id)
@@ -12743,6 +12213,7 @@ def delete_stock_category(
     if all_ids:
         for item in db.scalars(select(StockItem).where(StockItem.category_id.in_(list(all_ids)))).all():
             item.category_id = None
+            item.category = ""
         # Удалить категории поддерева (сначала листья, затем корни — bulk delete)
         # Используем ORM удаление по одному для корректного каскада, но достаточно bulk
         for cid in all_ids:
@@ -12809,8 +12280,37 @@ def _google_sync_booking(db, booking, *, action="upsert") -> None:
     """
     if not is_configured(settings, db):
         return
-    _, ok = sync_booking_to_calendar(db, settings, booking, action=action)
+    sync_booking_to_calendar(db, settings, booking, action=action)
     db.flush()
+
+
+def _commit_booking(
+    db: Session, booking: Booking, background_tasks: BackgroundTasks | None = None, *, action: str = "upsert",
+) -> None:
+    """Сохраняет запись и очередь вместе. Сетевые вызовы идут только после commit."""
+    job = enqueue_google_sync(db, booking.id, action) if settings.outbox_google_enabled else None
+    if background_tasks is not None:
+        _commit_booking_notifications(db, background_tasks)
+    else:
+        db.commit()
+    _google_after_commit(db, booking, job.id if job else None, action)
+    if action != "delete":
+        db.refresh(booking)
+
+
+def _google_after_commit(db: Session, booking: Booking, job_id: str | None, action: str) -> None:
+    wake_after_write()
+    try:
+        if job_id is not None:
+            if IS_SERVERLESS:
+                # Быстрый запуск забирает то же задание, что и планировщик.
+                process_outbox_batch(google_ids=(job_id,), limit=1)
+        else:
+            _google_sync_booking(db, booking, action=action)
+            db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("Ошибка синхронизации календаря после сохранения записи")
 
 
 def _google_sync_loop(stop_event=None) -> None:
@@ -12828,13 +12328,25 @@ def _google_sync_loop(stop_event=None) -> None:
                 db.commit()
             finally:
                 db.close()
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception("Google Calendar background sync iteration failed")
         if stop_event is not None:
             if stop_event.wait(GOOGLE_SYNC_INTERVAL_SECONDS):
                 break
         else:
             time_module.sleep(GOOGLE_SYNC_INTERVAL_SECONDS)
+
+
+@app.post("/api/bookings/lookup", response_model=BookingPayload)
+def lookup_booking_request(
+    payload: BookingCreateRequest, session_data: dict = Depends(_require_session),
+    db: Session = Depends(get_db),
+) -> BookingPayload:
+    """Сверка потерянного ответа. Этот маршрут ничего не создаёт."""
+    if session_data["role"] not in {"client", "admin", "owner", "accountant"}:
+        raise HTTPException(403, "Нет доступа")
+    booking = lookup_saved(db, Booking, payload, session_data)
+    return _booking_payload_for_response(db, booking, session_data["role"])
 
 
 @app.post("/api/bookings", response_model=BookingPayload)
@@ -12871,9 +12383,9 @@ def create_booking(
 
     booking_time = payload.time.strip()
 
-    booking_box = payload.box.strip()
+    booking_box: str | None = payload.box.strip()
 
-    op_key = (payload.clientRequestId or "").strip() or None
+    op_key, fingerprint = request_identity(payload, session_data)
 
     if op_key:
 
@@ -12881,14 +12393,15 @@ def create_booking(
         existing_booking = db.scalar(select(Booking).where(Booking.op_key == op_key))
 
         if existing_booking is not None:
+            check_replay(existing_booking, fingerprint)
 
             return _booking_payload_for_response(db, existing_booking, session_data["role"])
 
+    if session_data["role"] != "client" and payload.status == "completed" and not booking_date:
+        raise HTTPException(422, "Для завершённой работы укажите дату. Она нужна для отчёта и зарплаты.")
+
     is_box_rental = _is_box_rental_service(service)
-
     service_resource_group = _service_resource_group(service)
-
-
 
     if session_data["role"] == "client":
 
@@ -12943,10 +12456,11 @@ def create_booking(
         )
 
         client = db.get(Client, payload.clientId) if payload.clientId else None
+        if client is not None and client.deleted_at is not None:
+            raise HTTPException(409, "Карточка клиента удалена. Обновите список перед записью.")
 
         phone_client = (
-
-            _client_by_phone(db, normalized_client_phone)
+            _client_by_phone(db, normalized_client_phone, selected=client)
 
             if normalized_client_phone
 
@@ -13032,9 +12546,9 @@ def create_booking(
 
         booking_plate_type = client.plate_type or payload.plateType
 
-        booking_referral_source = payload.referralSource
-        if booking_referral_source is None:
-            booking_referral_source = client.referral_source or ""
+        booking_referral_source = payload.referralSource if payload.referralSource is not None else (client.referral_source or "")
+
+
 
         if service is not None:
 
@@ -13239,7 +12753,7 @@ def create_booking(
 
         is_repeat_visit=payload.isRepeatVisit,
 
-        op_key=op_key,
+        op_key=op_key, op_fingerprint=fingerprint,
 
         created_at=_now(),
 
@@ -13264,13 +12778,14 @@ def create_booking(
         return _resolve_booking_write_conflict(
             db,
             exc,
-            op_key=op_key,
+            op_key=op_key, fingerprint=fingerprint, role=session_data["role"],
             booking_id=booking.id,
             box=booking_box,
             date_value=booking_date,
             time_value=booking_time,
         )
 
+    change_archive(db, client, False, "booking", session_data)
     _sync_booking_workers(db, booking, booking_workers)
 
     # P0-1/P0-2: материалы — только от персонала. Клиент не задаёт ни объём,
@@ -13310,8 +12825,18 @@ def create_booking(
 
         )
 
+        if session_data["role"] == "owner":
+            db.add(Notification(
+                id=f"n-{uuid4()}", recipient_role="owner", recipient_id=None,
+                message=admin_message, read=False, created_at=_now(),
+            ))
+        if payload.notifyClient and booking.client_id and booking.status != "completed":
+            db.add(Notification(
+                id=f"n-{uuid4()}", recipient_role="client", recipient_id=booking.client_id,
+                message=f"Создана запись на {booking.service} — {_booking_datetime_label(booking.date, booking.time)}",
+                read=False, created_at=_now(),
+            ))
         _notify_admins_about_booking(db, booking)
-
         _notify_owners_about_booking(db, booking)
 
     if session_data["role"] == "client":
@@ -13392,28 +12917,8 @@ def create_booking(
 
         _notify_owners_about_booking(db, booking)
 
-    if settings.outbox_google_enabled:
-
-        # T4: задание доставки — в той же транзакции, что и бронь.
-        enqueue_google_sync(db, booking.id, "upsert")
-
-    # Создание сразу завершённой записи: тот же денежный конвейер, что при
-    # переводе в completed через PATCH (иначе копилка/доли/снапшот молча
-    # пропускались — строгий учёт требует проводок по настройкам услуги).
-    if booking.status == "completed":
-        _write_off_booking_materials(db, booking)
-        if booking.payment_settled:
-            _process_piggy_bank_for_booking(db, booking)
-            _process_owner_profit_share(db, booking)
-        _freeze_booking_split(db, booking)
-
-    _commit_booking_notifications(db, background_tasks)
-
-    db.refresh(booking)
-
-    if not settings.outbox_google_enabled or IS_SERVERLESS:
-
-        _google_sync_booking(db, booking, action="upsert")
+    _post_booking_money(db, booking)
+    _commit_booking(db, booking, background_tasks)
 
     return _booking_payload_for_response(db, booking, session_data["role"])
 
@@ -13451,7 +12956,7 @@ def _write_off_booking_materials(db: Session, booking: Booking) -> None:
         db.flush()
         logger.debug(f"[WRITE_OFF] auto-filled {len(booking.materials)} materials from service '{service.name}'")
 
-    total_cost = 0
+    total_cost = Decimal(0)
     material_details = []
 
     for bm in booking.materials:
@@ -13787,9 +13292,10 @@ def _booking_money_split(
                     time_value=booking.time,
                     fallback=booking.created_at,
                 )
-                if service_override is not None and service_override.is_fixed_master:
-                    amount = FIXED_MASTER_EARNED
-                elif _is_fixed_master_service_db(db, booking.service_id, booking.service, catalog=catalog):
+                if (
+                    (service_override is not None and service_override.is_fixed_master)
+                    or _is_fixed_master_service_db(db, booking.service_id, booking.service, catalog=catalog)
+                ):
                     amount = FIXED_MASTER_EARNED
                 else:
                     amount = money_int(base * percent / 100)
@@ -14234,32 +13740,6 @@ def _booking_deposits(booking: Booking, split: dict):
             )
 
 
-def _lock_money_record(db: Session, model: Any, key: str) -> None:
-    """Serialize the read and update of a monetary record in the current transaction."""
-    if db.get_bind().dialect.name == "sqlite":
-        db.execute(sa_update(model).where(model.id == key).values(id=model.id))
-    else:
-        db.execute(select(model.id).where(model.id == key).with_for_update())
-
-
-def _lock_row(db: Session, model: Any, pk: Any) -> None:
-    """Пессимистичная блокировка строки для денежных операций (P2-16).
-
-    На Postgres сериализует «проверил — вставил» (вклады, доли, выплаты),
-    чтобы параллельные запросы не создавали дубли. SQLite не поддерживает
-    FOR UPDATE — там это no-op, транзакции и так сериализуются.
-    """
-    try:
-        bind = db.get_bind()
-        # На SQLite/MySQL FOR UPDATE либо не поддерживается, либо блокирует
-        # всю базу — там транзакции и так сериализуются.
-        if bind is None or bind.dialect.name != "postgresql":
-            return
-        db.execute(select(model.id).where(model.id == pk).with_for_update())
-    except Exception:  # noqa: BLE001 — не блокируем денежный путь из-за блокировки
-        return
-
-
 def _process_piggy_bank_for_booking(
     db: Session, booking: Booking, *, force_credit_replay: bool = False
 ) -> None:
@@ -14279,7 +13759,7 @@ def _process_piggy_bank_for_booking(
         PiggyBankTransaction.transaction_type.in_(("material_withdrawal", "material_repayment")),
         PiggyBankTransaction.deleted_at.is_(None),
     )).all()
-    material_balance = {}
+    material_balance: dict[str, Decimal] = {}
     for tx in transfers:
         group = tx.resource_group or DEFAULT_RESOURCE_GROUP
         material_balance[group] = material_balance.get(group, 0) + tx.amount
@@ -14306,7 +13786,7 @@ def _sync_service_deposits(db: Session, booking: Booking, split: dict, *, fill_o
         PiggyBankTransaction.transaction_type == "deposit_24percent",
     ).order_by(PiggyBankTransaction.created_at, PiggyBankTransaction.id)).all()
     # В режиме повторной оплаты оставляем ручные правки и удалённые вклады.
-    buckets = {False: [], True: []}
+    buckets: dict[bool, list[PiggyBankTransaction]] = {False: [], True: []}
     for row in rows:
         if fill_only or row.deleted_at is None:
             buckets[(row.purpose or "").startswith(ASVC_PIGGY_PURPOSE_PREFIX)].append(row)
@@ -14339,28 +13819,6 @@ def _reconcile_piggy_for_booking(
     _sync_service_deposits(db, booking, _booking_money_split(db, booking, complaints_by_worker))
 
 
-def _live_owner_share_booking_ids(db: Session) -> set[str]:
-    """Записи, чьи доли владельцев «живые»: завершены и не удалены.
-
-    Отмена/удаление после завершения оставляют pending-доли — долгом они уже
-    не являются (как вклады копилки, _is_live_deposit в get_piggy_bank;
-    карточка ЗП владельца исключает их так же). Строки не удаляем: если запись
-    снова завершат, доли опять станут живыми.
-    """
-    return set(
-        db.scalars(
-            select(Booking.id).where(
-                Booking.deleted_at.is_(None), Booking.status == "completed"
-            )
-        ).all()
-    )
-
-
-def _is_live_owner_share(share: Any, live_booking_ids: set[str]) -> bool:
-    bid = getattr(share, "booking_id", None)
-    return bid is None or bid in live_booking_ids
-
-
 def _reconcile_owner_shares_for_booking(
     db: Session,
     booking: Booking,
@@ -14390,25 +13848,25 @@ def _reconcile_owner_shares_for_booking(
     before = sum(
         money(sh.amount) for sh in shares if sh.owner_id not in inactive_owner_ids
     )
-    paid_by_owner: dict[str, int] = {}
-    pending_by_owner: dict[str, list] = {}
+    paid_by_owner: dict[str, Decimal] = {}
+    pending_by_owner: dict[str, list[OwnerProfitShare]] = {}
     for sh in shares:
         if sh.status == "paid":
             paid_by_owner[sh.owner_id] = paid_by_owner.get(sh.owner_id, 0) + money(sh.amount)
         else:
             pending_by_owner.setdefault(sh.owner_id, []).append(sh)
-    paid_mismatch = 0
-    after = 0
+    paid_mismatch = Decimal(0)
+    after = Decimal(0)
     for owner_id in sorted(set(expected) | set(paid_by_owner) | set(pending_by_owner)):
         # Доли деактивированных владельцев — исторический долг: не трогаем.
         if owner_id in inactive_owner_ids:
             continue
-        paid = paid_by_owner.get(owner_id, 0)
+        paid = paid_by_owner.get(owner_id, Decimal(0))
         pending_want = expected.get(owner_id, 0) - paid
         if pending_want < 0:
             # Выплачено больше, чем положено по формуле — не откатываем, в отчёт.
             paid_mismatch += -pending_want
-            pending_want = 0
+            pending_want = Decimal(0)
         rows = pending_by_owner.get(owner_id, [])
         if pending_want > 0 and rows:
             rows[0].amount = pending_want
@@ -14430,39 +13888,6 @@ def _reconcile_owner_shares_for_booking(
             db.delete(row)
         after += paid + pending_want
     return {"before": before, "after": after, "paid_mismatch": paid_mismatch}
-
-
-def _booking_workers_money_fp(booking: Booking) -> tuple:
-    """Всё в мастерах записи, что влияет на сплит денег."""
-    return tuple(sorted(
-        (
-            (
-                str(getattr(link, "worker_id", "")),
-                getattr(link, "percent", None),
-                getattr(link, "pay_type", None),
-                getattr(link, "fixed_amount", None),
-                getattr(link, "override_earned", None),
-            )
-            for link in (booking.worker_links or [])
-        ),
-        key=repr,
-    ))
-
-
-def _booking_materials_money_fp(booking: Booking) -> tuple:
-    """Всё в материалах записи, что влияет на сплит денег."""
-    return tuple(sorted(
-        (
-            (
-                getattr(mat, "stock_item_id", None),
-                getattr(mat, "name", None),
-                getattr(mat, "qty", None),
-                getattr(mat, "unit_price", None),
-            )
-            for mat in (booking.materials or [])
-        ),
-        key=repr,
-    ))
 
 
 def _resync_completed_booking_money(
@@ -14504,7 +13929,7 @@ def _process_owner_profit_share(
         return
 
     # P2-16: не создаём доли дважды при параллельном завершении записи.
-    _lock_row(db, Booking, booking.id)
+    _lock_money_record(db, Booking, booking.id)
 
     # Сплит с учётом жалоб — доли владельцев должны сходиться с расчёткой
     # мастеров и деталями сплита (master + piggy + owners = база).
@@ -14568,177 +13993,19 @@ def _process_owner_profit_share(
 
 
 
-@app.patch("/api/bookings/{booking_id}", response_model=BookingPayload)
-
-def update_booking(
-
-    booking_id: str,
-
-    payload: BookingUpdateRequest,
-
-    background_tasks: BackgroundTasks,
-
-    session_data: dict = Depends(_require_session),
-
-    db: Session = Depends(get_db),
-
-) -> BookingPayload:
-
-    _ensure_staff_role(session_data, {"admin", "worker", "owner", "accountant"})
-
-    if session_data["role"] == "accountant":
-        # T1.2 permissive: правка любой брони бухгалтером без ограничения полей —
-        # FINDING матрицы (test_accountant_patch_any_booking_allowed_FINDING).
-        authorize_role(session_data, {"admin", "owner"}, action="booking.update")
-
-    booking = db.scalar(
-
-        select(Booking)
-
-        .options(joinedload(Booking.worker_links))
-
-        .where(Booking.id == booking_id)
-
-    )
-
-    if booking is None:
-
-        raise HTTPException(
-
-            status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found"
-
-        )
-
-
-
-    updates = payload.model_dump(exclude_unset=True, exclude={"workers", "materials"})
-
-    previous_date = booking.date
-
-    previous_time = booking.time
-
-    previous_status = booking.status
-
-    previous_payment_settled = booking.payment_settled
-    previous_service_id = booking.service_id
-    previous_payment_type = booking.payment_type
-
-    previous_service = booking.service
-
-    previous_box = booking.box
-
-    previous_note = (booking.notes or "").strip()
-
-    worker = (
-
-        db.get(StaffUser, session_data["actorId"])
-
-        if session_data["role"] == "worker"
-
-        else None
-
-    )
-
+def _validate_booking_patch(
+    db: Session, booking: Booking, payload: BookingUpdateRequest, updates: dict, session_data: dict,
+) -> list[BookingWorkerPayload]:
+    """Проверить переход, услугу и слот. Сохраняем существующие правила расписания."""
     if session_data["role"] == "worker":
-
-        assigned_worker_ids = {link.worker_id for link in booking.worker_links}
-
-        if session_data["actorId"] not in assigned_worker_ids:
-
-            raise HTTPException(
-
-                status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden"
-
-            )
-
-        # Log when worker marks payment as settled
-
-        if "paymentSettled" in updates and updates.get("paymentSettled"):
-
-            logger.info(
-
-                "Worker %s marked booking %s as payment settled (type=%s)",
-
-                session_data["actorId"],
-
-                booking_id,
-
-                updates.get("paymentType", "unknown"),
-
-            )
-
-        forbidden_fields = set(updates) - {
-
-            "status",
-
-            "notes",
-
-            "paymentType",
-
-            "paymentSettled",
-
-            "cancelReason",
-
-            "cancelComment",
-
-        }
-
-        if payload.workers is not None:
-
-            forbidden_fields.add("workers")
-
-        if forbidden_fields:
-
-            raise HTTPException(
-
-                status_code=status.HTTP_403_FORBIDDEN,
-
-                detail="Worker can update only own task status",
-
-            )
-
-        # Forward-only status transitions for workers
-
-        if "status" in updates and updates["status"] != booking.status:
-
-            _WORKER_STATUS_ORDER = ["new", "confirmed", "scheduled", "in_progress", "completed", "no_show", "admin_review", "cancelled"]
-
-            try:
-
-                old_idx = _WORKER_STATUS_ORDER.index(booking.status)
-
-                new_idx = _WORKER_STATUS_ORDER.index(updates["status"])
-
-                if new_idx < old_idx:
-
-                    raise HTTPException(
-
-                        status_code=status.HTTP_400_BAD_REQUEST,
-
-                        detail="Нельзя вернуть статус на предыдущий этап",
-
-                    )
-
-            except ValueError:
-
-                pass
-
-
-
+        booking_changes.validate_worker(booking, payload, updates, session_data["actorId"])
     if "serviceId" in updates:
-
         service = db.get(Service, updates["serviceId"])
-
         if service is None:
-
             raise HTTPException(
-
                 status_code=status.HTTP_404_NOT_FOUND, detail="Service not found"
-
             )
-
         updates["service"] = service.name
-
         # Длительность и цена подставляются из каталога, только если их не
         # передали явно. Цена записи включает не-вычитаемые доп-услуги, поэтому
         # каталожную цену складываем с их суммой: иначе смена услуги «съедала»
@@ -14746,133 +14013,31 @@ def update_booking(
         updates.setdefault("duration", service.duration)
         if "price" not in updates:
             updates["price"] = int(service.price or 0) + _booking_added_price(booking)
-
     else:
-
         service = db.get(Service, booking.service_id) if booking.service_id else None
-
-
-
-    if booking.client_id and any(
-
-        field in updates for field in ("clientName", "clientPhone", "car", "plate", "plateType", "referralSource")
-
-    ):
-
-        client = db.get(Client, booking.client_id)
-
-        if client is not None:
-
-            if "clientPhone" in updates:
-
-                client.phone = updates["clientPhone"]
-
-            if "clientName" in updates:
-
-                client.name = updates["clientName"]
-
-            if "car" in updates:
-
-                client.car = updates["car"] or ""
-
-            if "plate" in updates:
-
-                client.plate = updates["plate"] or ""
-
-            if "plateType" in updates:
-
-                client.plate_type = updates["plateType"]
-
-            if "referralSource" in updates:
-
-                client.referral_source = updates["referralSource"] or ""
-
-            client.registered = True
-
-            client.updated_at = _now()
-
-
-
     next_date = (updates.get("date", booking.date) or "").strip()
-
     next_time = (updates.get("time", booking.time) or "").strip()
-
     next_duration = updates.get("duration", booking.duration)
-
     next_box = (updates.get("box", booking.box) or "").strip()
-
     next_status = updates.get("status", booking.status)
-
-    # Причина отмены/неявки. Обязательность выбора — на фронте: старые клиенты
-    # (кэш мини-аппа) шлют отмену без причины, и она не должна падать.
-    cancel_reason_in = updates.pop("cancelReason", None)
-    cancel_comment_in = updates.pop("cancelComment", None)
-    _closed_statuses = {"cancelled", "no_show"}
-    if next_status in _closed_statuses:
-        _entering = previous_status not in _closed_statuses
-        _reason = (
-            cancel_reason_in
-            if cancel_reason_in is not None
-            else ("" if _entering else (booking.cancel_reason or ""))
-        ).strip()
-        _comment = (
-            cancel_comment_in
-            if cancel_comment_in is not None
-            else ("" if _entering else (booking.cancel_comment or ""))
-        ).strip()
-        if not _reason and next_status == "no_show":
-            _reason = "no_show"
-        if _reason == "other" and not _comment:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Укажите комментарий к причине отмены",
-            )
-        booking.cancel_reason = _reason
-        booking.cancel_comment = _comment
-        if _entering or booking.cancelled_at is None:
-            booking.cancelled_at = _now()
-            booking.cancelled_by = (
-                f'{session_data["role"]}:{session_data.get("actorId") or ""}'[:64]
-            )
-    elif previous_status in _closed_statuses:
-        # Вернули в работу — причина больше не актуальна.
-        booking.cancel_reason = ""
-        booking.cancel_comment = ""
-        booking.cancelled_at = None
-        booking.cancelled_by = ""
-
-    next_payment_settled = updates.get("paymentSettled", booking.payment_settled)
-
+    if next_status == "completed" and not next_date and (booking.status != "completed" or "date" in updates):
+        raise HTTPException(422, "Для завершённой работы укажите дату. Она нужна для отчёта и зарплаты.")
     service_resource_group = _service_resource_group(service)
-
     next_workers = (
-
         _validated_booking_workers(db, payload.workers)
-
         if payload.workers is not None
-
         else [
-
             BookingWorkerPayload(
-
                 workerId=link.worker_id,
-
                 workerName=link.worker_name,
-
                 percent=link.percent,
                 payType=link.pay_type or "percent",
                 fixedAmount=link.fixed_amount,
-
             )
-
             for link in booking.worker_links
-
         ]
-
     )
-
     slot_fields_updated = _booking_slot_fields_changed(booking, updates)
-
     # Активные статусы (BOOKING_ACTIVE_STATUSES) всегда требуют заполненный слот.
     # Изменение слота валидируем только пока он остаётся заполненным: перевод записи
     # в неактивный статус (admin_review/cancelled/no_show/completed) вправе ОЧИСТИТЬ
@@ -14880,132 +14045,71 @@ def update_booking(
     # такой запрос падал с 400 «Укажите дату и время записи», хотя дата/время были
     # видны в форме и намеренно сбрасывались.
     next_requires_slot = _booking_requires_scheduled_slot(next_status)
-
     has_candidate_slot = bool(next_date and next_time)
-
     if next_requires_slot and not has_candidate_slot:
-
         raise HTTPException(
-
             status_code=status.HTTP_400_BAD_REQUEST,
-
             detail="Укажите дату и время записи",
-
         )
-
     if slot_fields_updated and has_candidate_slot:
-
         _ensure_booking_datetime_not_in_past(next_date, next_time, session_data["role"])
-
         # График работы проверяем только для активных статусов: завершённую/отменённую
         # запись (уже выполненная работа) можно провести на любое время и длительность.
         if next_requires_slot:
-
             _ensure_booking_within_schedule(db, next_date, next_time, next_duration)
-
     if _booking_requires_scheduled_slot(next_status):
-
         if not next_box or next_box == DETAILING_REQUEST_BOX:
-
             picked = _pick_available_box(
-
                 db,
-
                 booking_id=booking.id,
-
                 date_value=next_date,
-
                 time_value=next_time,
-
                 duration=next_duration,
-
                 resource_group=service_resource_group,
-
                 preferred_box=next_box or None,
-
             )
-
             if picked:
-
                 next_box = picked
-
                 updates["box"] = next_box
-
         if not next_box:
-
             raise HTTPException(
-
                 status_code=status.HTTP_400_BAD_REQUEST, detail="Укажите бокс для записи"
-
             )
-
     if next_box:
-
         compatible_boxes = _compatible_box_names(db, service_resource_group)
-
         if compatible_boxes and next_box not in compatible_boxes:
-
             next_box = compatible_boxes[0]
-
             updates["box"] = next_box
-
     _ensure_booking_has_no_conflicts(
-
         db,
-
         booking_id=booking.id,
-
         date_value=next_date,
-
         time_value=next_time,
-
         duration=next_duration,
-
         box=next_box,
-
         worker_ids={worker.workerId for worker in next_workers},
-
         status_value=next_status,
-
     )
-
-    if (
-
-        session_data["role"] == "worker"
-
-        and previous_status != "completed"
-
-        and next_status == "completed"
-
-    ):
-
-        if payload.paymentSettled is None:
-
-            raise HTTPException(
-
-                status_code=status.HTTP_400_BAD_REQUEST,
-
-                detail="Укажите, оплатил ли клиент заказ",
-
-            )
-
-        if next_payment_settled and payload.paymentType is None:
-
-            raise HTTPException(
-
-                status_code=status.HTTP_400_BAD_REQUEST, detail="Укажите способ оплаты"
-
-            )
+    check_deposit_booking_edit(
+        db, booking, updates, changes_lines=payload.workers is not None or payload.materials is not None,
+    )
+    if payload.materials is not None and booking.materials_written_off:
+        validate_posted_materials(booking, payload.materials)
+    return next_workers
 
 
-
+def _apply_booking_patch(
+    db: Session, booking: Booking, payload: BookingUpdateRequest, updates: dict,
+    session_data: dict, next_workers: list[BookingWorkerPayload], before: BookingBefore,
+) -> None:
+    booking_changes.apply_cancellation(booking, updates, session_data, _now())
+    booking_changes.update_client_card(db, booking, updates, _now())
+    updates.pop("notifyWorkers", None)
     # Аутсорс основной услуги: поля не пишем общим циклом — сумма и исполнитель
     # сбрасываются при снятии флага, а менять их может только персонал.
     outsource_fields = {
         key: updates.pop(key) for key in ("isOutsource", "outsourceAmount", "outsourcerId") if key in updates
     }
-    previous_outsource = (bool(booking.is_outsource), booking.outsource_amount, booking.outsourcer_id)
-    previous_price = booking.price
     if outsource_fields:
         if session_data["role"] not in OUTSOURCE_VISIBLE_ROLES:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
@@ -15021,392 +14125,194 @@ def update_booking(
         else:
             booking.outsource_amount = None
             booking.outsourcer_id = None
-
     for field, value in updates.items():
-
         target_field = {
-
             "clientName": "client_name",
-
             "clientPhone": "client_phone",
-
             "serviceId": "service_id",
-
             "paymentType": "payment_type",
-
             "paymentSettled": "payment_settled",
-
             "plateType": "plate_type",
-
             "referralSource": "referral_source",
-
             "isRepeatVisit": "is_repeat_visit",
-
         }.get(field, field)
-
         setattr(booking, target_field, value)
-
-
+    # Сначала проверяем индекс слота. Любая ошибка откатывает и карточку клиента.
     try:
-
-        # T3: форсируем проверку слот-индекса здесь — позже autoflush
-        # размазал бы IntegrityError по _write_off/piggy (см. разбор в T3).
         db.flush()
-
     except IntegrityError as exc:
-
-        return _resolve_booking_write_conflict(
-            db,
-            exc,
-            op_key=None,
-            booking_id=booking.id,
-            box=next_box,
-            date_value=next_date,
-            time_value=next_time,
+        _resolve_booking_write_conflict(
+            db, exc, op_key=None, booking_id=booking.id, box=booking.box,
+            date_value=booking.date, time_value=booking.time,
         )
-
-    previous_worker_ids = _booking_all_worker_ids(booking)
-    previous_workers_fp = _booking_workers_money_fp(booking)
-    previous_materials_fp = _booking_materials_money_fp(booking)
-
     if payload.workers is not None:
-
-        if not payload.workers and previous_worker_ids:
-
+        if not payload.workers and before.worker_ids:
             logger.warning(
-
                 "Booking %s: empty workers list provided, clearing %d worker assignments",
-
                 booking.id,
-
-                len(previous_worker_ids),
-
+                len(before.worker_ids),
             )
-
         _sync_booking_workers(db, booking, next_workers)
-
-    next_materials = (
-        payload.materials
-        if payload.materials is not None
-        else [
-            BookingMaterialPayload(
-                id=mat.id,
-                stockItemId=mat.stock_item_id,
-                name=mat.name,
-                qty=mat.qty,
-                unit=mat.unit,
-                unitPrice=mat.unit_price,
-            )
-            for mat in booking.materials
-        ]
-    )
-
-    if payload.materials is not None:
-        _sync_booking_materials(db, booking, next_materials)
-
+    if payload.materials is not None and not booking.materials_written_off:
+        _sync_booking_materials(db, booking, payload.materials)
+    if payload.workers is not None or payload.materials is not None:
+        db.flush()
+        db.expire(booking, ["worker_links", "materials"])
     # T1.1: смена цены/материалов может сделать существующий вычет больше базы.
     # Проверяем инвариант M-002 и здесь, а не только при add/update допа.
     _current_subtract = sum(
         asvc.price for asvc in (booking.additional_services or [])
         if asvc.price_mode == "subtract"
     )
-    if booking.price != previous_price and booking.price < _booking_added_price(booking):
+    if booking.price != before.price and booking.price < _booking_added_price(booking):
         raise HTTPException(status_code=400, detail="Цена заказа меньше суммы добавленных услуг")
     _ensure_main_outsource_fits(booking)
     if _current_subtract > 0:
         _ensure_subtract_fits_net(db, booking, _current_subtract)
 
 
+def _post_booking_money(db: Session, booking: Booking, before: BookingBefore | None = None) -> None:
+    """Единственное проведение при создании, завершении, оплате и правке заказа."""
+    completed = booking.status == "completed" and (before is None or before.status != "completed")
+    paid = before is not None and not before.paid and booking.payment_settled
+
+    if before and ((before.paid and not booking.payment_settled)
+                   or (before.payment_type != "credit" and booking.payment_type == "credit")):
+        _sync_service_deposits(db, booking, {"piggy_deposit": 0, "asvc_piggy_deposits": []})
+        booking_changes.cancel_unpaid_shares(db, booking)
+
+    if completed or paid:
+        _write_off_booking_materials(db, booking)
+        if booking.payment_settled:
+            _process_piggy_bank_for_booking(db, booking)
+            _process_owner_profit_share(db, booking)
+            if completed and before is not None:
+                # Суммы при предоплате могли измениться к моменту завершения.
+                db.flush()
+                db.refresh(booking)
+                _reconcile_piggy_for_booking(db, booking)
+            if before and booking.status == "completed" and booking.payment_type != "credit":
+                _reconcile_owner_shares_for_booking(db, booking)
+        _freeze_booking_split(db, booking)
+    elif before and booking.status == "completed" and before.money_changed(booking):
+        _resync_completed_booking_money(db, booking)
+
+    if before and booking.date != before.date:
+        booking_changes.move_accruals(db, booking)
+
+
+def _queue_booking_changes(
+    db: Session, booking: Booking, payload: BookingUpdateRequest, session_data: dict, before: BookingBefore,
+) -> None:
+    """Уведомления и фактическое время работы сохраняются в транзакции заказа."""
+    worker = db.get(StaffUser, session_data["actorId"]) if session_data["role"] == "worker" else None
     client_notification_parts: list[str] = []
-
     if booking.client_id:
-
-        if booking.date != previous_date or booking.time != previous_time:
-
+        if booking.date != before.date or booking.time != before.time:
             client_notification_parts.append(
-
                 f"Дата и время: {_booking_datetime_label(booking.date, booking.time)}"
-
             )
-
-        if booking.status != previous_status:
-
+        if booking.status != before.status:
             client_notification_parts.append(
-
                 f"Статус: {_booking_status_label(booking.status)}"
-
             )
-
-        if booking.service != previous_service:
-
+        if booking.service != before.service:
             client_notification_parts.append(f"Услуга: {booking.service}")
-
         add_block_client = _additional_services_block(booking)
         if add_block_client:
             dop_line = add_block_client.replace("\n", ", ").strip()
             client_notification_parts.append(dop_line)
-
-        if booking.box != previous_box:
-
+        if booking.box != before.box:
             client_notification_parts.append(f"Бокс: {booking.box}")
-
     if client_notification_parts:
-
         db.add(
-
             Notification(
-
                 id=f"n-{uuid4()}",
-
                 recipient_role="client",
-
                 recipient_id=booking.client_id,
-
                 message=f"Изменения по записи: {'; '.join(client_notification_parts)}",
-
                 read=False,
-
                 created_at=_now(),
-
             )
-
         )
-
-
-
     if (
-
         session_data["role"] == "worker"
-
-        and previous_status != "completed"
-
+        and before.status != "completed"
         and booking.status == "completed"
-
     ):
-
         worker_name = worker.name if worker is not None else "Мастер"
-
         db.add(
-
             Notification(
-
                 id=f"n-{uuid4()}",
-
                 recipient_role="admin",
-
                 recipient_id=None,
-
                 message=(
-
                     f"{worker_name} завершил работу. Клиент: {booking.client_name}. "
-
                     f"Услуга: {booking.service}. Сумма: {booking.price:,} ₽. "
-
                     f"Оплата: {_booking_payment_label(booking)}".replace(",", " ")
-
                 ),
-
                 read=False,
-
                 created_at=_now(),
-
             )
-
         )
-
-
-
-    # Piggy bank: auto-deposit 24% and repay material withdrawals
-
-    booking_just_completed = (
-
-        previous_status != "completed" and booking.status == "completed"
-
-    )
-
-    payment_just_settled = (
-
-        not previous_payment_settled and next_payment_settled
-
-    )
-
-    if (previous_payment_settled and not next_payment_settled) or (
-        previous_payment_type != "credit" and booking.payment_type == "credit"
-    ):
-        _lock_money_record(db, Booking, booking.id)
-        _sync_service_deposits(db, booking, {"piggy_deposit": 0, "asvc_piggy_deposits": []})
-        # Отменяем только обязательство. Уже выплаченные суммы остаются
-        # в истории и будут вычтены при повторной оплате.
-        for share in db.scalars(select(OwnerProfitShare).where(
-            OwnerProfitShare.booking_id == booking.id, OwnerProfitShare.status == "pending"
-        ).with_for_update()):
-            db.delete(share)
-
-    if booking_just_completed or payment_just_settled:
-
-        _write_off_booking_materials(db, booking)
-
-        # Деньги в копилку/доли — только по оплаченным (кроме кредита:
-        # его доиграет settle-month). Неоплаченный complete материалы
-        # списывает, но копилку не растит.
-        if next_payment_settled:
-            _process_piggy_bank_for_booking(db, booking)
-
-            _process_owner_profit_share(db, booking)
-
-            if booking_just_completed:
-                # P1-7: оплата до завершения создавала вклады/доли по старой
-                # цене, а завершение их не пересчитывало (цена 2000 ₽,
-                # распределено 1300 ₽). Сверка приводит проводки к сплиту.
-                db.flush()
-                db.refresh(booking)
-                _reconcile_piggy_for_booking(db, booking)
-            if booking.status == "completed" and booking.payment_type != "credit":
-                _reconcile_owner_shares_for_booking(db, booking)
-
-        # Заморозка: дальнейшая смена настроек услуги историю не перепишет.
-        _freeze_booking_split(db, booking)
-
-    elif booking.status == "completed":
-        # Правка уже завершённой записи. Денежные поля (цена, услуга, тип
-        # оплаты, аутсорс, мастера, материалы) → вклады копилки и pending-доли
-        # по новому сплиту. Заметка/время/бокс не пересчитывают: снапшот
-        # защищает историю от смены настроек услуги.
-        money_changed = (
-            previous_outsource != (bool(booking.is_outsource), booking.outsource_amount, booking.outsourcer_id)
-            or booking.price != previous_price
-            or booking.service_id != previous_service_id
-            or (booking.payment_type or "") != (previous_payment_type or "")
-        )
-        if not money_changed and (payload.workers is not None or payload.materials is not None):
-            db.flush()
-            db.expire(booking, ["worker_links", "materials"])
-            money_changed = (
-                _booking_workers_money_fp(booking) != previous_workers_fp
-                or _booking_materials_money_fp(booking) != previous_materials_fp
-            )
-        if money_changed:
-            _resync_completed_booking_money(db, booking)
-
-    if booking.date != previous_date:
-        # Перенос не должен менять замороженные ставки, ручные суммы,
-        # дату фактической выплаты или даты ручных снятий.
-        db.execute(sa_update(PiggyBankTransaction).where(
-            PiggyBankTransaction.booking_id == booking.id,
-            PiggyBankTransaction.transaction_type.in_(BOOKING_BOUND_PIGGY_TX_TYPES),
-            PiggyBankTransaction.deleted_at.is_(None),
-        ).values(date=booking.date))
-        db.execute(sa_update(OwnerProfitShare).where(
-            OwnerProfitShare.booking_id == booking.id,
-        ).values(date=booking.date))
-
-
-
-    if settings.outbox_google_enabled:
-
-        # T4: задание доставки — в той же транзакции (коалесцируется по op_key
-        # при повторных правках до визита воркера).
-        enqueue_google_sync(db, booking.id, "upsert")
-
-    db.commit()
-
-    db.refresh(booking)
-
     current_worker_ids = _booking_all_worker_ids(booking)
-
-    wrote_worker_notifications = False
     if payload.workers is not None and session_data["role"] in {"admin", "owner"}:
-        assigned = current_worker_ids - previous_worker_ids
+        assigned = current_worker_ids - before.worker_ids
         if payload.notifyWorkers and assigned:
             _notify_workers_about_assignment(db, booking, assigned)
-            wrote_worker_notifications = True
-
-    rescheduled = (
-
-        booking.date != previous_date
-
-        or booking.time != previous_time
-
-        or booking.box != previous_box
-
-    )
-
-    if session_data["role"] in {"admin", "owner"} and rescheduled:
-
+    if session_data["role"] in {"admin", "owner"} and before.rescheduled(booking):
         _notify_workers_about_reschedule(
-
             db,
-
             booking,
-
             current_worker_ids,
-
-            previous_date,
-
-            previous_time,
-
-            previous_box,
-
+            before.date,
+            before.time,
+            before.box,
         )
-
-        wrote_worker_notifications = True
-
     if (
-
         session_data["role"] in {"admin", "owner"}
-
-        and (booking.notes or "").strip() != previous_note
-
+        and (booking.notes or "").strip() != before.notes
     ):
-
         _notify_workers_about_note(db, booking, current_worker_ids)
-
-        wrote_worker_notifications = True
-
     if (
-
         session_data["role"] == "worker"
-
         and worker is not None
-
-        and booking.status != previous_status
-
+        and booking.status != before.status
     ):
-
         if booking.status == "in_progress":
-
             booking.started_at = _now()
-
             _notify_owner_about_worker_booking_event(
-
                 db, booking, worker_name=worker.name, event_label="начал"
-
             )
-
-            wrote_worker_notifications = True
-
         if booking.status == "completed":
-
             booking.completed_at = _now()
-
             _notify_owner_about_worker_booking_event(
-
                 db, booking, worker_name=worker.name, event_label="завершил"
-
             )
-
             _notify_booking_completion_receipt(db, booking, worker_name=worker.name)
 
-            wrote_worker_notifications = True
 
-    if wrote_worker_notifications:
-
-        _commit_booking_notifications(db, background_tasks)
-
-    if not settings.outbox_google_enabled or IS_SERVERLESS:
-
-        _google_sync_booking(db, booking, action="upsert")
-
+@app.patch("/api/bookings/{booking_id}", response_model=BookingPayload)
+def update_booking(
+    booking_id: str,
+    payload: BookingUpdateRequest,
+    background_tasks: BackgroundTasks,
+    session_data: dict = Depends(_require_session),
+    db: Session = Depends(get_db),
+) -> BookingPayload:
+    _ensure_staff_role(session_data, {"admin", "worker", "owner", "accountant"})
+    if session_data["role"] == "accountant":
+        # T1.2 permissive: правка любой брони бухгалтером без ограничения полей —
+        # FINDING матрицы (test_accountant_patch_any_booking_allowed_FINDING).
+        authorize_role(session_data, {"admin", "owner"}, action="booking.update")
+    booking = booking_changes.lock_booking(db, booking_id)
+    before = BookingBefore.capture(booking, _booking_all_worker_ids(booking))
+    updates = payload.model_dump(exclude_unset=True, exclude={"workers", "materials"})
+    next_workers = _validate_booking_patch(db, booking, payload, updates, session_data)
+    _apply_booking_patch(db, booking, payload, updates, session_data, next_workers, before)
+    _post_booking_money(db, booking, before)
+    _queue_booking_changes(db, booking, payload, session_data, before)
+    _commit_booking(db, booking, background_tasks)
     return _booking_payload_for_response(db, booking, session_data["role"])
 
 
@@ -15435,15 +14341,10 @@ def delete_booking(
         # authorize_role вернёт 403.
         authorize_role(session_data, {"admin", "owner"}, action="booking.delete")
 
-    booking = db.get(Booking, booking_id)
-
+    _lock_money_record(db, Booking, booking_id)
+    booking = db.get(Booking, booking_id, populate_existing=True)
     if booking is None:
-
-        raise HTTPException(
-
-            status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found"
-
-        )
+        raise HTTPException(status_code=404, detail="Запись не найдена")
 
     if session_data["role"] == "client":
 
@@ -15465,18 +14366,17 @@ def delete_booking(
 
             )
 
+    if booking.deleted_at is not None:
+        return GenericMessage(message="Запись уже удалена")
+    protect_bookings(db, [booking_id])
+
+    if session_data["role"] == "client":
         db.add_all(
-
             [
-
                 Notification(
-
                     id=f"n-{uuid4()}",
-
                     recipient_role="client",
-
                     recipient_id=booking.client_id,
-
                     message=f"Запись на {booking.service} от {booking.date} в {booking.time} отменена.",
 
                     read=False,
@@ -15507,34 +14407,17 @@ def delete_booking(
 
     booking.deleted_at = _now()
 
-    # Удаление записи гасит её следы в копилке/доле: иначе orphan-депозиты
-    # висят в balance, а карточки их уже не видят (дрейф).
-    try:
-        _now_ts = _now()
-        for _ptx in db.scalars(
-            select(PiggyBankTransaction).where(
-                PiggyBankTransaction.booking_id == booking_id,
-                PiggyBankTransaction.deleted_at.is_(None),
-            )
-        ).all():
-            _ptx.deleted_at = _now_ts
-        for _ops in db.scalars(
-            select(OwnerProfitShare).where(OwnerProfitShare.booking_id == booking_id)
-        ).all():
-            db.delete(_ops)
-    except Exception:
-        pass
+    # Сбой на любой строке должен отменить всю операцию.
+    db.execute(sa_update(PiggyBankTransaction).where(
+        PiggyBankTransaction.booking_id == booking_id, PiggyBankTransaction.deleted_at.is_(None)
+    ).values(deleted_at=booking.deleted_at))
+    db.execute(sa_delete(OwnerProfitShare).where(
+        OwnerProfitShare.booking_id == booking_id, OwnerProfitShare.status == "pending",
+    ))
+    log_action(db, action="booking.delete", session_data=session_data,
+               object_type="booking", object_id=booking_id)
 
-    if settings.outbox_google_enabled:
-
-        # T4: удаление события — заданием в той же транзакции.
-        enqueue_google_sync(db, booking.id, "delete")
-
-    db.commit()
-
-    if not settings.outbox_google_enabled or IS_SERVERLESS:
-
-        _google_sync_booking(db, booking, action="delete")
+    _commit_booking(db, booking, action="delete")
 
     return GenericMessage(message="Запись удалена")
 
@@ -15567,23 +14450,7 @@ def add_booking_service(
         # та же категория FINDING, что и booking.update.
         authorize_role(session_data, {"admin", "owner"}, action="booking.add_service")
 
-    booking = db.scalar(
-
-        select(Booking)
-
-        .options(joinedload(Booking.worker_links))
-
-        .where(Booking.id == booking_id)
-
-    )
-
-    if booking is None:
-
-        raise HTTPException(
-
-            status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found"
-
-        )
+    booking = booking_changes.lock_booking(db, booking_id, editing_services=True)
 
     svc_list = list(booking.services or [])
 
@@ -15607,10 +14474,7 @@ def add_booking_service(
 
     # Услуга к уже завершённой записи: вклады копилки/доли — по новой цене.
     _resync_completed_booking_money(db, booking)
-
-    db.commit()
-
-    db.refresh(booking)
+    _commit_booking(db, booking)
 
     return _booking_payload_for_response(db, booking)
 
@@ -15655,29 +14519,7 @@ def add_booking_additional_service(
 
     _ensure_worker_percent_cap(payload.workers)
 
-    booking = db.scalar(
-
-        select(Booking)
-
-        .options(
-
-            joinedload(Booking.worker_links),
-
-            joinedload(Booking.additional_services).joinedload(BookingAdditionalService.worker_links),
-
-        )
-
-        .where(Booking.id == booking_id)
-
-    )
-
-    if booking is None:
-
-        raise HTTPException(
-
-            status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found"
-
-        )
+    booking = booking_changes.lock_booking(db, booking_id, editing_services=True)
 
     if (payload.priceMode or "add") == "subtract":
 
@@ -15755,10 +14597,7 @@ def add_booking_additional_service(
     # Доп к уже завершённой записи: вклады копилки/доли — по новому сплиту.
     _resync_completed_booking_money(db, booking)
 
-    _commit_booking_notifications(db, background_tasks)
-
-    db.refresh(booking)
-
+    _commit_booking(db, booking, background_tasks)
     return _booking_payload_for_response(db, booking)
 
 
@@ -15789,29 +14628,7 @@ def remove_booking_additional_service(
 
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
 
-    booking = db.scalar(
-
-        select(Booking)
-
-        .options(
-
-            joinedload(Booking.worker_links),
-
-            joinedload(Booking.additional_services).joinedload(BookingAdditionalService.worker_links),
-
-        )
-
-        .where(Booking.id == booking_id)
-
-    )
-
-    if booking is None:
-
-        raise HTTPException(
-
-            status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found"
-
-        )
+    booking = booking_changes.lock_booking(db, booking_id, editing_services=True)
 
     asvc = db.get(BookingAdditionalService, additional_service_id)
 
@@ -15832,10 +14649,7 @@ def remove_booking_additional_service(
 
     # Удаление допа у завершённой записи: его вклад уходит, основной — по новой цене.
     _resync_completed_booking_money(db, booking)
-
-    db.commit()
-
-    db.refresh(booking)
+    _commit_booking(db, booking)
 
     return _booking_payload_for_response(db, booking)
 
@@ -15862,18 +14676,7 @@ def update_booking_additional_service(
             detail="Нужно выбрать хотя бы одного мастера или отметить услугу как аутсорс"
         )
 
-    booking = db.scalar(
-        select(Booking)
-        .options(
-            joinedload(Booking.worker_links),
-            joinedload(Booking.additional_services).joinedload(BookingAdditionalService.worker_links),
-        )
-        .where(Booking.id == booking_id)
-    )
-    if booking is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found"
-        )
+    booking = booking_changes.lock_booking(db, booking_id, editing_services=True)
 
     asvc = db.get(BookingAdditionalService, additional_service_id)
     if asvc is None or asvc.booking_id != booking_id:
@@ -15934,9 +14737,7 @@ def update_booking_additional_service(
 
     # Правка допа у завершённой записи: вклады копилки/доли — по новому сплиту.
     _resync_completed_booking_money(db, booking)
-
-    db.commit()
-    db.refresh(booking)
+    _commit_booking(db, booking)
 
     return _booking_payload_for_response(db, booking)
 
@@ -16271,6 +15072,34 @@ def complete_notification_task(notification_id: str, session_data: dict = Depend
     return _notification_payload(notification)
 
 
+def _assign_stock_category(db: Session, item: StockItem, data: dict) -> None:
+    if "categoryId" not in data:
+        if "category" in data:
+            # Старые клиенты отправляли только текст, без идентификатора.
+            label = (data["category"] or "").strip()
+            if label != item.category:
+                item.category_id = None
+            item.category = label
+        return
+    key = (data["categoryId"] or "").strip()
+    if not key:
+        item.category_id, item.category = None, ""
+        return
+    category = db.get(StockCategory, key, with_for_update=True, populate_existing=True)
+    if category is None:
+        raise HTTPException(422, "Категория не найдена. Обновите список категорий.")
+    item.category_id, item.category = category.id, category.name
+
+
+@app.post("/api/stock-items/lookup", response_model=StockItemPayload)
+def lookup_stock_receipt(
+    payload: StockItemCreateRequest,
+    session_data: dict = Depends(_require_session), db: Session = Depends(get_db),
+) -> StockItemPayload:
+    _ensure_staff_role(session_data, {"admin", "owner", "accountant"})
+    return _stock_payload(lookup_saved(db, StockItem, payload, session_data))
+
+
 @app.post("/api/stock-items", response_model=StockItemPayload)
 
 def create_stock_item(
@@ -16285,20 +15114,32 @@ def create_stock_item(
 
     _ensure_staff_role(session_data, {"admin", "owner", "accountant"})
 
+    key, fingerprint = request_identity(payload, session_data)
+    if key:
+        current = db.scalar(select(StockItem).where(StockItem.op_key == key))
+        if current:
+            check_replay(current, fingerprint)
+            return _stock_payload(current)
     item = StockItem(
         id=f"st-{uuid4()}",
         name=payload.name,
         qty=payload.qty,
         unit=payload.unit,
         unit_price=payload.unitPrice,
-        category=payload.category,
-        category_id=payload.categoryId,
+        category="", op_key=key, op_fingerprint=fingerprint,
     )
-
+    _assign_stock_category(db, item, payload.model_dump(exclude_unset=True))
     db.add(item)
-
-    db.commit()
-
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        if key:
+            current = _find_by_op_key(db, StockItem, key)
+            if current is not None:
+                check_replay(current, fingerprint)
+                return _stock_payload(current)
+        raise
     db.refresh(item)
 
     return _stock_payload(item)
@@ -16323,7 +15164,8 @@ def update_stock_item(
 
     _ensure_staff_role(session_data, {"admin", "owner", "accountant"})
 
-    item = db.get(StockItem, item_id)
+    _lock_money_record(db, StockItem, item_id)
+    item = db.get(StockItem, item_id, populate_existing=True)
 
     if item is None:
 
@@ -16335,15 +15177,12 @@ def update_stock_item(
 
     data = payload.model_dump(exclude_unset=True)
 
-    for field, value in data.items():
-
-        if field == "unitPrice":
-
-            setattr(item, "unit_price", value)
-
-        else:
-
-            setattr(item, field, value)
+    _assign_stock_category(db, item, data)
+    for field, column in (("unitPrice", "unit_price"), ("name", "name"), ("unit", "unit"), ("qty", "qty")):
+        if field in data:
+            if data[field] is None:
+                raise HTTPException(422, "Обязательное поле товара не может быть пустым.")
+            setattr(item, column, data[field])
 
     db.commit()
 
@@ -16420,8 +15259,8 @@ def get_write_off_history(
             stockItemName=r.stock_item_name,
             qty=r.qty,
             unit=r.unit,
-            unitPrice=r.unit_price,
-            totalCost=r.total_cost,
+            unitPrice=float(r.unit_price),
+            totalCost=float(r.total_cost),
             source=r.source,
             bookingId=r.booking_id,
             bookingService=r.booking_service,
@@ -17098,7 +15937,7 @@ def create_expense(
 
     _ensure_staff_role(session_data, {"owner", "accountant"})
 
-    op_key = (payload.clientRequestId or "").strip() or None
+    op_key, fingerprint = request_identity(payload, session_data)
 
     if op_key:
 
@@ -17106,6 +15945,7 @@ def create_expense(
         existing_expense = db.scalar(select(Expense).where(Expense.op_key == op_key))
 
         if existing_expense is not None:
+            check_replay(existing_expense, fingerprint)
 
             return _expense_payload(existing_expense)
 
@@ -17125,7 +15965,7 @@ def create_expense(
 
         resource_group=payload.resourceGroup,
 
-        op_key=op_key,
+        op_key=op_key, op_fingerprint=fingerprint,
 
     )
 
@@ -17137,7 +15977,7 @@ def create_expense(
         # чьи SELECT иначе размазали бы IntegrityError через autoflush.
         db.flush()
 
-    except IntegrityError as exc:
+    except IntegrityError:
 
         db.rollback()
 
@@ -17146,6 +15986,7 @@ def create_expense(
             winner = _find_by_op_key(db, Expense, op_key)
 
             if winner is not None:
+                check_replay(winner, fingerprint)
 
                 return _expense_payload(winner)
 
@@ -17205,6 +16046,15 @@ def update_expense(
     if expense is None or expense.deleted_at is not None:
 
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Расход не найден")
+
+    if is_material_expense(expense) and any(
+        value is not None and value != previous
+        for value, previous in (
+            (payload.amount, expense.amount), (payload.category, expense.category),
+            (payload.date, expense.date), (payload.resourceGroup, expense.resource_group),
+        )
+    ):
+        raise HTTPException(409, "Расход связан со складским списанием. Измените стоимость материалов в записи.")
 
     linked_entry = db.scalar(
         select(PayrollEntry).where(PayrollEntry.deleted_at.is_(None), PayrollEntry.expense_id == expense.id).limit(1)
@@ -17293,7 +16143,7 @@ def list_incomes(
 
             id=income.id,
 
-            amount=money(income.amount),
+            amount=float(money(income.amount)),
 
             source=income.source,
 
@@ -17331,7 +16181,7 @@ def create_income(
 
     _ensure_staff_role(session_data, {"owner", "admin"})
 
-    op_key = (payload.clientRequestId or "").strip() or None
+    op_key, fingerprint = request_identity(payload, session_data)
 
     if op_key:
 
@@ -17339,6 +16189,7 @@ def create_income(
         existing_income = db.scalar(select(Income).where(Income.op_key == op_key))
 
         if existing_income is not None:
+            check_replay(existing_income, fingerprint)
 
             return _income_payload(existing_income)
 
@@ -17358,7 +16209,7 @@ def create_income(
 
         resource_group=payload.resourceGroup,
 
-        op_key=op_key,
+        op_key=op_key, op_fingerprint=fingerprint,
 
         created_at=_now(),
 
@@ -17380,6 +16231,7 @@ def create_income(
             winner = _find_by_op_key(db, Income, op_key)
 
             if winner is not None:
+                check_replay(winner, fingerprint)
 
                 return _income_payload(winner)
 
@@ -17393,7 +16245,7 @@ def create_income(
 
         id=income.id,
 
-        amount=money(income.amount),
+        amount=float(money(income.amount)),
 
         source=income.source,
 
@@ -17478,7 +16330,7 @@ def update_income(
 
         id=income.id,
 
-        amount=money(income.amount),
+        amount=float(money(income.amount)),
 
         source=income.source,
 
@@ -17510,13 +16362,13 @@ def _piggy_not_counted_items(
     db: Session,
     *,
     booking_id: str | None,
-    completed_bookings: list[Booking],
+    completed_bookings: Sequence[Booking],
     catalog: SplitCatalog,
     tx_bookings: dict[str, Booking],
     complaints_by_worker: dict[str, list],
-    all_txs: list[PiggyBankTransaction],
+    all_txs: Sequence[PiggyBankTransaction],
     is_live_deposit: Callable[[Any], bool],
-    bucket_tx_types: set[str],
+    bucket_tx_types: AbstractSet[str],
     groups: tuple[str, ...],
 ) -> list[PiggyNotCountedItem]:
     """Блок «Не в копилке» для сверки копилки с кассой.
@@ -17626,15 +16478,15 @@ def _piggy_not_counted_items(
                 continue
             key = (t.booking_id, t.resource_group or "")
             dead[key] = dead.get(key, 0.0) + float(t.amount or 0)
-        for (bid, group), amount in dead.items():
-            if not amount:
+        for (bid, group), dead_amount in dead.items():
+            if not dead_amount:
                 continue
-            b = tx_bookings.get(bid)
-            if b is None or b.deleted_at is not None or _before_first_count(group, b):
+            cancelled = tx_bookings.get(bid)
+            if cancelled is None or cancelled.deleted_at is not None or _before_first_count(group, cancelled):
                 continue
             items.append(
                 PiggyNotCountedItem(
-                    reason="cancelled", resourceGroup=group, amount=round(amount, 2), **_booking_fields(b)
+                    reason="cancelled", resourceGroup=group, amount=round(dead_amount, 2), **_booking_fields(cancelled)
                 )
             )
 
@@ -17663,7 +16515,7 @@ def _piggy_not_counted_items(
                 tx_day = _day(t.date)
                 if tx_day is None or tx_day > last_day:
                     continue
-                fields = _booking_fields(tx_bookings.get(t.booking_id))
+                fields = _booking_fields(tx_bookings.get(t.booking_id) if t.booking_id else None)
                 fields["date"] = t.date or ""
                 items.append(
                     PiggyNotCountedItem(
@@ -17697,8 +16549,8 @@ class _PiggyDebt:
     name: str
     first_purchase_at: datetime
     total: Decimal = Decimal(0)
-    purchases: list[PiggyBankOwnPurchase] = field(default_factory=list)
-    group_totals: dict[str, Decimal] = field(default_factory=dict)
+    purchases: list[PiggyBankOwnPurchase] = dataclass_field(default_factory=list)
+    group_totals: dict[str, Decimal] = dataclass_field(default_factory=dict)
 
     def apply_movement(self, group: str, amount: Decimal) -> None:
         self.total += amount
@@ -17743,7 +16595,7 @@ def _piggy_debts(db: Session, worker_id: str | None = None) -> dict[str, _PiggyD
         movements.setdefault(entry.worker_id, []).append((_as_utc(entry.created_at), group, amount))
         debt.purchases.append(
             PiggyBankOwnPurchase(
-                id=expense.id, title=expense.title, amount=amount,
+                id=expense.id, title=expense.title, amount=float(amount),
                 date=expense.date, resourceGroup=group,
             )
         )
@@ -17757,6 +16609,8 @@ def _piggy_debts(db: Session, worker_id: str | None = None) -> dict[str, _PiggyD
             )
         )
         for repayment in repayments:
+            if repayment.spent_by_id is None:
+                continue
             debt = debts[repayment.spent_by_id]
             # Погашения старых долгов не уменьшают новые покупки за свои.
             if _as_utc(repayment.created_at) >= _as_utc(debt.first_purchase_at):
@@ -17799,15 +16653,12 @@ def get_piggy_bank(
 
 
 
-    # Load ALL transactions — balance is always all-time
-
-    all_tx = db.scalars(
-
-        select(PiggyBankTransaction).where(PiggyBankTransaction.deleted_at.is_(None)).order_by(PiggyBankTransaction.created_at.desc())
-
+    window = load_piggy_window(db, parsed_from, parsed_to, PIGGY_GROUPS)
+    tx = PiggyBankTransaction
+    raw_tx = window.raw if window else db.scalars(
+        select(tx).where(tx.deleted_at.is_(None)).order_by(tx.created_at.desc())
     ).all()
 
-    raw_tx = all_tx
     completed_query = (
         select(Booking)
         .options(*booking_split_options())
@@ -17848,8 +16699,16 @@ def get_piggy_bank(
         return (tx.transaction_type not in BOOKING_BOUND_PIGGY_TX_TYPES
                 or not tx.booking_id or tx.booking_id in _completed_by_id)
 
-    full_piggy_transactions = _piggy_ledger(db, [t for t in raw_tx if _is_live_deposit(t)])
-    all_tx = [t for t in full_piggy_transactions if not booking_id or t.booking_id == booking_id]
+    # Строки для сверки вне интервала уже включены в дневные суммы.
+    details = _piggy_ledger(
+        db,
+        [t for t in raw_tx if _is_live_deposit(t)
+         and (not window or t.date in window.detail_dates or t.transaction_type == "expense")],
+        expenses=window.expenses if window else None,
+        incomes=window.incomes if window else None,
+    )
+    full_piggy_transactions: list[PiggyBankTransaction | DailyAmount] = [*details, *window.history] if window else [*details]
+    all_tx = [t for t in details if not booking_id or t.booking_id == booking_id]
     filtered_tx = sorted((t for t in all_tx if _in_range(t.date)), key=lambda t: t.created_at, reverse=True)
 
     transaction_payloads = []
@@ -17878,7 +16737,7 @@ def get_piggy_bank(
 
                 bookingId=t.booking_id,
 
-                amount=t.amount,
+                amount=float(t.amount),
 
                 transactionType=t.transaction_type,
 
@@ -17886,7 +16745,7 @@ def get_piggy_bank(
 
                 materialName=t.material_name,
 
-                materialCost=t.material_cost,
+                materialCost=float(t.material_cost) if t.material_cost is not None else None,
 
                 date=t.date,
 
@@ -18043,7 +16902,7 @@ def get_piggy_bank(
     detailing_asvc_piggy = _tx_detail_dop_piggy
     total_revenue = self_service_revenue + classic_revenue + wash_asvc_revenue
     total_master = self_service_master + classic_master + wash_asvc_master
-    total_piggy = self_service_piggy + classic_piggy + wash_asvc_piggy
+    total_piggy = Decimal(self_service_piggy + classic_piggy + wash_asvc_piggy)
     # Возвраты settle-month (deposit_return, без записи): реальные деньги
     # копилки мойки, у revenue-цикла пары нет — добавляем явно.
     total_piggy += sum(
@@ -18080,7 +16939,7 @@ def get_piggy_bank(
 
         ed = parsed_to or _local_today()
 
-        shift_count, shift_dates = _compute_shift_attendance(inspections, w.id, sd, ed)
+        shift_count, _ = _compute_shift_attendance(inspections, w.id, sd, ed)
 
         salary_per_shift = getattr(w, "salary_per_shift", 0) or 0
 
@@ -18134,9 +16993,9 @@ def get_piggy_bank(
 
     owner_share_items = []
 
-    owner_total_accrued = 0
+    owner_total_accrued = Decimal(0)
 
-    owner_total_paid = 0
+    owner_total_paid = Decimal(0)
 
     for s in all_owner_shares:
 
@@ -18167,7 +17026,7 @@ def get_piggy_bank(
 
                 price=b.price if b else 0,
 
-                amount=s.amount,
+                amount=float(s.amount),
 
                 status=s.status,
 
@@ -18184,7 +17043,7 @@ def get_piggy_bank(
 
     spender_debts = [
         PiggyBankSpenderDebt(
-            spentById=worker_id, spentByName=debt.name, totalSpent=debt.total,
+            spentById=worker_id, spentByName=debt.name, totalSpent=float(debt.total),
             count=len(debt.purchases), purchases=list(reversed(debt.purchases)),
         )
         for worker_id, debt in _piggy_debts(db).items()
@@ -18235,7 +17094,7 @@ def get_piggy_bank(
         periodSummary=period_summary,
         serviceAccruals=service_accruals,
 
-        balance=sum(period.current for period in totals.values()),
+        balance=float(sum(period.current for period in totals.values())),
 
         transactions=[t for t in transaction_payloads if t.transactionType not in ("budget_expense", "income")],
         budgetMovements=[t for t in transaction_payloads if t.transactionType in ("budget_expense", "income")],
@@ -18249,8 +17108,8 @@ def get_piggy_bank(
             classicPiggy=classic_piggy,
             totalRevenue=total_revenue,
             totalMaster=total_master,
-            totalPiggy=total_piggy,
-            washNetPiggy=wash_net_piggy,
+            totalPiggy=float(total_piggy),
+            washNetPiggy=float(wash_net_piggy),
             additionalRevenue=wash_asvc_revenue,
             additionalMaster=wash_asvc_master,
             additionalPiggy=wash_asvc_piggy,
@@ -18259,10 +17118,10 @@ def get_piggy_bank(
         detailing=PiggyBankDetailingBreakdown(
             detailingRevenue=detailing_revenue,
             detailingMaster=detailing_master,
-            deposits24Percent=deposits_24,
-            materialWithdrawals=withdrawals,
-            materialRepayments=repayments,
-            netPiggy=net_piggy,
+            deposits24Percent=float(deposits_24),
+            materialWithdrawals=float(withdrawals),
+            materialRepayments=float(repayments),
+            netPiggy=float(net_piggy),
             detailingExpenses=detailing_expenses,
             detailingIncomes=detailing_incomes,
             additionalRevenue=detailing_asvc_revenue,
@@ -18280,11 +17139,11 @@ def get_piggy_bank(
 
         detailingIncomes=detailing_incomes,
 
-        remainingInPiggyBank=remaining,
+        remainingInPiggyBank=float(remaining),
 
-        combinedBalance=combined_balance,
+        combinedBalance=float(combined_balance),
 
-        generalNetPiggy=general_net_piggy,
+        generalNetPiggy=float(general_net_piggy),
 
         archives=[
 
@@ -18320,11 +17179,11 @@ def get_piggy_bank(
 
         ownerProfitShares=owner_share_items,
 
-        ownerProfitTotal=owner_total_accrued,
+        ownerProfitTotal=float(owner_total_accrued),
 
-        ownerProfitPaid=owner_total_paid,
+        ownerProfitPaid=float(owner_total_paid),
 
-        ownerProfitBalance=owner_total_accrued - owner_total_paid,
+        ownerProfitBalance=float(owner_total_accrued - owner_total_paid),
 
         spenderDebts=spender_debts,
 
@@ -18361,17 +17220,6 @@ def get_piggy_bank(
 # видно в тот же день, а не только на общей сверке в конце месяца.
 
 PIGGY_GROUPS = (WASH_RESOURCE_GROUP, "detailing", "general")
-PIGGY_BUCKET_TX_TYPES = frozenset({
-    "deposit_24percent",
-    "deposit_return",
-    "month_return",
-    "material_repayment",
-    "adjust",
-    "material_withdrawal",
-    "other_withdrawal",
-    "debt_repayment",
-    "manual_deposit",
-})
 PIGGY_CASH_COUNT_GROUPS = ("wash", "detailing")
 PIGGY_DAILY_MAX_DAYS = 92
 
@@ -18394,10 +17242,8 @@ def _piggy_tx_local_date(created_at: datetime | None) -> date | None:
     if created_at is None:
         return None
     try:
-        if created_at.tzinfo is None:
-            return created_at.date()
-        return created_at.astimezone(_business_tz()).date()
-    except Exception:  # noqa: BLE001 — битая дата не должна ломать отчёт
+        return _as_utc(created_at).astimezone(_business_tz()).date()
+    except (ValueError, OverflowError, TypeError, AttributeError):
         return None
 
 
@@ -18410,7 +17256,7 @@ def _piggy_expense_day(expense: Expense) -> date | None:
         if created_at is None:
             return None
         if created_at.tzinfo is None:
-            created_at = created_at.replace(tzinfo=timezone.utc)
+            created_at = created_at.replace(tzinfo=UTC)
         return created_at.astimezone(_business_tz()).date()
 
 
@@ -18484,7 +17330,7 @@ def _piggy_amounts(db: Session, *, daily: bool = False):
     может отличаться от суммы отдельных проводок, округлённых до копеек.
     """
     tx = PiggyBankTransaction
-    columns = [tx.transaction_type, tx.expense_id, tx.resource_group, tx.amount]
+    columns: list[InstrumentedAttribute[Any]] = [tx.transaction_type, tx.expense_id, tx.resource_group, tx.amount]
     query = _live_piggy_query()
     if daily:
         columns.extend((tx.date, tx.created_at))
@@ -18722,7 +17568,7 @@ def put_piggy_cash_count(
         )
 
     day = parsed.strftime("%d.%m.%Y")
-    amount = round(float(payload.amount or 0), 2)
+    amount = money(payload.amount)
     note = (payload.note or "").strip()[:255]
     actor_id = str(session_data.get("actorId") or "") or None
 
@@ -18802,8 +17648,8 @@ def _piggy_operation_payload(
     tx: PiggyBankTransaction, booking: Booking | None = None, payroll_id: str | None = None,
 ) -> PiggyBankTransactionPayload:
     return PiggyBankTransactionPayload(
-        id=tx.id, bookingId=tx.booking_id, amount=tx.amount, transactionType=tx.transaction_type,
-        purpose=tx.purpose, materialName=tx.material_name, materialCost=tx.material_cost,
+        id=tx.id, bookingId=tx.booking_id, amount=float(tx.amount), transactionType=tx.transaction_type,
+        purpose=tx.purpose, materialName=tx.material_name, materialCost=float(tx.material_cost) if tx.material_cost is not None else None,
         date=tx.date, resourceGroup=tx.resource_group, createdAt=_as_utc(tx.created_at),
         bookingInfo=f"{booking.service} — {booking.client_name} ({booking.date})" if booking else None,
         bookingClientName=booking.client_name if booking else None,
@@ -19173,7 +18019,7 @@ def piggy_bank_repay(
 
     debt = _piggy_debts(db, spent_by_id).get(spent_by_id)
     outstanding = debt.total if debt else Decimal(0)
-    if outstanding <= 0:
+    if debt is None or outstanding <= 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Долг по копилке уже погашен"
         )
@@ -19403,7 +18249,7 @@ def _piggy_deleted_row_snapshot(
 
 def _restore_piggy_deleted_row(
     db: Session,
-    model: type[PiggyBankTransaction] | type[Expense] | type[PayrollEntry],
+    model: type[PiggyBankTransaction | Expense | PayrollEntry],
     snapshot: dict[str, Any],
 ) -> None:
     columns = model.__table__.columns
@@ -19521,15 +18367,9 @@ def restore_piggy_bank_transaction(
 
 
 def _deposit_balance(db: Session, client_id: str) -> Decimal:
-    return sum(
-        (
-            t.amount
-            for t in db.scalars(
-                select(DepositTransaction).where(DepositTransaction.client_id == client_id)
-            ).all()
-        ),
-        Decimal(0),
-    )
+    return money(db.scalar(select(func.sum(DepositTransaction.amount)).where(
+        DepositTransaction.client_id == client_id
+    )) or 0)
 
 
 def _deposit_add_transaction(
@@ -19543,8 +18383,9 @@ def _deposit_add_transaction(
     booking_id: str | None = None,
     created_by_id: str | None = None,
     op_key: str | None = None,
+    op_fingerprint: str | None = None,
 ) -> DepositTransaction:
-    amount_dec = Decimal(str(amount))
+    amount_dec = money(amount)
     balance_after = _deposit_balance(db, client_id) + amount_dec
     txn = DepositTransaction(
         id=f"dep-{uuid4()}",
@@ -19556,16 +18397,34 @@ def _deposit_add_transaction(
         description=description,
         booking_id=booking_id,
         created_by_id=created_by_id,
-        op_key=op_key,
+        op_key=op_key, op_fingerprint=op_fingerprint,
         created_at=_now(),
     )
     db.add(txn)
     return txn
 
 
-def _deposit_replay_by_op_key(db: Session, op_key: str):
-    """Replay депозитной операции (T5): вернуть существующую или None."""
-    return db.scalar(select(DepositTransaction).where(DepositTransaction.op_key == op_key))
+def _post_deposit_amount(
+    db: Session, client_id: str, payload: DepositTopUpRequest | DepositAdjustRequest, session_data: dict,
+) -> tuple[Client, DepositTransaction]:
+    client = _lock_deposit_client(db, client_id, payload.clientId)
+    key, fingerprint = request_identity(payload, session_data)
+    previous = _deposit_replay(db, key, fingerprint)
+    if previous is not None:
+        return client, previous
+    _require_deposit_active(client)
+    topup = isinstance(payload, DepositTopUpRequest)
+    txn = _deposit_add_transaction(
+        db, client_id, "topup" if topup else "adjust", payload.amount,
+        payload.note.strip() or ("Пополнение депозита" if topup else "Корректировка депозита"),
+        date=payload.date or _business_now().strftime("%d.%m.%Y"),
+        created_by_id=session_data["actorId"], op_key=key, op_fingerprint=fingerprint,
+    )
+    saved = _flush_deposit(db, txn)
+    if topup and saved is txn:
+        change_archive(db, client, False, "deposit.topup", session_data)
+    db.commit()
+    return client, saved
 
 
 def _deposit_txn_payload(
@@ -19581,12 +18440,12 @@ def _deposit_txn_payload(
         clientId=txn.client_id,
         date=txn.date,
         transaction_type=txn.transaction_type,
-        amount=txn.amount,
-        balance_after=txn.balance_after,
+        amount=float(txn.amount),
+        balance_after=float(txn.balance_after),
         description=txn.description or "",
         bookingId=txn.booking_id,
         createdById=txn.created_by_id,
-        createdAt=txn.created_at,
+        createdAt=_as_utc(txn.created_at),
         car=car or "",
         plate=plate or "",
     )
@@ -19701,7 +18560,7 @@ def _deposit_month_bookings_for(
         # двух записей падает с TypeError.
         stamp = booking.completed_at or booking.created_at or _now()
         if isinstance(stamp, datetime) and stamp.tzinfo is not None:
-            stamp = stamp.astimezone(timezone.utc).replace(tzinfo=None)
+            stamp = stamp.astimezone(UTC).replace(tzinfo=None)
         return (booking.date or "", stamp)
 
     month_rows.sort(key=lambda row: _sort_key(row[0]))
@@ -19729,7 +18588,7 @@ def _deposit_months_active(start_month: str) -> int:
     if not match:
         return 0
     start_total = int(match.group(2)) * 12 + int(match.group(1))
-    now = datetime.now()
+    now = _business_now()
     return max(0, (now.year * 12 + now.month) - start_total + 1)
 
 
@@ -19780,7 +18639,7 @@ def _deposit_month_rows(
     changes = {label: sum((t.amount for t in txns), Decimal(0)) for label, txns in grouped.items()}
     # При совпадении ключей (например, старые нестандартные даты) начальный
     # остаток включает только операции со строго меньшим ключом месяца.
-    starts = {}
+    starts: dict[tuple[int, int], Decimal] = {}
     balance = Decimal(0)
     for month in sorted(months, key=_deposit_month_key):
         starts.setdefault(_deposit_month_key(month), balance)
@@ -19797,19 +18656,19 @@ def _deposit_month_rows(
         rows.append(
             DepositMonthBreakdown(
                 month=month,
-                washTotal=closed_row.wash_total if closed_row else wash_total,
+                washTotal=float(closed_row.wash_total if closed_row else wash_total),
                 washCount=(
                     closed_row.wash_count if closed_row and closed_row.wash_count is not None
                     else wash_count
                 ),
-                subscription=closed_row.subscription if closed_row else float(client.deposit_monthly or 0),
+                subscription=float(closed_row.subscription) if closed_row else float(client.deposit_monthly or 0),
                 washLimit=closed_row.wash_limit if closed_row else _deposit_wash_limit(db, client, month, carried=carried),
                 carriedWashes=int(closed_row.carryover_washes or 0) if closed_row else carried,
-                topUp=sum(t.amount for t in month_txns if t.transaction_type == "topup"),
-                adjust=sum(t.amount for t in month_txns if t.transaction_type == "adjust"),
+                topUp=float(sum(t.amount for t in month_txns if t.transaction_type == "topup")),
+                adjust=float(sum(t.amount for t in month_txns if t.transaction_type == "adjust")),
                 closed=closed_row is not None,
-                balanceStart=balance_before,
-                balanceAfter=balance_before + changes.get(month, 0),
+                balanceStart=float(balance_before),
+                balanceAfter=float(balance_before + changes.get(month, 0)),
             )
         )
     return rows
@@ -19859,7 +18718,7 @@ def _deposit_overview(
         clientId=client.id,
         clientName=client.name,
         depositActive=bool(client.deposit_active),
-        balance=balance,
+        balance=float(balance),
         depositMonthly=int(client.deposit_monthly or 0),
         depositStartMonth=client.deposit_start_month or "",
         depositPlan=plan,
@@ -19902,11 +18761,11 @@ def _deposit_overview(
                 id=dm.id,
                 clientId=dm.client_id,
                 month=dm.month,
-                subscription=dm.subscription or 0,
-                washTotal=dm.wash_total or 0,
-                balanceAfter=dm.balance_after or 0,
+                subscription=float(dm.subscription or 0),
+                washTotal=float(dm.wash_total or 0),
+                balanceAfter=float(dm.balance_after or 0),
                 carryoverWashes=int(dm.carryover_washes or 0),
-                closedAt=dm.closed_at,
+                closedAt=_as_utc(dm.closed_at) if dm.closed_at else None,
             )
             for dm in closed_months
         ],
@@ -19965,7 +18824,7 @@ def list_deposit_clients(
                 clientId=c.id,
                 clientName=c.name,
                 depositMonthly=int(c.deposit_monthly or 0),
-                balance=balance,
+                balance=float(balance),
                 active=True,
                 depositPlan=_deposit_plan_key(c.deposit_plan or ""),
                 monthLabel=month,
@@ -19988,16 +18847,15 @@ def update_deposit_subscription(
     db: Session = Depends(get_db),
 ) -> DepositOverview:
     _ensure_staff_role(session_data, {"owner", "admin"})
-    _lock_money_record(db, Client, client_id)
-    client = db.get(Client, client_id)
-    if client is None:
-        raise HTTPException(status_code=404, detail="Клиент не найден")
+    client = _lock_deposit_client(db, client_id, payload.clientId)
     if payload.depositActive is not None:
         client.deposit_active = payload.depositActive
     if payload.depositMonthly is not None:
         client.deposit_monthly = payload.depositMonthly
     if payload.depositStartMonth:
         client.deposit_start_month = payload.depositStartMonth
+    elif client.deposit_active and not client.deposit_start_month:
+        client.deposit_start_month = _deposit_month_label()
     if payload.depositPlan:
         client.deposit_plan = payload.depositPlan
     if payload.depositWashesIncluded is not None:
@@ -20024,39 +18882,7 @@ def deposit_topup(
     db: Session = Depends(get_db),
 ) -> DepositTransactionPayload:
     _ensure_staff_role(session_data, {"owner", "admin", "accountant"})
-    client = db.get(Client, client_id)
-    if client is None:
-        raise HTTPException(status_code=404, detail="Клиент не найден")
-    if not client.deposit_active:
-        raise HTTPException(status_code=400, detail="Клиент не является абонентом депозита")
-    date = payload.date or _business_now().strftime("%d.%m.%Y")
-    op_key = (payload.clientRequestId or "").strip() or None
-    if op_key:
-        # T5: повтор POST с тем же ключом — replay существующей операции.
-        existing_txn = _deposit_replay_by_op_key(db, op_key)
-        if existing_txn is not None:
-            return _deposit_txn_payload(db, existing_txn)
-    txn = _deposit_add_transaction(
-        db,
-        client_id,
-        "topup",
-        float(payload.amount),
-        payload.note.strip() or "Пополнение депозита",
-        date=date,
-        op_key=op_key,
-    )
-    try:
-        db.flush()
-    except IntegrityError:
-        # T5: гонка двух POST с одним ключом — возвращаем победителя.
-        db.rollback()
-        if op_key:
-            winner = _deposit_replay_by_op_key(db, op_key)
-            if winner is not None:
-                return _deposit_txn_payload(db, winner)
-        raise
-    db.commit()
-    db.refresh(txn)
+    _, txn = _post_deposit_amount(db, client_id, payload, session_data)
     return _deposit_txn_payload(db, txn)
 
 
@@ -20068,37 +18894,9 @@ def deposit_adjust(
     db: Session = Depends(get_db),
 ) -> DepositOverview:
     _ensure_staff_role(session_data, {"owner", "admin"})
-    client = db.get(Client, client_id)
-    if client is None:
-        raise HTTPException(status_code=404, detail="Клиент не найден")
-    if not client.deposit_active:
-        raise HTTPException(status_code=400, detail="Клиент не является абонентом депозита")
-    date = payload.date or _business_now().strftime("%d.%m.%Y")
-    op_key = (payload.clientRequestId or "").strip() or None
-    if op_key:
-        # T5: повтор POST с тем же ключом — replay (баланс уже учтён).
-        existing_txn = _deposit_replay_by_op_key(db, op_key)
-        if existing_txn is not None:
-            return _deposit_overview(db, client_id, client)
-    _deposit_add_transaction(
-        db,
-        client_id,
-        "adjust",
-        float(payload.amount),
-        payload.note.strip() or "Корректировка депозита",
-        date=date,
-        op_key=op_key,
-    )
-    try:
-        db.flush()
-    except IntegrityError:
-        # T5: гонка двух POST с одним ключом — победитель уже в базе.
-        db.rollback()
-        if op_key and _deposit_replay_by_op_key(db, op_key) is not None:
-            return _deposit_overview(db, client_id, client)
-        raise
-    db.commit()
+    client, _ = _post_deposit_amount(db, client_id, payload, session_data)
     return _deposit_overview(db, client_id, client)
+
 
 
 @app.get("/api/owner/deposits/export-all.xlsx", response_model=None)
@@ -20111,11 +18909,10 @@ def deposit_export_all_excel(
     _ensure_staff_role(session_data, {"owner", "admin", "accountant"})
     from .exports import build_deposit_export_all
 
-    export_file = build_deposit_export_all(
-        db,
-        date_from=date_from,
-        date_to=date_to,
-    )
+    try:
+        export_file = build_deposit_export_all(db, date_from=date_from, date_to=date_to)
+    except ValueError as exc:
+        raise HTTPException(422, "Проверьте даты начала и окончания периода выгрузки.") from exc
     return _download_response(export_file)
 
 
@@ -20162,6 +18959,44 @@ def get_deposit_overview(
     return _deposit_overview(db, client_id, client)
 
 
+def _lookup_deposit_operation(
+    db: Session, client_id: str, payload: DepositTopUpRequest | DepositAdjustRequest | DepositWashRequest,
+    session_data: dict,
+) -> DepositTransaction:
+    roles = {"owner", "admin", "accountant"} if isinstance(payload, DepositTopUpRequest) else {"owner", "admin"}
+    _ensure_staff_role(session_data, roles)
+    if payload.clientId != client_id:
+        raise HTTPException(422, "Клиент в запросе не совпадает с выбранным абонентом.")
+    return lookup_saved(db, DepositTransaction, payload, session_data)
+
+
+@app.post("/api/owner/deposits/{client_id}/topup/lookup", response_model=DepositTransactionPayload)
+def lookup_topup(
+    client_id: str, payload: DepositTopUpRequest,
+    session_data: dict = Depends(_require_session), db: Session = Depends(get_db),
+) -> DepositTransactionPayload:
+    txn = _lookup_deposit_operation(db, client_id, payload, session_data)
+    return _deposit_txn_payload(db, txn)
+
+
+@app.post("/api/owner/deposits/{client_id}/adjust/lookup", response_model=DepositOverview)
+def lookup_adjustment(
+    client_id: str, payload: DepositAdjustRequest,
+    session_data: dict = Depends(_require_session), db: Session = Depends(get_db),
+) -> DepositOverview:
+    _lookup_deposit_operation(db, client_id, payload, session_data)
+    return get_deposit_overview(client_id, session_data, db)
+
+
+@app.post("/api/owner/deposits/{client_id}/washes/lookup", response_model=DepositOverview)
+def lookup_deposit_wash(
+    client_id: str, payload: DepositWashRequest,
+    session_data: dict = Depends(_require_session), db: Session = Depends(get_db),
+) -> DepositOverview:
+    _lookup_deposit_operation(db, client_id, payload, session_data)
+    return get_deposit_overview(client_id, session_data, db)
+
+
 @app.post("/api/owner/deposits/{client_id}/washes", response_model=DepositOverview)
 def deposit_record_wash(
     client_id: str,
@@ -20170,15 +19005,12 @@ def deposit_record_wash(
     db: Session = Depends(get_db),
 ) -> DepositOverview:
     _ensure_staff_role(session_data, {"owner", "admin"})
-    _lock_money_record(db, Client, client_id)
-    client = db.get(Client, client_id)
-    if client is None:
-        raise HTTPException(status_code=404, detail="Клиент не найден")
-    if not client.deposit_active:
-        raise HTTPException(status_code=400, detail="Клиент не является абонентом депозита")
-
-    service_name = payload.service.strip() or "Мойка"
-    service_id = payload.serviceId or ""
+    client = _lock_deposit_client(db, client_id, payload.clientId)
+    op_key, fingerprint = request_identity(payload, session_data)
+    if _deposit_replay(db, op_key, fingerprint) is not None:
+        return _deposit_overview(db, client_id, client)
+    _require_deposit_active(client)
+    service_name, service_id = _resolve_wash_service(db, payload)
     booking_date = payload.date or _business_now().strftime("%d.%m.%Y")
     booking_time = payload.time or _business_now().strftime("%H:%M")
 
@@ -20251,9 +19083,12 @@ def deposit_record_wash(
         -charge,
         f"Мойка {payload.plate or payload.car or 'авто'} ({booking_date}){charge_note}",
         date=booking_date,
-        booking_id=booking.id,
+        booking_id=booking.id, created_by_id=session_data["actorId"],
+        op_key=op_key, op_fingerprint=fingerprint,
     )
-    txn.created_by_id = session_data["actorId"]
+    if _flush_deposit(db, txn) is not txn:
+        return _deposit_overview(db, client_id, client)
+    change_archive(db, client, False, "deposit.wash", session_data)
 
     # P2-13: мойка вне абонемента — тариф per_wash или сверх лимита плана
     # washes. Это платная выручка, закрытие месяца её не возвращает, поэтому
@@ -20292,10 +19127,7 @@ def deposit_settle_month(
     db: Session = Depends(get_db),
 ) -> DepositOverview:
     _ensure_staff_role(session_data, {"owner", "admin"})
-    _lock_money_record(db, Client, client_id)
-    client = db.get(Client, client_id)
-    if client is None:
-        raise HTTPException(status_code=404, detail="Клиент не найден")
+    client = _lock_deposit_client(db, client_id, payload.clientId)
 
     month = payload.month
     if _deposit_month_key(month) > _deposit_month_key(_deposit_month_label()):
@@ -20315,7 +19147,17 @@ def deposit_settle_month(
         raise HTTPException(status_code=400, detail="Месяц уже закрыт")
 
     month_rows = _deposit_month_bookings_for(db, client_id, month)
+    # Не закрываем период по неполному журналу из старой базы. Удалённая
+    # либо изменённая до обновления мойка требует сверки, а не потери возврата.
+    charged = db.scalar(select(-func.sum(DepositTransaction.amount)).where(
+        DepositTransaction.client_id == client_id,
+        DepositTransaction.transaction_type == "wash_deduction",
+        DepositTransaction.amount < 0,
+        func.substr(DepositTransaction.date, 4) == month,
+    )) or Decimal(0)
     wash_total = sum(amount for _, amount in month_rows)
+    if money(charged) != money(wash_total):
+        raise HTTPException(409, "Не найдены все депозитные мойки месяца. Восстановите записи и сверьте журнал.")
     wash_limit = _deposit_wash_limit(db, client, month)
     # T5: точные деньги — модель хранит Numeric, квантуем на записи.
     subscription = money(client.deposit_monthly or 0)
@@ -20515,7 +19357,11 @@ def get_wallet(
 
     completed_bookings = db.scalars(
         select(Booking).options(
-            load_only(Booking.price, Booking.services, Booking.is_outsource, Booking.outsource_amount),
+            load_only(
+                Booking.price, Booking.services, Booking.service_id, Booking.is_outsource, Booking.outsource_amount,
+                Booking.money_split_snapshot, Booking.money_split_overrides, Booking.materials_written_off,
+            ),
+            selectinload(Booking.materials).load_only(BookingMaterial.qty, BookingMaterial.unit_price),
             selectinload(Booking.additional_services).load_only(
                 BookingAdditionalService.price, BookingAdditionalService.price_mode,
                 BookingAdditionalService.is_outsource, BookingAdditionalService.outsource_amount,
@@ -20532,13 +19378,15 @@ def get_wallet(
 
     total_income = sum(i.amount for i in incomes)
 
-    repayment_ids = _repayment_expense_ids(db)
-    total_expense = sum(e.amount for e in expenses if e.id not in repayment_ids)
+    repayment_ids = _repayment_expense_ids(db, [row.id for row in expenses])
+    total_expense = sum(e.amount for e in expenses if e.id not in repayment_ids and not is_material_expense(e))
 
     # Деньги аутсорсера — не наша прибыль (основная услуга и допы).
     outsource_total = sum(_booking_outsource_total(b) for b in completed_bookings)
 
-    profit = revenue + total_income - total_expense - outsource_total
+    catalog = {s.id: s for s in db.scalars(select(Service))} if completed_bookings else {}
+    materials_total = sum(report_material_cost(b, catalog) for b in completed_bookings)
+    profit = period_profit(revenue - outsource_total - materials_total, total_income, total_expense)
 
 
 
@@ -20562,13 +19410,13 @@ def get_wallet(
 
         revenue=revenue,
 
-        totalIncome=total_income,
+        totalIncome=float(total_income),
 
-        totalExpense=total_expense,
+        totalExpense=float(total_expense),
 
         outsourceTotal=outsource_total,
 
-        profit=profit,
+        profit=float(profit),
 
         bookingCount=len(completed_bookings),
 
@@ -20578,7 +19426,7 @@ def get_wallet(
 
                 id=i.id,
 
-                amount=money(i.amount),
+                amount=float(money(i.amount)),
 
                 source=i.source,
 
@@ -20600,7 +19448,7 @@ def get_wallet(
 
         expenses=[_expense_payload(e, repayment_ids) for e in expenses],
 
-        piggyBankBalance=piggy_balance,
+        piggyBankBalance=float(piggy_balance),
 
         archives=[
 
@@ -20704,7 +19552,7 @@ def get_worker_shift_attendance(
 
             raise HTTPException(
 
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
 
                 detail="date_from and date_to must be in YYYY-MM-DD format",
 
@@ -20922,6 +19770,34 @@ def _worker_bookings_query(db: Session, session_data: dict):
     )
 
 
+@app.get("/api/worker/bookings/{booking_id}/earnings", response_model=WorkerBookingEarnings)
+def get_worker_booking_earnings(
+    booking_id: str,
+    session_data: dict = Depends(_require_session),
+    db: Session = Depends(get_db),
+) -> WorkerBookingEarnings:
+    """Тот же расчёт, что в ведомости, только для назначенного мастера."""
+    query = _worker_bookings_query(db, session_data).where(Booking.id == booking_id)
+    row = db.scalars(query.options(*booking_split_options())).unique().one_or_none()
+    if row is None:
+        raise HTTPException(404, "Запись не найдена")
+    worker_id = session_data["actorId"]
+    worker_ids = {link.worker_id for link in row.worker_links}
+    penalties = _load_penalties(db, worker_ids=worker_ids, details=False) if worker_ids else []
+    split = _booking_split_auto(db, row, _complaints_by_worker(penalties), allocate_owner_ids=False)
+    earned = split["master_by_worker"].get(worker_id, 0)
+    extra = _salary_additional_earnings(row, split).get(worker_id, 0)
+    return WorkerBookingEarnings(
+        estimated=row.status != "completed",
+        base=split["split_base"],
+        materialsCost=split["materials_cost"],
+        subtractTotal=sum(item.price for item in row.additional_services if item.price_mode == "subtract"),
+        mainEarned=earned - extra,
+        additionalEarned=extra,
+        total=earned,
+    )
+
+
 def _worker_calendar_payload(booking: Booking) -> WorkerCalendarBookingPayload:
     return WorkerCalendarBookingPayload(
         id=booking.id,
@@ -20931,7 +19807,7 @@ def _worker_calendar_payload(booking: Booking) -> WorkerCalendarBookingPayload:
         date=_safe_text(booking.date),
         time=_safe_text(booking.time),
         duration=int(booking.duration or 0),
-        status=booking.status,
+        status=type_cast(BookingStatus, booking.status),
         box=_safe_text(booking.box),
         workers=[
             BookingWorkerPayload(
@@ -21033,7 +19909,7 @@ def get_worker_calendar_bookings(
             raise HTTPException(status_code=422, detail="Месяц должен быть в формате YYYY-MM") from exc
         # Равенство по исходному полю сохраняет индекс bookings.date. У старых
         # записей встречается ISO, у текущих дата имеет формат ДД.ММ.ГГГГ.
-        dates = []
+        dates: list[str] = []
         for day in range(1, monthrange(first.year, first.month)[1] + 1):
             current = first.replace(day=day)
             dates.extend((current.strftime("%d.%m.%Y"), current.isoformat()))
@@ -21283,7 +20159,7 @@ def create_penalty(
 
     db.commit()
 
-    penalty = db.scalar(
+    saved_penalty = db.scalar(
 
         select(Penalty)
 
@@ -21293,7 +20169,7 @@ def create_penalty(
 
     )
 
-    if penalty is None:
+    if saved_penalty is None:
 
         raise HTTPException(
 
@@ -21307,11 +20183,11 @@ def create_penalty(
 
         worker.telegram_chat_id,
 
-        f"Новая жалоба от владельца\n{penalty.title}\n{status_line}\n{penalty.reason}",
+        f"Новая жалоба от владельца\n{saved_penalty.title}\n{status_line}\n{saved_penalty.reason}",
 
     )
 
-    return _penalty_payload(penalty)
+    return _penalty_payload(saved_penalty)
 
 
 
@@ -21637,7 +20513,9 @@ def generate_telegram_link_code(
 
 
 
-def _upsert_setting(db: Session, key: str, value: dict) -> dict:
+def _upsert_setting[Value: (dict[str, Any], list[dict[str, Any]])](
+    db: Session, key: str, value: Value,
+) -> Value:
 
     row = db.get(AppSetting, key)
 
@@ -21653,7 +20531,7 @@ def _upsert_setting(db: Session, key: str, value: dict) -> dict:
 
     db.flush()
 
-    return row.value
+    return value
 
 
 
@@ -22252,6 +21130,46 @@ def save_owner_company(
 
 
 
+@app.get("/api/owner/delivery-status", response_model=DeliveryStatus)
+def owner_delivery_status(
+    session_data: dict = Depends(_require_session),
+    db: Session = Depends(get_db),
+) -> DeliveryStatus:
+    _ensure_staff_role(session_data, {"owner"})
+    from .models import Outbox, PollingUpdate
+    from .outbox import STATUS_FAILED, STATUS_PENDING
+    from .vercel_jobs import STATUS_KEY, enabled
+
+    queue = _setting(db, STATUS_KEY, {}) if IS_SERVERLESS else {}
+    updates = {state: n for state, n in db.execute(
+        select(PollingUpdate.status, func.count()).where(
+            PollingUpdate.status.in_(("pending", "failed"))
+        ).group_by(PollingUpdate.status)
+    )}
+    stats = {state: (count, oldest) for state, count, oldest in db.execute(
+        select(Outbox.status, func.count(), func.min(Outbox.created_at))
+        .where(Outbox.status.in_([STATUS_PENDING, STATUS_FAILED])).group_by(Outbox.status)
+    )}
+    pending, oldest = stats.get(STATUS_PENDING, (0, None))
+    reminders = _booking_reminder_state(db)
+    report = _setting(db, "daily_report_last_success", {})
+    return DeliveryStatus(
+        serverless=IS_SERVERLESS,
+        scheduledJobsConfigured=bool(settings.cron_secret),
+        delayedJobsEnabled=enabled(),
+        lastQueueCheck=_parse_state_datetime(queue.get("lastCheck")),
+        lastQueueError=_parse_state_datetime(queue.get("lastError")),
+        telegramUpdatesPending=updates.get("pending", 0), telegramUpdatesFailed=updates.get("failed", 0),
+        telegramConfigured=bool(settings.telegram_bot_token),
+        ownerChats=len(_all_owner_telegram_recipients(db)),
+        pending=pending, failed=stats.get(STATUS_FAILED, (0, None))[0],
+        oldestPendingSeconds=max(0, int((_now() - _as_utc(oldest)).total_seconds())) if oldest else None,
+        lastReminderCheck=_parse_state_datetime(reminders.get("lastCheck")),
+        lastReminderDelaySeconds=reminders.get("lastDelaySeconds"),
+        lastReportSuccess=_parse_state_datetime(report.get("at")),
+    )
+
+
 @app.put("/api/settings/owner/notifications", response_model=OwnerNotificationSettings)
 
 def save_owner_notifications(
@@ -22269,6 +21187,7 @@ def save_owner_notifications(
     value = _upsert_setting(db, "owner_notification_settings", payload.model_dump())
 
     db.commit()
+    wake_after_write()
 
     return OwnerNotificationSettings.model_validate(value)
 
@@ -22308,7 +21227,7 @@ def get_owner_payout(
         oid: w for oid, w in _owner_payout_weights(db).items() if oid in active_owner_ids
     }
     return OwnerPayoutSettings(
-        weights=[{"ownerId": oid, "weight": w} for oid, w in sorted(weights.items())]
+        weights=[OwnerWeightItem(ownerId=oid, weight=w) for oid, w in sorted(weights.items())]
     )
 
 
@@ -22447,14 +21366,14 @@ def _state_is_pending_invite(db: Session, state: str) -> bool:
     )
 
 
-@app.get("/api/owner/integrations/google/callback")
+@app.get("/api/owner/integrations/google/callback", response_model=None)
 def google_calendar_callback(
     code: str = "",
     state: str = "",
     error: str | None = None,
     request: Request = None,  # type: ignore[assignment]  # FastAPI инжектит Request
     db: Session = Depends(get_db),
-) -> Response:
+) -> Response | dict:
     """Callback от Google после OAuth. Сохраняет токены и включает интеграцию.
 
     Endpoint публичный (браузер перенаправляется Google), поэтому защищаемся
@@ -22505,7 +21424,7 @@ def google_calendar_callback(
             "email": account_email,
             "tokens": storable_tokens,
             "sync_token": None,
-            "created_at": datetime.now(timezone.utc).isoformat(),
+            "created_at": datetime.now(UTC).isoformat(),
         }
     else:
         # Обычный поток владельца: обновляем его подключение (или создаём).
@@ -22515,7 +21434,7 @@ def google_calendar_callback(
             "email": "",
             "tokens": {},
             "sync_token": None,
-            "created_at": datetime.now(timezone.utc).isoformat(),
+            "created_at": datetime.now(UTC).isoformat(),
         }
         connection["tokens"] = storable_tokens
         if account_email:
@@ -22536,6 +21455,7 @@ def google_calendar_callback(
     integrations["googleCalendar"] = bool(list_connections(db))
     _upsert_setting(db, "owner_integrations", integrations)
     db.commit()
+    wake_after_write()
     if want_html:
         return _google_callback_page(
             True,
@@ -22727,6 +21647,7 @@ def sync_google_calendar_now(
         )
     result = pull_calendar_changes(db, settings)
     db.commit()
+    wake_after_write()
     last = _setting(db, GOOGLE_CALENDAR_LAST_SYNC_KEY, {})
     return {**result, "lastSyncAt": last.get("at")}
 
@@ -22752,7 +21673,7 @@ def remind_admin_about_inactive_clients(
         last_visit = _parse_booking_datetime(booking.date, booking.time)
         if last_visit is None:
             continue
-        if last_visit > datetime.now() - timedelta(days=14):
+        if last_visit > _business_wall_time() - timedelta(days=14):
             continue
         stale_names.append(booking.name or booking.client_id)
         if len(stale_names) == 10:
@@ -22794,17 +21715,7 @@ def dispatch_owner_booking_reminders(
     db: Session = Depends(get_db),
 ) -> OwnerReminderDispatchPayload:
     _ensure_staff_role(session_data, {"owner", "admin"})
-    dispatch = _dispatch_booking_reminders(db, target_date=payload.targetDate)
-    return_visits = _dispatch_return_visit_reminders(db)
-    db.commit()
-    return OwnerReminderDispatchPayload(
-        message=dispatch.message,
-        targetDate=dispatch.targetDate,
-        clientReminders=dispatch.clientReminders + return_visits,
-        workerReminders=dispatch.workerReminders,
-        telegramDelivered=dispatch.telegramDelivered + return_visits,
-    )
-
+    return _run_reminders(db, payload.targetDate)
 
 
 @app.put("/api/settings/owner/security", response_model=OwnerSecurityPayload)
@@ -22984,6 +21895,8 @@ def _payroll_period_data(
     date_to_key = date_to[6:10] + date_to[3:5] + date_to[0:2]
     query = _payroll_bookings_query(worker_ids)
     worker_filter = PayrollEntry.worker_id.in_(worker_ids)
+    shift_from: date | None
+    shift_to: date | None
     if period != "all":
         query = query.where(_booking_date_key().between(date_from_key, date_to_key))
         entry_filter = _payroll_entry_period_condition(worker_filter, date_from, date_to)
@@ -23163,7 +22076,7 @@ def _outsource_movements(
 
     rows: list[dict] = []
     for booking in db.scalars(query).unique().all():
-        def _row(name: str, price: int, paid: int, outsourcer_id: str | None) -> dict:
+        def _row(name: str, price: int, paid: int, outsourcer_id: str | None, booking: Booking = booking) -> dict:
             return {
                 "bookingId": booking.id,
                 "date": booking.date,
@@ -23776,7 +22689,7 @@ def update_payroll_entry(
 
 
 
-    entry.amount = payload.amount
+    entry.amount = money(payload.amount)
 
     entry.note = payload.note.strip()
 
@@ -23788,7 +22701,7 @@ def update_payroll_entry(
     # Синхронизация бюджета: тип бюджетной записи определяется видом операции
     # и знаком суммы. При смене знака корректировки запись переводится между
     # Expense и Income, не создавая задвоения.
-    new_amount = abs(payload.amount)
+    new_amount = money(abs(payload.amount))
     want_income = entry.kind in ("deduction", "fine") or (
         entry.kind == "adjustment" and payload.amount < 0
     )
@@ -24000,25 +22913,31 @@ def update_booking_worker_override_earned(
 
     _ensure_staff_role(session_data, {"admin", "owner"})
 
-    link = db.get(BookingWorker, link_id)
-
-    if link is None:
-
+    previous = db.execute(select(
+        BookingWorker.booking_id, BookingWorker.worker_id,
+    ).where(BookingWorker.id == link_id)).one_or_none()
+    if previous is None:
         raise HTTPException(status_code=404, detail="Связь не найдена")
+    _lock_money_record(db, Booking, previous.booking_id)
+    booking = db.get(Booking, previous.booking_id, populate_existing=True)
+    if booking is None or booking.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Запись не найдена")
+    link = db.get(BookingWorker, link_id, populate_existing=True)
+    if link is None or link.booking_id != booking.id or link.worker_id != previous.worker_id:
+        raise HTTPException(status_code=404, detail="Мастер больше не назначен на эту запись")
 
-    booking = db.get(Booking, link.booking_id)
-
-    if booking and booking.status not in ("completed", "confirmed"):
+    if booking.status not in ("completed", "confirmed"):
 
         raise HTTPException(status_code=400, detail="Нельзя изменить заработок для незавершённой записи")
 
-    _lock_money_record(db, Booking, link.booking_id)
-    db.refresh(booking)
+
+
     link.override_earned = payload.overrideEarned
     db.flush()
     complaints = _complaints_by_worker(_load_penalties(db))
-    _booking_money_split(db, booking, complaints, validate_overrides=True)
+    split = _booking_money_split(db, booking, complaints, validate_overrides=True)
     _resync_completed_booking_money(db, booking, complaints)
+    check_posted_split(db, booking, split, _booking_outsource_total(booking))
     db.commit()
 
     return {"message": "Заработок обновлён", "overrideEarned": payload.overrideEarned}
@@ -24135,7 +23054,7 @@ def _booking_money_split_detail(
 
     add_services = sorted(
         (booking.additional_services or []),
-        key=lambda a: a.created_at or datetime.min,
+        key=lambda a: _as_utc(a.created_at) if a.created_at else datetime.min.replace(tzinfo=UTC),
     )
     asvc_workers: list[BookingAsvcWorkerItem] = []
     for asvc in add_services:
@@ -24174,7 +23093,7 @@ def _booking_money_split_detail(
     outsourcer_name = ""
     if booking.is_outsource:
         outsourcer_name = (
-            report.outsourcers.get(booking.outsourcer_id, "") if report is not None
+            report.outsourcers.get(booking.outsourcer_id or "", "") if report is not None
             else _outsourcer_name(db, booking.outsourcer_id)
         )
     return BookingMoneySplitDetail(
@@ -24187,7 +23106,7 @@ def _booking_money_split_detail(
         time=booking.time,
         box=booking.box,
         price=int(booking.price),
-        status=booking.status,
+        status=type_cast(BookingStatus, booking.status),
         paymentType=booking.payment_type,
         paymentSettled=booking.payment_settled,
         resourceGroup=split["resource_group"],
@@ -24230,21 +23149,21 @@ def _booking_money_split_detail(
         asvcWorkers=asvc_workers,
         piggyDeposit=piggy_effective,
         piggyDepositAuto=split["piggy_deposit"],
-        ownersTotal=owners_effective,
+        ownersTotal=float(owners_effective),
         ownersTotalAuto=split["owners_total"],
-        ownerByOwner=owner_by_owner_effective,
+        ownerByOwner={key: float(value) for key, value in owner_by_owner_effective.items()},
         ownerByOwnerAuto=split["owner_by_owner"],
         masterPayType=split["master_pay_type"],
-        masterPayValue=split.get("master_pay_value") if split.get("master_pay_value") is not None else int(getattr(piggy_svc, "master_pay_value", 0) or 0),
+        masterPayValue=split["master_pay_value"] if split.get("master_pay_value") is not None else int(getattr(piggy_svc, "master_pay_value", 0) or 0),
         piggyPayType=split["piggy_pay_type"],
-        piggyPayValue=split.get("piggy_pay_value") if split.get("piggy_pay_value") is not None else int(getattr(piggy_svc, "piggy_pay_value", 0) or 0),
+        piggyPayValue=split["piggy_pay_value"] if split.get("piggy_pay_value") is not None else int(getattr(piggy_svc, "piggy_pay_value", 0) or 0),
         piggyTarget=piggy_target,
         hasCustom=split["has_custom"],
         workers=workers,
         piggyTransactions=[
             BookingPiggyTxItem(
                 id=t.id,
-                amount=t.amount,
+                amount=float(t.amount),
                 transactionType=t.transaction_type,
                 purpose=t.purpose,
                 resourceGroup=t.resource_group or "",
@@ -24315,7 +23234,7 @@ def get_owner_bookings_history(
         bookings = [by_id[key] for key in ids if key in by_id]
     else:
         page_query = page_query.options(joinedload(Booking.worker_links)).limit(limit).offset(offset)
-        bookings = db.scalars(page_query).unique().all()
+        bookings = list(db.scalars(page_query).unique())
 
     return [
         BookingHistoryItem(
@@ -24328,7 +23247,7 @@ def get_owner_bookings_history(
             plate=b.plate,
             box=b.box,
             price=int(b.price),
-            status=b.status,
+            status=type_cast(BookingStatus, b.status),
             paymentType=b.payment_type,
             paymentSettled=b.payment_settled,
             workers=[
@@ -24577,7 +23496,7 @@ def get_owner_archive(
                 box=b.box,
                 price=int(b.price or 0),
                 net=detail.net,
-                status=b.status,
+                status=type_cast(BookingStatus, b.status),
                 paymentType=b.payment_type or "",
                 paymentSettled=bool(b.payment_settled),
                 resourceGroup=detail.resourceGroup,
@@ -24643,7 +23562,7 @@ def get_owner_archive(
     # Строки остаются видимыми в списке, в итоги не входят.
     _writeoff_ids = {
         e.id for e in expenses
-        if e.booking_id and (e.category or "") == "Расходные материалы"
+        if is_material_expense(e)
     }
     repayment_ids = _repayment_expense_ids(db)
     excluded = _writeoff_ids | repayment_ids
@@ -24654,7 +23573,7 @@ def get_owner_archive(
     archive_incomes = [
         IncomePayload(
             id=i.id,
-            amount=money(i.amount),
+            amount=float(money(i.amount)),
             source=i.source,
             note=i.note,
             createdById=i.created_by_id,
@@ -24676,28 +23595,28 @@ def get_owner_archive(
     piggy_payloads = []
     tx_bookings = _transaction_bookings(db, piggy_txs, bookings)
     for t in piggy_txs:
-        b = tx_bookings.get(t.booking_id)
+        linked_booking = tx_bookings.get(t.booking_id) if t.booking_id else None
         piggy_payloads.append(
             PiggyBankTransactionPayload(
                 id=t.id,
                 bookingId=t.booking_id,
-                amount=t.amount,
+                amount=float(t.amount),
                 transactionType=t.transaction_type,
                 purpose=t.purpose,
                 materialName=t.material_name,
-                materialCost=t.material_cost,
+                materialCost=float(t.material_cost) if t.material_cost is not None else None,
                 date=t.date,
                 resourceGroup=t.resource_group,
                 createdAt=t.created_at,
-                bookingInfo=f"{b.service} — {b.client_name} ({b.date})" if b else None,
-                bookingClientName=b.client_name if b else None,
-                bookingService=b.service if b else None,
-                bookingDate=b.date if b else None,
-                bookingTime=b.time if b else None,
-                bookingCar=b.car if b else None,
-                bookingPlate=b.plate if b else None,
-                bookingPrice=float(b.price or 0) if b else None,
-                bookingStatus=b.status if b else None,
+                bookingInfo=f"{linked_booking.service} — {linked_booking.client_name} ({linked_booking.date})" if linked_booking else None,
+                bookingClientName=linked_booking.client_name if linked_booking else None,
+                bookingService=linked_booking.service if linked_booking else None,
+                bookingDate=linked_booking.date if linked_booking else None,
+                bookingTime=linked_booking.time if linked_booking else None,
+                bookingCar=linked_booking.car if linked_booking else None,
+                bookingPlate=linked_booking.plate if linked_booking else None,
+                bookingPrice=float(linked_booking.price or 0) if linked_booking else None,
+                bookingStatus=linked_booking.status if linked_booking else None,
             )
         )
 
@@ -24788,7 +23707,7 @@ def get_owner_archive(
     summary.ownersAccrued = float(sum(d["accrued"] for d in owner_totals.values()))
     summary.ownersPaid = float(sum(d["paid"] for d in owner_totals.values()))
 
-    summary.profit = float(money(summary.net + money(summary.totalIncome) - money(summary.totalExpense)))
+    summary.profit = float(period_profit(summary.net, summary.totalIncome, summary.totalExpense))
 
     return ArchiveResponse(
         dateFrom=date_from_dmy or "",
@@ -24848,9 +23767,9 @@ def get_owner_money_flow(
 
     def _sort_dt(value: datetime | None) -> datetime:
         if value is None:
-            return datetime.min.replace(tzinfo=timezone.utc)
+            return datetime.min.replace(tzinfo=UTC)
         if value.tzinfo is None:
-            return value.replace(tzinfo=timezone.utc)
+            return value.replace(tzinfo=UTC)
         return value
 
     def _entry_date_str(p: PayrollEntry) -> str:
@@ -24860,12 +23779,7 @@ def get_owner_money_flow(
             return ""
         # created_at хранится в UTC — показываем локальный день выплаты,
         # иначе ночные выплаты уезжают на соседнюю дату и теряются в журнале.
-        created = p.created_at
-        try:
-            local_created = created.astimezone()
-        except Exception:
-            local_created = created
-        return local_created.strftime("%d.%m.%Y")
+        return _as_utc(p.created_at).astimezone(_business_tz()).strftime("%d.%m.%Y")
 
     def _date_sort_key(entry: MoneyFlowEntry) -> tuple[str, str]:
         """DD.MM.YYYY или YYYY-MM-DD -> сортируемый YYYY-MM-DD (без datetime)."""
@@ -25066,13 +23980,13 @@ def get_owner_money_flow(
             p for p in all_payroll_entries if _in_range(_entry_date_str(p))
         ]
     else:
-        payroll_entries = all_payroll_entries
+        payroll_entries = list(all_payroll_entries)
 
     for p in payroll_entries:
         person = staff_by_id.get(p.worker_id)
         person_name = person.name if person else "Сотрудник"
         amount = float(money(abs(p.amount or 0)))
-        base = {"personId": p.worker_id, "createdAt": p.created_at}
+
         if p.kind == "payout":
             is_owner = p.is_owner_distribution
             entries.append(
@@ -25085,7 +23999,7 @@ def get_owner_money_flow(
                     amount=amount,
                     counterparty=person_name,
                     note=p.note or "",
-                    **base,
+                    personId=p.worker_id, createdAt=p.created_at,
                 )
             )
             if is_owner:
@@ -25104,7 +24018,7 @@ def get_owner_money_flow(
                     amount=amount,
                     counterparty=person_name,
                     note=p.note or "",
-                    **base,
+                    personId=p.worker_id, createdAt=p.created_at,
                 )
             )
             summary.advances += amount
@@ -25126,7 +24040,7 @@ def get_owner_money_flow(
                     amount=amount,
                     counterparty=person_name,
                     note=p.note or ("со знаком минус в расчётке" if p.kind in ("deduction", "fine") else ""),
-                    **base,
+                    personId=p.worker_id, createdAt=p.created_at,
                 )
             )
 
@@ -25229,6 +24143,9 @@ def get_owner_money_flow(
     summary.depositTopups = float(money(summary.depositTopups))
     summary.totalIn = float(money(summary.bookingRevenue + summary.otherIncome + summary.depositTopups))
     summary.expensesTotal = float(money(summary.expensesTotal))
+    summary.workerPayouts = float(money(summary.workerPayouts))
+    summary.ownerPayouts = float(money(summary.ownerPayouts))
+    summary.advances = float(money(summary.advances))
     summary.totalOut = float(money(
         summary.workerPayouts + summary.ownerPayouts + summary.advances + summary.expensesTotal
     ))
@@ -25247,9 +24164,16 @@ def get_owner_money_flow(
             for alink in asvc.worker_links
         )
     ]
+    # В итогах по сотрудникам используем те же границы, включая открытый период.
     all_worker_entries = [
-        p for p in all_payroll_entries if not p.is_owner_distribution and p.worker_id in worker_ids
-    ] if not (date_from and date_to) else payroll_entries
+        p for p in payroll_entries if not p.is_owner_distribution and p.worker_id in worker_ids
+    ]
+    # Старые кассовые проводки могут содержать копейки. Расчёт зарплаты
+    # мастера ведётся в рублях, движение кассы сверяем по точной сумме.
+    worker_paid: dict[str, Decimal] = {}
+    for payment in all_worker_entries:
+        if payment.kind in {"payout", "advance"}:
+            worker_paid[payment.worker_id] = worker_paid.get(payment.worker_id, Decimal(0)) + abs(payment.amount)
     payroll_summaries = _worker_payroll_summaries_from_data(
         db,
         workers_list,
@@ -25272,18 +24196,18 @@ def get_owner_money_flow(
             and s.shiftPayTotal <= 0
             and s.bonusTotal <= 0
             and s.adjustmentTotal == 0
-            and s.payoutTotal <= 0
-            and s.advanceTotal <= 0
+            and not worker_paid.get(worker.id)
         ):
             continue
+        paid_amount = worker_paid.get(worker.id, Decimal(0))
         people.append(
             MoneyFlowPersonItem(
                 personId=worker.id,
                 personName=worker.name,
                 role="worker",
-                accrued=int(s.totalAccrued or 0),
-                paid=int((s.payoutTotal or 0) + (s.advanceTotal or 0)),
-                balance=int(s.balance or 0),
+                accrued=s.totalAccrued,
+                paid=float(paid_amount),
+                balance=float(s.balance + s.payoutTotal + s.advanceTotal - paid_amount),
             )
         )
 
@@ -25320,8 +24244,8 @@ def get_owner_money_flow(
         paid = float(data.get("payouts") or 0)
         # Фолбэк для старых данных без PayrollEntry: выплаченные доли тоже
         # считаются выплатой, чтобы не задваивать при наличии проводки — max.
-        paid = max(paid, float(data.get("paid_shares") or 0))
-        accrued = float(data.get("accrued") or 0)
+        paid = float(money(max(paid, float(data.get("paid_shares") or 0))))
+        accrued = float(money(data.get("accrued") or 0))
         people.append(
             MoneyFlowPersonItem(
                 personId=owner_id,
@@ -25329,7 +24253,7 @@ def get_owner_money_flow(
                 role="owner",
                 accrued=accrued,
                 paid=paid,
-                balance=accrued - paid,
+                balance=float(money(accrued - paid)),
             )
         )
 
@@ -25376,6 +24300,16 @@ def update_owner_booking_money_split(
         raise HTTPException(status_code=404, detail="Запись не найдена")
     if booking.status not in ("completed", "confirmed"):
         raise HTTPException(status_code=400, detail="Нельзя менять распределение для незавершённой записи")
+    # Вклад по счёту проводит расчёт депозита. До оплаты обычной записи
+    # вклада тоже ещё нет. Не подтверждаем изменения, которые не будут записаны.
+    if payload.piggyDeposit is not None and (booking.payment_type == "credit" or not booking.payment_settled):
+        posted = db.scalar(select(func.sum(PiggyBankTransaction.amount)).where(
+            PiggyBankTransaction.booking_id == booking_id,
+            PiggyBankTransaction.transaction_type == "deposit_24percent",
+            PiggyBankTransaction.deleted_at.is_(None),
+        ))
+        if money(posted) != payload.piggyDeposit:
+            raise HTTPException(409, "Вклад в копилку фиксируется при оплате или расчёте депозита.")
     # Пре-валидация ДО любых мутаций: нельзя менять уже выплаченные доли владельцев.
     # Иначе исключение посреди изменений оставляло бы сессию в грязном состоянии,
     # и целостность держалась только на неявном rollback при закрытии сессии (AUDIT-14).
@@ -25410,33 +24344,13 @@ def update_owner_booking_money_split(
     booking.money_split_overrides = overrides or None
 
     target_materials = int(payload.materialsCost) if payload.materialsCost is not None else _booking_materials_cost_actual(db, booking)
-    write_offs = db.scalars(select(StockWriteOff).where(StockWriteOff.deleted_at.is_(None), StockWriteOff.booking_id == booking.id)).all()
-    if len(write_offs) == 1 and payload.materialsCost is not None:
-        # Ручной перерасчёт: единственная строка списания берёт всю целевую сумму.
-        # При нескольких строках не переписываем — распределить сумму однозначно нельзя.
-        write_offs[0].total_cost = target_materials
-    # P2-15: раньше сумма материалов записывалась во ВСЕ расходы записи, и,
-    # например, уборка/аутсорс получали ту же сумму. Правим только расход на
-    # материалы; legacy-запись без категории берём, лишь если она одна.
-    booking_expenses = db.scalars(
-        select(Expense).where(Expense.deleted_at.is_(None), Expense.booking_id == booking.id)
-    ).all()
-    material_expenses = [
-        expense for expense in booking_expenses
-        if (expense.category or "") == "Расходные материалы"
-    ]
-    if not material_expenses and len(booking_expenses) == 1 and not (booking_expenses[0].category or "").strip():
-        material_expenses = list(booking_expenses)
-    for expense in material_expenses:
-        expense.amount = target_materials
-
     # Сплит с учётом жалоб: авто-пересчёт депозита при сохранении должен
     # совпадать с расчётом на странице ЗП и деталями сплита.
     split = _booking_money_split(
         db, booking, _complaints_by_worker(_load_penalties(db)), validate_overrides=True
     )
     # P2-15: ручная правка не может распределить больше чека. Проверяем сумму
-    # мастера + копилка + владельцы до любых мутаций проводок.
+    # Все получатели плюс фактические вычеты по формуле данной услуги.
     check_total = max(0, int(booking.price or 0))
     masters_now = max(0, int(split.get("master_total") or 0))
     piggy_now = (
@@ -25449,19 +24363,28 @@ def update_owner_booking_money_split(
     reset_auto = not requested and payload.piggyDeposit is None
     if reset_auto:
         owners_now = split["owners_total"]
+        # Сверх уже выплаченного нельзя заново распределить ту же сумму.
+        paid: dict[str, Decimal] = {}
+        for share in shares:
+            if share.status == "paid":
+                paid[share.owner_id] = paid.get(share.owner_id, Decimal(0)) + share.amount
+        owners_now += sum(max(0, amount - split["owner_by_owner"].get(owner_id, 0))
+                          for owner_id, amount in paid.items())
     outsource_now = _booking_outsource_total(booking)
-    if masters_now + piggy_now + owners_now + outsource_now > check_total:
+    materials_now = allocated_materials(split)
+    if masters_now + piggy_now + owners_now + outsource_now + materials_now > check_total:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
                 f"Распределение превышает чек: мастера {masters_now} ₽ + "
                 f"копилка {piggy_now} ₽ + владельцы {owners_now} ₽ + "
-                f"аутсорс {outsource_now} ₽ > {check_total} ₽"
+                f"материалы {materials_now} ₽ + аутсорс {outsource_now} ₽ > {check_total} ₽"
             ),
         )
     extras_total = sum(dep["amount"] for dep in split["asvc_piggy_deposits"])
     if piggy_now < extras_total:
         raise HTTPException(status_code=400, detail=f"Вклады допуслуг составляют {extras_total} ₽")
+    sync_material_costs(db, booking, target_materials, manual=payload.materialsCost is not None)
     if booking.payment_settled and booking.payment_type != "credit":
         effective_split = {**split, "piggy_deposit": piggy_now}
         if payload.piggyDeposit is not None:
@@ -25481,13 +24404,13 @@ def update_owner_booking_money_split(
             else:
                 existing_shares[share.owner_id] = share
         for owner_update in payload.owners:
-            share = existing_shares.get(owner_update.ownerId)
+            current_share = existing_shares.get(owner_update.ownerId)
             amount = requested[owner_update.ownerId]
-            if share is not None:
+            if current_share is not None:
                 if amount > 0:
-                    share.amount = amount
+                    current_share.amount = amount
                 else:
-                    db.delete(share)
+                    db.delete(current_share)
             elif amount > 0:
                 owner = db.get(StaffUser, owner_update.ownerId)
                 if owner is None or owner.role != "owner" or not owner.active:
@@ -25505,7 +24428,7 @@ def update_owner_booking_money_split(
                 )
 
     # Распределение и его новая заморозка фиксируются одной транзакцией.
-    db.flush()
+    check_posted_split(db, booking, split, outsource_now)
     _freeze_booking_split(db, booking)
     db.commit()
     db.refresh(booking)
@@ -25537,7 +24460,8 @@ def repair_missing_owner_shares(
             joinedload(Booking.additional_services).joinedload(BookingAdditionalService.worker_links),
         )
         .where(Booking.deleted_at.is_(None), Booking.status == "completed")
-        .order_by(Booking.date.asc(), Booking.time.asc())
+        .order_by(Booking.id)
+        .with_for_update(of=Booking, key_share=True)
     ).unique().all()
     repaired_shares = 0
     backfilled_snapshots = 0
@@ -25598,7 +24522,7 @@ def recalc_money_by_formulas(
     date_from = _parse_date(dateFrom.strip()) if dateFrom else None
     if dateFrom and date_from is None:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="dateFrom: формат ДД.ММ.ГГГГ",
         )
     invalid = []
@@ -25640,7 +24564,8 @@ def recalc_money_by_formulas(
             joinedload(Booking.additional_services).joinedload(BookingAdditionalService.worker_links),
         )
         .where(Booking.deleted_at.is_(None), Booking.status == "completed")
-        .order_by(Booking.date.asc(), Booking.time.asc())
+        .order_by(Booking.id)
+        .with_for_update(of=Booking, key_share=True)
     ).unique().all()
 
     piggy_before = _piggy_by_group()
@@ -26343,7 +25268,7 @@ def owner_worker_salary_detail(
     salary_per_shift = getattr(worker, "salary_per_shift", 0) or 0
 
     inspections = _admin_shift_inspections_state(db)
-    shift_count, shift_dates = _compute_shift_attendance(
+    shift_count, attendance_dates = _compute_shift_attendance(
         inspections, worker.id, range_from, _local_today() if period == "all" else range_to
     )
 
@@ -26408,13 +25333,13 @@ def owner_worker_salary_detail(
 
         balanceToPay=balance_to_pay,
 
-        piggyDebt=max(Decimal(0), piggy_debt.total) if piggy_debt else 0,
+        piggyDebt=float(max(Decimal(0), piggy_debt.total) if piggy_debt else 0),
 
         completedBookingsCount=len(booking_items),
 
         shiftCount=shift_count,
 
-        shiftDates=shift_dates,
+        shiftDates=attendance_dates,
 
         bookings=booking_items,
 
@@ -26607,7 +25532,7 @@ def worker_my_salary_detail(
     salary_per_shift = getattr(worker, "salary_per_shift", 0) or 0
 
     inspections = _admin_shift_inspections_state(db)
-    shift_count, shift_dates = _compute_shift_attendance(
+    shift_count, attendance_dates = _compute_shift_attendance(
         inspections, worker.id, range_from, _local_today() if period == "all" else range_to
     )
 
@@ -26672,13 +25597,13 @@ def worker_my_salary_detail(
 
         balanceToPay=balance_to_pay,
 
-        piggyDebt=max(Decimal(0), piggy_debt.total) if piggy_debt else 0,
+        piggyDebt=float(max(Decimal(0), piggy_debt.total) if piggy_debt else 0),
 
         completedBookingsCount=len(booking_items),
 
         shiftCount=shift_count,
 
-        shiftDates=shift_dates,
+        shiftDates=attendance_dates,
 
         bookings=booking_items,
 
@@ -27059,7 +25984,8 @@ def owner_salary_detail(
         item = OwnerProfitShareItem(
 
             id=share.id,
-
+            payoutId=share.payout_entry_id,
+            paidAt=share.paid_at,
             bookingId=share.booking_id,
 
             service=service,
@@ -27192,29 +26118,16 @@ def owner_pay_salary(
     lower, upper = _owner_salary_period(payload.period, payload.dateFrom, payload.dateTo)
     # В SQLite SELECT FOR UPDATE игнорируется. Берём блокировку записи до
     # чтения остатка, иначе два запроса могут выплатить одни и те же доли.
-    _lock_money_record(db, StaffUser, payload.ownerId)
+    _lock_money_record(db, StaffUser, payload.ownerId, allow_references=True)
     owner = db.get(StaffUser, payload.ownerId)
     if owner is None or owner.role != "owner" or not owner.active:
         raise HTTPException(status_code=404, detail="Владелец не найден")
 
     def _pending_shares() -> list[OwnerProfitShare]:
-        shares = db.scalars(
-            select(OwnerProfitShare)
-            .where(
-                OwnerProfitShare.owner_id == payload.ownerId,
-                OwnerProfitShare.status == "pending",
-            )
-            .order_by(OwnerProfitShare.created_at, OwnerProfitShare.id)
-            .with_for_update()
-        ).all()
-        live_ids = _live_owner_share_booking_ids(db)
         return [
-            share for share in shares
-            if _is_live_owner_share(share, live_ids)
-            and (
-                (lower is None and upper is None)
-                or _stored_date_in_range(share.date, lower or date.min, upper or date.max)
-            )
+            share for share in lock_payable_shares(db, payload.ownerId)
+            if (lower is None and upper is None)
+            or _stored_date_in_range(share.date, lower or date.min, upper or date.max)
         ]
 
     def _replay() -> PayOwnerSalaryResponse | None:
@@ -27231,11 +26144,13 @@ def owner_pay_salary(
         )
         if existing is None:
             return None
+        if existing.amount != payload.amount or existing.actor_id != session_data["actorId"]:
+            raise HTTPException(409, "Номер операции уже использован для другой выплаты.")
         return PayOwnerSalaryResponse(
             message="Выплата уже проведена ранее",
             payoutId=existing.id,
             expenseId=existing.expense_id or "",
-            newBalance=sum(share.amount for share in _pending_shares()),
+            newBalance=float(sum(share.amount for share in _pending_shares())),
         )
 
     replay = _replay()
@@ -27257,8 +26172,7 @@ def owner_pay_salary(
 
 
 
-    # Mark shares as paid
-
+    paid_parts: list[OwnerProfitShare] = []
     paid_at_dt = _now()
 
     to_pay = amount
@@ -27269,6 +26183,7 @@ def owner_pay_salary(
 
             break
 
+        paid_parts.append(share)
         if share.amount <= to_pay:
 
             share.status = "paid"
@@ -27311,7 +26226,7 @@ def owner_pay_salary(
 
             )
 
-            to_pay = 0
+            to_pay = Decimal(0)
 
 
 
@@ -27380,11 +26295,19 @@ def owner_pay_salary(
     owner.updated_at = _now()
 
     try:
-
+        # Запись выплаты должна существовать до обновления внешних ключей.
+        # Оба шага и журнал входят в ту же транзакцию, включая частичную оплату.
+        db.flush()
+        for part in paid_parts:
+            part.payout_entry_id = entry.id
+        log_action(
+            db, action="owner.salary.paid", session_data=session_data,
+            object_type="payroll_entry", object_id=entry.id,
+            detail=f"owner={owner.id} amount={amount} expense={expense.id} shares={len(paid_parts)}",
+        )
         db.commit()
 
     except IntegrityError:
-
         # Гонка/повторная отправка: выплата с тем же clientRequestId уже
         # проведена — возвращаем результат первой, дубликат не создаём.
         db.rollback()
@@ -27408,7 +26331,7 @@ def owner_pay_salary(
 
         expenseId=expense.id,
 
-        newBalance=new_balance,
+        newBalance=float(new_balance),
 
     )
 
@@ -27652,7 +26575,7 @@ def fire_worker(
 
     now = _now()
 
-    assigned_bookings: list[Booking] = []
+    assigned_bookings: Sequence[Booking] = []
 
     if worker.role == "worker":
 
@@ -27835,6 +26758,7 @@ def get_session_bootstrap(
     compact: bool = False,
     include_history: bool = False,
     defer_history: bool = False,
+    session_version: int = 1,
 ) -> BootstrapPayload:
     authorization = (request.headers.get("authorization") or "").strip()
     return _build_bootstrap(
@@ -27844,6 +26768,26 @@ def get_session_bootstrap(
         compact=compact,
         include_history=include_history,
         defer_history=defer_history,
+        session_version=session_version,
+    )
+
+
+@app.get("/api/auth/session/clients", response_model=SessionClientsPayload)
+def get_session_clients(
+    after_id: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 500,
+    session_data: dict = Depends(_require_session),
+    db: Session = Depends(get_db),
+) -> SessionClientsPayload:
+    """Справочник для поиска по телефону, номеру автомобиля и имени."""
+    _ensure_staff_role(session_data, {"owner", "accountant", "admin"})
+    rows, cursor = directory_page(db, after_id, limit)
+    vehicles = _client_vehicles_map(db)
+    return SessionClientsPayload(
+        session=_session_payload(session_data),
+        clients=[_client_summary_payload(item, vehicles) for item in rows],
+        clientCount=client_count(db),
+        nextAfterId=cursor,
     )
 
 
@@ -27934,6 +26878,7 @@ def set_role_preview(
     compact: bool = False,
     include_history: bool = False,
     defer_history: bool = False,
+    session_version: int = 1,
 ) -> BootstrapPayload:
     """Включает/выключает предпросмотр роли. Только для создателя."""
     authorization = (request.headers.get("authorization") or "").strip()
@@ -27980,6 +26925,7 @@ def set_role_preview(
         compact=compact,
         include_history=include_history,
         defer_history=defer_history,
+        session_version=session_version,
     )
 
 

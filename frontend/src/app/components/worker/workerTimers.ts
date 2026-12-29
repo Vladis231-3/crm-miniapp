@@ -6,7 +6,7 @@ export async function withWorkerTimeout<T>(request: (signal: AbortSignal) => Pro
     return await request(controller.signal);
   } catch (error) {
     if (controller.signal.aborted) {
-      throw new Error('Сервер не ответил вовремя. Перед повтором обновите данные и проверьте статус записи.');
+      throw new Error('Сервер не ответил вовремя. Перед повтором обновите данные и проверьте статус записи.', { cause: error });
     }
     throw error;
   } finally {

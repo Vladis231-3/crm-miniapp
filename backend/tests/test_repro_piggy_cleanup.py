@@ -9,16 +9,17 @@ import unittest
 import urllib.parse
 from datetime import datetime, timedelta
 from pathlib import Path
-from uuid import uuid4
+
+if __package__:
+    from .isolation import branch_now, new_database_path, reset_app_modules
+else:
+    from isolation import branch_now, new_database_path, reset_app_modules
+
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
 
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if name.startswith("app") or name in {"bot", "main"}:
-            sys.modules.pop(name, None)
 
 
 def build_init_data(telegram_id: str) -> str:
@@ -32,9 +33,7 @@ class ReproPiggyCleanup(unittest.TestCase):
     def setUp(self) -> None:
         from fastapi.testclient import TestClient
 
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_repro_piggy_{uuid4().hex}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -89,7 +88,7 @@ class ReproPiggyCleanup(unittest.TestCase):
 
     @staticmethod
     def next_active_date() -> str:
-        candidate = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        candidate = branch_now().replace(hour=0, minute=0, second=0, microsecond=0)
         for offset in range(1, 8):
             d = candidate + timedelta(days=offset)
             if d.weekday() != 6:
@@ -147,7 +146,7 @@ class ReproPiggyCleanup(unittest.TestCase):
 
     def test_repro(self) -> None:
         owner = self.auth_headers(self.owner_token)
-        booking_date = self._seed()
+        self._seed()
 
         before = self.client.get("/api/owner/piggy-bank", headers=owner)
         self.assertEqual(before.status_code, 200, before.text)

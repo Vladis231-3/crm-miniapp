@@ -1,5 +1,6 @@
 import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useVisualViewport } from '../../utils/useVisualViewport';
+import { ClientDirectoryNotice } from '../shared/ClientDirectoryNotice';
 import { AttendanceTable } from '../shared/AttendanceTable';
 import { motion, AnimatePresence } from 'motion/react';
 import {
@@ -22,7 +23,7 @@ import {
 } from './settings-sections/AdminSettingsSections';
 import { AdminCalendarDayScreen } from './screens/AdminCalendarDayScreen';
 import { availableMaterials } from '../../utils/availableMaterials';
-import { Sheet, StatusBadge } from '../atmosfera';
+import { Sheet, StatusBadge, Toaster } from '../atmosfera';
 import { AssignWorkersDialog } from './shared/AssignWorkersDialog';
 import { useApp, Booking, BookingStatus, type AdditionalService, type RegisteredClient, type Role } from '../../context/AppContext';
 import { AdminBookingHistory } from './shared/AdminBookingHistory';
@@ -183,17 +184,16 @@ export function AdminApp() {
     bookings,
     bookingHistoryFrom,
     clients: registeredClients,
+    clientsDeferred,
     addClient,
     updateBooking: rawUpdateBooking,
     addBooking,
     addBookingAdditionalService,
     updateBookingAdditionalService,
     removeBookingAdditionalService,
-    addNotification,
     notifications,
     markAllNotificationsRead,
     markNotificationRead,
-    activeSessions,
     workers,
     stockItems,
     stockCategories,
@@ -208,7 +208,6 @@ export function AdminApp() {
     saveAdminNotificationSettings,
     createTelegramLinkCode,
     changePassword,
-    refreshActiveSessions,
     staffProfile,
     switchRole,
     todayLabel,
@@ -228,7 +227,7 @@ export function AdminApp() {
   const [showEditModal, setShowEditModal] = useState(false);
   const [showCompleteModal, setShowCompleteModal] = useState(false);
   const [editModalMode, setEditModalMode] = useState<EditModalMode>('edit');
-  const [saveSuccess, setSaveSuccess] = useState<'notify' | 'silent' | null>(null);
+  const [saveSuccess, setSaveSuccess] = useState<Pick<Booking, 'status' | 'price' | 'paymentSettled'> | null>(null);
   const [bottomToast, setBottomToast] = useState<string | null>(null);
   const [assignedWorkers, setAssignedWorkers] = useWorkerAssignments(liveServices, selectedBooking?.serviceId, 'main');
   const [newBookingMaterials, setNewBookingMaterials] = useState<{ stockItemId?: string; name: string; qty: number | string; unit: string; unitPrice: number }[]>([]);
@@ -364,12 +363,6 @@ export function AdminApp() {
   const editBookingLocationLabel = selectedBooking ? bookingLocationLabel(editBookingDraft.serviceId || selectedBooking.serviceId, services) : 'Бокс мойки';
   useEffect(() => setNotifSettings(settings.adminNotificationSettings), [settings.adminNotificationSettings]);
   useEffect(() => setProfile(settings.adminProfile), [settings.adminProfile]);
-  useEffect(() => {
-    if (page === 'settings' && settingsSection === 'security') {
-      void refreshActiveSessions();
-    }
-  }, [page, settingsSection]);
-
   const modalMaxHeight = useVisualViewport();
 
   // Auto-scroll active field into view when virtual keyboard resizes the viewport
@@ -594,6 +587,10 @@ export function AdminApp() {
     return nextErrors;
   };
 
+  const effectiveStatus: BookingStatus = !newBookingForm.clientPhone.trim() && newBookingForm.status !== 'completed'
+    ? 'admin_review'
+    : newBookingForm.status;
+
   const validateNewBookingForm = () => {
     const nextErrors: { clientName?: string; clientPhone?: string; car?: string; plate?: string; date?: string; time?: string; general?: string } = {};
     const selectedService = services.find((service) => service.id === newBookingForm.serviceId);
@@ -615,7 +612,7 @@ export function AdminApp() {
     }
     const hasDate = Boolean(newBookingForm.date.trim());
     const hasTime = Boolean(newBookingForm.time.trim());
-    const requiresScheduledSlot = bookingStatusRequiresScheduledSlot(newBookingForm.status);
+    const requiresScheduledSlot = bookingStatusRequiresScheduledSlot(effectiveStatus);
     if (requiresScheduledSlot) {
       if (!hasDate) {
         nextErrors.date = 'Укажите дату записи';
@@ -626,7 +623,9 @@ export function AdminApp() {
       if (hasDate && hasTime) {
         Object.assign(nextErrors, validateBookingDate(newBookingForm.date, newBookingForm.time, selectedService?.duration || newBookingForm.duration || 30));
       }
-    } else if (newBookingForm.status !== 'completed' && (hasDate || hasTime)) {
+    } else if (effectiveStatus === 'completed') {
+      if (!hasDate) nextErrors.date = 'Укажите дату завершённой работы для расчёта зарплаты';
+    } else if (hasDate || hasTime) {
       if (!hasDate) {
         nextErrors.date = 'Укажите дату или очистите дату и время';
       } else if (!hasTime) {
@@ -882,7 +881,7 @@ export function AdminApp() {
         unit: m.unit,
         unitPrice: m.unitPrice,
       })).filter(m => m.qty > 0 && m.name.trim());
-      await updateBooking(selectedBooking.id, {
+      const saved = await updateBooking(selectedBooking.id, {
         status: editBookingDraft.status,
         date: requiresScheduledSlot ? editBookingDraft.date.trim() : (editBookingDraft.date.trim() || selectedBooking.date),
         time: requiresScheduledSlot ? editBookingDraft.time.trim() : (editBookingDraft.time.trim() || selectedBooking.time || '00:00'),
@@ -896,28 +895,9 @@ export function AdminApp() {
         serviceId: editBookingDraft.serviceId || undefined,
         price: Math.max(0, (editBookingDraft.price || 0) + (selectedBooking.additionalServices || []).reduce((s, as) => s + (as.priceMode === 'subtract' ? 0 : as.price), 0) + (selectedBooking.services || []).reduce((s, svc) => s + svc.price, 0)),
         referralSource: editBookingDraft.referralSource || '',
-        materials: normalizedEditMaterials as any,
+        materials: selectedBooking.materialsWrittenOff ? undefined : normalizedEditMaterials,
       });
-      setSelectedBooking((current) => (current ? {
-        ...current,
-        status: editBookingDraft.status,
-        date: requiresScheduledSlot ? editBookingDraft.date.trim() : (editBookingDraft.date.trim() || current.date),
-        time: requiresScheduledSlot ? editBookingDraft.time.trim() : (editBookingDraft.time.trim() || current.time || '00:00'),
-        box: requiresScheduledSlot ? editBookingDraft.box.trim() : (editBookingDraft.box.trim() || 'По согласованию'),
-        notes: editBookingDraft.notes.trim(),
-        car: editBookingDraft.car.trim(),
-        plate: editBookingDraft.plate.trim(),
-        plateType: editBookingDraft.plateType,
-        clientName: editBookingDraft.clientName.trim(),
-        clientPhone: editBookingDraft.clientPhone.trim(),
-        serviceId: editBookingDraft.serviceId,
-        service: liveServices.find(s => s.id === editBookingDraft.serviceId)?.name || current.service,
-        price: Math.max(0, (editBookingDraft.price || 0) + (selectedBooking.additionalServices || []).reduce((s, as) => s + (as.priceMode === 'subtract' ? 0 : as.price), 0) + (selectedBooking.services || []).reduce((s, svc) => s + svc.price, 0)),
-        duration: editBookingDraft.duration,
-        referralSource: editBookingDraft.referralSource || '',
-        materials: normalizedEditMaterials.map((m: any, i: number) => ({ id: `tmp-${i}`, stockItemId: m.stockItemId, name: m.name, qty: m.qty, unit: m.unit, unitPrice: m.unitPrice })) as any,
-        materialsWrittenOff: current.materialsWrittenOff,
-      } : null));
+      setSelectedBooking(saved);
       setShowEditModal(false);
     } catch (error) {
       setEditBookingError(error instanceof Error ? error.message : 'Не удалось сохранить изменения');
@@ -954,21 +934,14 @@ export function AdminApp() {
 
   const handleSaveNewBooking = async (notify: boolean) => {
     setNewBookingErrors({});
-    // Если нет телефона — принудительно admin_review (запись на уточнении)
-    const effectiveStatus = !newBookingForm.clientPhone.trim() && newBookingForm.status !== 'completed'
-      ? 'admin_review'
-      : newBookingForm.status;
-    if (effectiveStatus !== newBookingForm.status) {
-      setNewBookingForm(p => ({ ...p, status: 'admin_review' }));
-    }
+    if (newBookingSaving || saveSuccess) return;
     if (!validateNewBookingForm()) return;
     const svc = services.find(s => s.id === newBookingForm.serviceId);
     const normalizedClientName = normalizePersonName(newBookingForm.clientName);
     const normalizedCar = normalizeVehicleInput(newBookingForm.car);
     const normalizedPlate = normalizePlateInput(newBookingForm.plate, newBookingForm.plateType);
-    const hasDateTime = Boolean(newBookingForm.date.trim() && newBookingForm.time.trim());
-    const parsedDate = hasDateTime ? parseFlexibleDate(newBookingForm.date.trim()) : null;
-    if (hasDateTime && !parsedDate) {
+    const parsedDate = parseFlexibleDate(newBookingForm.date.trim());
+    if (newBookingForm.date.trim() && !parsedDate) {
       setNewBookingErrors({ date: 'Укажите дату в формате ДД.ММ.ГГГГ' });
       return;
     }
@@ -985,8 +958,6 @@ export function AdminApp() {
         return;
       }
     }
-    const clientLabel = normalizedClientName || 'Клиент без имени';
-    const carLabel = [normalizedCar, normalizedPlate].filter(Boolean).join(', ') || 'Авто не указано';
     const createdWorkers = newBookingWorkers.map((item) => {
       const worker = masterWorkers.find((candidate) => candidate.id === item.id);
       return {
@@ -1000,7 +971,7 @@ export function AdminApp() {
     const normalizedDate = parsedDate ? formatDate(parsedDate) : '';
     try {
       setNewBookingSaving(true);
-      await addBooking({
+      const created = await addBooking({
         clientId: newBookingForm.clientId || newBookingClient?.id || '',
         clientName: normalizedClientName,
         clientPhone: newBookingForm.clientPhone.trim(),
@@ -1010,7 +981,7 @@ export function AdminApp() {
         time: newBookingForm.time.trim(),
         duration: newBookingForm.duration || svc?.duration || 30,
         price: newBookingForm.price,
-        status: !newBookingForm.clientPhone.trim() ? 'admin_review' : newBookingForm.status,
+        status: effectiveStatus,
         workers: createdWorkers,
         box: newBookingForm.box.trim() || 'По согласованию',
         paymentType: newBookingForm.paymentType,
@@ -1031,11 +1002,7 @@ export function AdminApp() {
           id: '',
         })),
       });
-      const requestScheduleLabel = hasDateTime
-        ? `${normalizedDate} ${newBookingForm.time.trim()}`
-        : 'без даты и времени';
-      await addNotification({ recipientRole: 'admin', message: `${clientLabel} • ${carLabel} • ${requestScheduleLabel}`, read: false });
-      setSaveSuccess(notify ? 'notify' : 'silent');
+      setSaveSuccess(created);
       setTimeout(() => {
         closeNewBookingModal();
       }, 1800);
@@ -1133,6 +1100,7 @@ export function AdminApp() {
 
   return (
     <div className={`${isDark ? 'dark' : ''} atmosfera-shell ${bg} ${text} min-h-screen flex flex-col`}>
+      <Toaster />
       {cancelReasonDialog}
       {/* Header */}
       <div className={`work-header ${glass} flex items-center justify-between`}>
@@ -1175,7 +1143,7 @@ export function AdminApp() {
           {page === 'stats' && <AdminStatsPage />}
 
           {/* CLIENTS */}
-          {page === 'clients' && (
+          {page === 'clients' && !clientsDeferred && (
             <AdminBookingHistory>
               <AdminClientsPage
                 onAddPastBooking={openNewBookingForClient}
@@ -1297,8 +1265,6 @@ export function AdminApp() {
               onToggleShowPass={() => setShowPass(!showPass)}
               error={securityError}
               saved={securitySaved}
-              activeSessions={activeSessions}
-              onRevokeSession={(id) => setBottomToast(`Сессия ${id.slice(0, 8)}… будет закрыта автоматически по TTL`)}
               onBack={() => setSettingsSection(null)}
               onSave={handleSaveSettings}
             />
@@ -1482,7 +1448,7 @@ export function AdminApp() {
                               );
                             })
                           )}
-                          <button onClick={async () => { try { const updated = await removeBookingAdditionalService(selectedBooking.id, as.id); setSelectedBooking(updated); } catch {} }} className="text-xs text-red-500 mt-1">Удалить</button>
+                          <button onClick={async () => { try { const updated = await removeBookingAdditionalService(selectedBooking.id, as.id); setSelectedBooking(updated); } catch (error) { setBottomToast(error instanceof Error ? error.message : "Не удалось удалить услугу"); } }} className="text-xs text-red-500 mt-1">Удалить</button>
                           <button onClick={() => handleOpenEditAsvc(as)} className="text-xs mt-1 ml-2" style={{ color: primary }}>Изменить</button>
                         </div>
                       ))}
@@ -2305,9 +2271,9 @@ export function AdminApp() {
                   </div>
                 </div>
                 {/* Materials */}
-                <div>
+                <fieldset disabled={selectedBooking.materialsWrittenOff}>
                   <div className="flex items-center justify-between mb-2">
-                    <label className={`text-xs ${sub} block`}>Материалы (списание при сохранении)</label>
+                    <label className={`text-xs ${sub} block`}>Материалы</label>
                     <button onClick={() => { setEditMaterialPickerCategory(null); setShowEditMaterialPicker(true); }}
                       className="px-3 py-1 rounded-lg text-xs shrink-0" style={{ background: `${primary}15`, color: primary }}>+ Добавить</button>
                   </div>
@@ -2352,9 +2318,9 @@ export function AdminApp() {
                     <div className={`text-xs ${sub} mb-2`}>Не указаны</div>
                   )}
                   {selectedBooking.materialsWrittenOff && (
-                    <div className={`text-xs mb-2 px-2 py-1 rounded-lg ${isDark ? 'bg-amber-500/10 text-amber-400' : 'bg-amber-50 text-amber-600'}`}>Списание уже выполнено  -  изменения сохранятся, но повторного списания со склада не будет.</div>
+                    <div className={`text-xs mb-2 px-2 py-1 rounded-lg ${isDark ? 'bg-amber-500/10 text-amber-400' : 'bg-amber-50 text-amber-600'}`}>Материалы списаны. Состав и количество доступны только для просмотра.</div>
                   )}
-                </div>
+                </fieldset>
                 <AnimatePresence>
                   {showEditMaterialPicker && (
                     <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-[70] flex items-end justify-center bg-black/50"
@@ -2537,8 +2503,14 @@ export function AdminApp() {
       </AnimatePresence>
 
       {/* NEW BOOKING MODAL  -  DS Sheet (bodyMaxHeight для TG-клавиатуры) */}
+      {clientsDeferred && (showNewBooking || page === 'clients') && (
+        <ClientDirectoryNotice onBack={() => {
+          if (showNewBooking) closeNewBookingModal();
+          if (page === 'clients') setPage('calendar');
+        }} />
+      )}
       <Sheet
-        open={showNewBooking}
+        open={showNewBooking && !clientsDeferred}
         onClose={closeNewBookingModal}
         title="Новая запись"
         bodyMaxHeight={typeof window !== 'undefined' && window.innerWidth < 768 ? modalMaxHeight : undefined}
@@ -2550,7 +2522,8 @@ export function AdminApp() {
               <Check size={28} strokeWidth={1.75} style={{ color: 'var(--primary-600)' }} aria-hidden />
             </motion.div>
             <div className="font-semibold">Запись сохранена!</div>
-            <div className={`mt-1 text-sm ${sub}`}>{saveSuccess === 'notify' ? 'Мастера уведомлены' : STATUS_LABELS[newBookingForm.status]}</div>
+            <div className={`mt-1 text-sm ${sub}`}>{STATUS_LABELS[saveSuccess.status]}</div>
+            <div className={`mt-1 text-sm ${sub}`}>{saveSuccess.price.toLocaleString('ru-RU')} ₽ · {saveSuccess.paymentSettled ? 'Оплачено' : 'Оплата не отмечена'}</div>
           </div>
         ) : (
           <>
@@ -2716,6 +2689,9 @@ export function AdminApp() {
                       <option key={option.value} value={option.value}>{option.label}</option>
                     ))}
                   </select>
+                  {effectiveStatus !== newBookingForm.status && (
+                    <p className={`mt-1 text-xs ${sub}`} role="status">Без телефона запись сохранится со статусом «На уточнении».</p>
+                  )}
                 </div>
                 <div>
                   <label className={`text-xs ${sub} block mb-1`}>Дата (можно выбрать прошлую)</label>

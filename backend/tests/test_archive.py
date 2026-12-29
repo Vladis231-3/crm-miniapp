@@ -9,18 +9,19 @@ import os
 import sys
 import unittest
 import urllib.parse
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
-from uuid import uuid4
+
+if __package__:
+    from .isolation import branch_now, new_database_path, reset_app_modules
+else:
+    from isolation import branch_now, new_database_path, reset_app_modules
+
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
 
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if name.startswith("app") or name in {"bot", "main"}:
-            sys.modules.pop(name, None)
 
 
 def build_init_data(telegram_id: str) -> str:
@@ -36,9 +37,7 @@ class ArchiveEndpointTests(unittest.TestCase):
     OWNER_TG_ID = "889013"
 
     def setUp(self) -> None:
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_suite_{uuid4().hex}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -104,7 +103,7 @@ class ArchiveEndpointTests(unittest.TestCase):
 
     @staticmethod
     def next_active_date() -> str:
-        candidate = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        candidate = branch_now().replace(hour=0, minute=0, second=0, microsecond=0)
         for offset in range(1, 8):
             next_date = candidate + timedelta(days=offset)
             if next_date.weekday() != 6:
@@ -202,7 +201,7 @@ class ArchiveEndpointTests(unittest.TestCase):
         )
 
     def test_archive_contains_incomes_expenses_and_piggy(self) -> None:
-        today = datetime.now().strftime("%d.%m.%Y")
+        today = branch_now().strftime("%d.%m.%Y")
         income = self.client.post(
             "/api/owner/incomes",
             headers=self.auth_headers(self.owner_token),
@@ -286,7 +285,7 @@ class ArchiveEndpointTests(unittest.TestCase):
         self.assertIsInstance(item["clientId"], (str, type(None)))
 
     def test_wallet_accepts_period_dates(self) -> None:
-        yesterday = (datetime.now() - timedelta(days=1)).strftime("%d.%m.%Y")
+        yesterday = (branch_now() - timedelta(days=1)).strftime("%d.%m.%Y")
         income = self.client.post(
             "/api/owner/incomes",
             headers=self.auth_headers(self.owner_token),
@@ -295,7 +294,7 @@ class ArchiveEndpointTests(unittest.TestCase):
         self.assertEqual(income.status_code, 201, income.text)
         income_id = income.json()["id"]
 
-        iso_yesterday = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+        iso_yesterday = (branch_now() - timedelta(days=1)).strftime("%Y-%m-%d")
         response = self.client.get(
             f"/api/owner/wallet?date_from={iso_yesterday}&date_to={iso_yesterday}",
             headers=self.auth_headers(self.owner_token),
@@ -305,7 +304,7 @@ class ArchiveEndpointTests(unittest.TestCase):
         self.assertTrue(any(i["id"] == income_id for i in data["incomes"]))
         self.assertEqual(data["totalIncome"], 3000)
 
-        iso_other = (datetime.now() - timedelta(days=30)).strftime("%Y-%m-%d")
+        iso_other = (branch_now() - timedelta(days=30)).strftime("%Y-%m-%d")
         response = self.client.get(
             f"/api/owner/wallet?date_from={iso_other}&date_to={iso_other}",
             headers=self.auth_headers(self.owner_token),
@@ -385,7 +384,6 @@ class ArchiveEndpointTests(unittest.TestCase):
 
 from fastapi.testclient import TestClient
 from sqlalchemy import select
-
 
 if __name__ == "__main__":
     unittest.main()

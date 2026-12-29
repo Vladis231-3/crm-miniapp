@@ -1,6 +1,6 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useState } from 'react';
 import { RefreshCw, AlertCircle, Loader2 } from 'lucide-react';
-import { apiRequest } from '../../api';
+import { useFinanceQuery } from '../../hooks/useFinanceQuery';
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -31,42 +31,15 @@ const PERIODS: Period[] = ['week', 'month', 'year'];
 
 // ── Component ──────────────────────────────────────────────────────────────
 
-export function AttendanceTable({ mode, workerId, primary }: AttendanceTableProps) {
+export function AttendanceTable({ mode, primary }: AttendanceTableProps) {
   // Requirement 4.9: default period is 'week'
   const [period, setPeriod] = useState<Period>('week');
-  const [data, setData] = useState<ShiftAttendanceItem[]>([]);
-  const [loading, setLoading] = useState<boolean>(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const fetchData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const endpoint =
-        mode === 'admin'
-          ? `/api/owner/shift-attendance?period=${period}`
-          : `/api/worker/shift-attendance?period=${period}`;
-
-      if (mode === 'admin') {
-        // Returns list[ShiftAttendancePayload]
-        const result = await apiRequest<ShiftAttendanceItem[]>(endpoint);
-        setData(result);
-      } else {
-        // Returns single ShiftAttendancePayload for the current worker
-        const result = await apiRequest<ShiftAttendanceItem>(endpoint);
-        setData([result]);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Не удалось загрузить данные');
-    } finally {
-      setLoading(false);
-    }
-  }, [mode, period]);
-
-  // Requirement 4.9: fetch on mount and on period change
-  useEffect(() => {
-    void fetchData();
-  }, [fetchData]);
+  const { data: result, error, loading, reload } = useFinanceQuery<ShiftAttendanceItem | ShiftAttendanceItem[]>(
+    mode === 'admin'
+      ? `/api/owner/shift-attendance?period=${period}`
+      : `/api/worker/shift-attendance?period=${period}`,
+  );
+  const data = result == null ? [] : Array.isArray(result) ? result : [result];
 
   // ── Render ───────────────────────────────────────────────────────────────
 
@@ -109,7 +82,7 @@ export function AttendanceTable({ mode, workerId, primary }: AttendanceTableProp
             <span>{error}</span>
           </div>
           <button
-            onClick={() => void fetchData()}
+            onClick={reload}
             className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium text-white"
             style={{ background: primary }}
           >

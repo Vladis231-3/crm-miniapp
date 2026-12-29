@@ -2,12 +2,13 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.orm import Session
+
 from app.database import Base
 from app.finance import salary_base_for_period
 from app.finance_sync import sync_expense_piggy_transaction
 from app.models import Expense, PiggyBankTransaction
-from sqlalchemy import create_engine, select, text
-from sqlalchemy.orm import Session
 
 
 def _expense(**overrides) -> Expense:

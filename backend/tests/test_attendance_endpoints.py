@@ -10,30 +10,23 @@ Requirements: 3.4, 3.6
 from __future__ import annotations
 
 import os
-import sys
 import unittest
 from datetime import datetime
-from pathlib import Path
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-
-def reset_app_modules() -> None:
-    for name in list(sys.modules):
-        if name in {"app", "backend.app", "bot"} or name.startswith(
-            ("app.", "backend.app.")
-        ):
-            del sys.modules[name]
+if __package__:
+    from .isolation import new_database_path, reset_app_modules
+else:
+    from isolation import new_database_path, reset_app_modules
 
 
 class AttendanceEndpointTests(unittest.TestCase):
     """Unit tests for shift attendance endpoints."""
 
     def setUp(self) -> None:
-        data_dir = Path(__file__).resolve().parents[1] / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / f"test_suite_{uuid4().hex}.sqlite3"
+        self.db_path = new_database_path(self)
         os.environ["DATABASE_URL"] = f"sqlite:///{self.db_path.as_posix()}"
         os.environ["APP_ENV"] = "development"
         os.environ["APP_SECRET"] = "test-secret"
@@ -219,7 +212,7 @@ class AttendanceEndpointTests(unittest.TestCase):
         self.assertEqual(salary_payload["salaryPerShift"], 1000)
         self.assertEqual(salary_payload["balanceToPay"], 1000)
         # В salary-detail тоже возвращаются даты выходов
-        expected_date = datetime.strptime(payload["createdAt"][:10], "%Y-%m-%d").strftime("%d.%m.%Y")
+        expected_date = datetime.fromisoformat(payload["createdAt"]).strftime("%d.%m.%Y")
         self.assertEqual(salary_payload["shiftDates"], [expected_date])
 
     def test_new_worker_gets_default_shift_pay_1000(self) -> None:

@@ -18,7 +18,7 @@ def upgrade():
     if not table_exists("stock_write_offs"):
         # Схему создаём через ORM-метаданные: диалект-нейтрально.
         from backend.app.database import Base, engine
-        from backend.app.models import StockWriteOff  # noqa: F401 — регистрация таблицы
+        from backend.app.models import StockWriteOff
 
         Base.metadata.create_all(bind=engine, tables=[StockWriteOff.__table__])
         print("Migration complete: stock_write_offs created")
@@ -31,9 +31,8 @@ def upgrade():
 
 
 def downgrade():
-    from backend.migrations._common import _quote_ident
-
     from backend.app.database import engine
+    from backend.migrations._common import _quote_ident
 
     with engine.begin() as connection:
         connection.exec_driver_sql(f"DROP TABLE IF EXISTS {_quote_ident('stock_write_offs')}")

@@ -25,15 +25,42 @@ export function BookingSection() {
     setForm((f) => ({ ...f, [e.target.name]: e.target.value }));
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const pending = useRef<{ draft: typeof form; id: string } | null>(null);
+  const [sending, setSending] = useState(false);
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (sending) return;
     if (!form.service) {
       setSubmitError("Please select a service");
       setServiceOpen(true);
       return;
     }
     setSubmitError("");
-    setSubmitted(true);
+    setSending(true);
+    if (pending.current?.draft !== form) {
+      const id = globalThis.crypto?.randomUUID?.() ?? Date.now().toString(36) + Math.random().toString(36).slice(2);
+      pending.current = { draft: form, id };
+    }
+    try {
+      const base = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
+      const response = await fetch(base + "/api/contact", {
+        method: "POST",
+        credentials: "omit",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source: "showcase", name: form.name, phone: form.phone, service: form.service,
+          clientRequestId: pending.current.id,
+          message: ["Preferred date: " + form.date, form.vehicle && "Vehicle: " + form.vehicle, form.notes].filter(Boolean).join("\n"),
+        }),
+      });
+      if (!response.ok || !(await response.json()).id) throw new Error("Missing receipt");
+      pending.current = null;
+      setSubmitted(true);
+    } catch {
+      setSubmitError("We couldn’t confirm your request. Please try again or call us.");
+    } finally {
+      setSending(false);
+    }
   };
 
   const serviceFiltered = serviceQuery.trim()
@@ -66,8 +93,7 @@ export function BookingSection() {
             Schedule Your Detail
           </h2>
           <p className="text-white/50 max-w-xl mx-auto text-base">
-            Fill out the form below and we'll confirm your appointment within 2
-            business hours.
+            Request your preferred date below. We’ll contact you to confirm availability.
           </p>
         </m.div>
 
@@ -79,7 +105,7 @@ export function BookingSection() {
               className="text-center py-16 bg-white/5 border border-white/10 rounded-2xl"
             >
               <CheckCircle2 className="w-16 h-16 text-sky-400 mx-auto mb-4" />
-              <h3 className="text-white text-2xl font-bold mb-2">You're Booked!</h3>
+              <h3 className="text-white text-2xl font-bold mb-2">Request Received!</h3>
               <p className="text-white/60 text-base max-w-sm mx-auto">
                 We'll reach out to {form.name} at {form.phone} shortly to confirm your appointment.
               </p>
@@ -101,7 +127,7 @@ export function BookingSection() {
                     type="text"
                     placeholder="Your Name"
                     required
-                    value={form.name}
+                    maxLength={100} disabled={sending} value={form.name}
                     onChange={handleChange}
                     className="w-full pl-10 pr-4 py-3 rounded-xl bg-white/10 border border-white/10 text-white placeholder-white/30 text-sm focus:outline-none focus:border-sky-500/60 transition-colors"
                   />
@@ -113,7 +139,7 @@ export function BookingSection() {
                     type="tel"
                     placeholder="Phone Number"
                     required
-                    value={form.phone}
+                    maxLength={32} disabled={sending} value={form.phone}
                     onChange={handleChange}
                     className="w-full pl-10 pr-4 py-3 rounded-xl bg-white/10 border border-white/10 text-white placeholder-white/30 text-sm focus:outline-none focus:border-sky-500/60 transition-colors"
                   />
@@ -125,7 +151,7 @@ export function BookingSection() {
                 <select
                   name="vehicle"
                   required
-                  value={form.vehicle}
+                  disabled={sending} value={form.vehicle}
                   onChange={handleChange}
                   className="w-full pl-10 pr-4 py-3 rounded-xl bg-white/10 border border-white/10 text-white text-sm focus:outline-none focus:border-sky-500/60 transition-colors appearance-none"
                 >
@@ -142,7 +168,7 @@ export function BookingSection() {
                   name="service"
                   type="text"
                   placeholder="Select a Service — type to search"
-                  value={serviceOpen || !form.service ? serviceQuery : form.service}
+                  disabled={sending} value={serviceOpen || !form.service ? serviceQuery : form.service}
                   onChange={(e) => {
                     setServiceQuery(e.target.value);
                     setForm((f) => ({ ...f, service: "" }));
@@ -185,7 +211,7 @@ export function BookingSection() {
                   name="date"
                   type="date"
                   required
-                  value={form.date}
+                  disabled={sending} value={form.date}
                   onChange={handleChange}
                   className="w-full pl-10 pr-4 py-3 rounded-xl bg-white/10 border border-white/10 text-white text-sm focus:outline-none focus:border-sky-500/60 transition-colors [color-scheme:dark]"
                 />
@@ -195,16 +221,18 @@ export function BookingSection() {
                 name="notes"
                 placeholder="Additional notes (optional) — vehicle year, make, model, specific concerns..."
                 rows={3}
-                value={form.notes}
+                maxLength={1800} disabled={sending} value={form.notes}
                 onChange={handleChange}
                 className="w-full px-4 py-3 rounded-xl bg-white/10 border border-white/10 text-white placeholder-white/30 text-sm focus:outline-none focus:border-sky-500/60 transition-colors resize-none"
               />
 
+              {submitError && form.service && <p role="alert" className="text-red-400 text-sm">{submitError}</p>}
               <button
+                disabled={sending}
                 type="submit"
                 className="w-full py-4 rounded-xl bg-sky-500 text-white font-bold text-base hover:bg-sky-400 transition-all shadow-xl shadow-sky-500/30 hover:shadow-sky-400/40 hover:scale-[1.01] active:scale-[0.99]"
               >
-                Confirm Booking Request
+                {sending ? "Sending…" : "Send Booking Request"}
               </button>
             </m.form>
           )}

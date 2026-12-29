@@ -34,7 +34,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from functools import cached_property
 from typing import Any
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import requests
 
@@ -310,6 +310,11 @@ def _usable_connections(db: Any) -> list[dict[str, Any]]:
         for conn in _read_connections(db)
         if isinstance(conn.get("tokens"), dict) and conn["tokens"].get("refresh_token")
     ]
+
+
+def can_sync(settings: Settings, db: Any) -> bool:
+    """Одних OAuth-реквизитов без подключённого календаря для отправки мало."""
+    return is_configured(settings, db) and bool(_usable_connections(db))
 
 
 def _persist_dirty_connections(db: Any, connections: list[dict[str, Any]]) -> None:
@@ -783,7 +788,7 @@ def _booking_event_body(booking: Any, settings: Settings) -> dict[str, Any]:
     start_dt: datetime | None = None
     for fmt in ("%d.%m.%Y %H:%M", "%Y-%m-%d %H:%M"):
         try:
-            start_dt = datetime.strptime(raw, fmt)
+            start_dt = datetime.strptime(raw, fmt).replace(tzinfo=tz)
             break
         except (ValueError, TypeError):
             continue
@@ -791,7 +796,6 @@ def _booking_event_body(booking: Any, settings: Settings) -> dict[str, Any]:
         raise ValueError(
             f"time data {raw!r} does not match format '%d.%m.%Y %H:%M' or '%Y-%m-%d %H:%M'"
         )
-    start_dt = start_dt.replace(tzinfo=tz)
     end_dt = start_dt + timedelta(minutes=int(getattr(booking, "duration", 0) or 0))
 
     lines = [
@@ -821,21 +825,20 @@ def _booking_event_body(booking: Any, settings: Settings) -> dict[str, Any]:
 
 
 def sync_booking_to_calendar(
-    db: Any, settings: Settings, booking: Any, *, action: str = "upsert"
+    db: Any, settings: Settings, booking: Any, *, action: str = "upsert", tracking: dict | None = None,
 ) -> tuple[str | None, bool]:
     """Синхронизировать запись со ВСЕМИ подключёнными Google-календарями.
 
     action: "upsert" — создать/обновить события; "delete" — удалить события.
 
     Вернёт (google_event_id, ok). google_event_id — идентификатор события в
-    первом (основном) подключении; ok=False, если не сработало ни одно
-    подключение. Событие каждого календаря хранится на записи в
+    первом подключении. ok=True только после успеха всех подключений. Событие каждого календаря хранится на записи в
     google_event_ids ({connection_id: event_id}). Ошибки отдельных
     календарей изолируются и логируются — синхронизация никогда не должна
     ломать бронирование. Вызывающий ответственен за db.commit().
     """
     try:
-        return _sync_booking_to_calendar_impl(db, settings, booking, action=action)
+        return _sync_booking_to_calendar_impl(db, settings, booking, action=action, tracking=tracking)
     except _GoogleApiError as exc:
         if _is_token_revoked_error(exc):
             try:
@@ -885,8 +888,59 @@ def _connection_event_ids(booking: Any, connections: list[dict[str, Any]]) -> di
     return event_ids
 
 
+def _event_key(booking_id: str, connection_id: str, cycle: str) -> str:
+    # Google разрешает base32hex. Hex UUID вписывается в него. Повтор
+    # неопределённого POST после обрыва использует тот же внешний ключ.
+    return uuid5(NAMESPACE_URL, f"atmosfera:booking:{booking_id}:{connection_id}:{cycle}").hex
+
+
+def _event_write(db, settings, conn, booking_id: str, body: dict, event_id: str | None, key: str) -> str:
+    path = "calendars/primary/events"
+    params = {"sendUpdates": "none"}
+    if event_id:
+        try:
+            _calendar_request(db, settings, "PATCH", f"{path}/{event_id}", params=params, body=body, conn=conn)
+            return event_id
+        except _GoogleApiError as exc:
+            if exc.status not in (404, 410):
+                raise
+    try:
+        event = _calendar_request(db, settings, "POST", path, params=params, body={**body, "id": key}, conn=conn)
+        if not event.get("id"):
+            raise ValueError("Google Calendar did not return event id")
+        return str(event["id"])
+    except _GoogleApiError as exc:
+        if exc.status != 409:
+            raise
+    # Конфликт может означать успешный POST, ответ на который потерялся.
+    # Чужие события при совпадении id не изменяем.
+    event = _calendar_request(db, settings, "GET", f"{path}/{key}", conn=conn)
+    private = (event.get("extendedProperties") or {}).get("private") or {}
+    if private.get("crmBookingId") != booking_id or event.get("status") == "cancelled":
+        raise ValueError("Google event id conflict")
+    _calendar_request(db, settings, "PATCH", f"{path}/{key}", params=params, body=body, conn=conn)
+    return key
+
+
+def _event_delete(db, settings, conn, booking_id: str, event_id: str | None, candidate: str | None) -> None:
+    if not event_id and not candidate:
+        return
+    path = f"calendars/primary/events/{event_id or candidate}"
+    try:
+        if not event_id:
+            # При потере ответа создания известен только детерминированный ключ.
+            event = _calendar_request(db, settings, "GET", path, conn=conn)
+            private = (event.get("extendedProperties") or {}).get("private") or {}
+            if private.get("crmBookingId") != booking_id or event.get("status") == "cancelled":
+                return
+        _calendar_request(db, settings, "DELETE", path, params={"sendUpdates": "none"}, conn=conn)
+    except _GoogleApiError as exc:
+        if exc.status not in (404, 410):
+            raise
+
+
 def _sync_booking_to_calendar_impl(
-    db: Any, settings: Settings, booking: Any, *, action: str
+    db: Any, settings: Settings, booking: Any, *, action: str, tracking: dict | None = None,
 ) -> tuple[str | None, bool]:
     if not is_configured(settings, db):
         return None, False
@@ -895,125 +949,52 @@ def _sync_booking_to_calendar_impl(
         return None, False
 
     event_ids = _connection_event_ids(booking, connections)
-
-    # Неактивная запись (например, отменена) — убираем события из календарей.
-    status = getattr(booking, "status", "")
-    is_active = status in SYNCED_STATUSES
-    if action == "upsert" and not is_active:
+    if getattr(booking, "deleted_at", None) is not None or getattr(booking, "status", "") not in SYNCED_STATUSES:
         action = "delete"
-
-    if action == "delete":
-        deleted_any = False
-        for conn in connections:
-            event_id = event_ids.get(str(conn.get("id")))
-            if not event_id:
-                continue
-            try:
-                _calendar_request(
-                    db,
-                    settings,
-                    "DELETE",
-                    f"calendars/primary/events/{event_id}",
-                    params={"sendUpdates": "none"},
-                    conn=conn,
-                )
-                event_ids.pop(str(conn.get("id")), None)
-                deleted_any = True
-            except _GoogleApiError as exc:
-                if _is_token_revoked_error(exc):
-                    _disable_integration_on_revoked(db, connection_id=str(conn.get("id")))
-                else:
-                    logger.exception(
-                        "Google Calendar delete failed (booking=%s, calendar=%s)",
-                        getattr(booking, "id", None),
-                        conn.get("name") or conn.get("id"),
-                    )
-            except Exception:
-                logger.exception(
-                    "Google Calendar delete failed (booking=%s, calendar=%s)",
-                    getattr(booking, "id", None),
-                    conn.get("name") or conn.get("id"),
-                )
-        primary = event_ids.get(str(connections[0].get("id"))) or None
-        booking.google_event_ids = dict(event_ids)
-        booking.google_event_id = primary
-        if deleted_any:
-            booking.google_updated_at = datetime.now(UTC)
-        _persist_dirty_connections(db, connections)
-        return primary, True
-
-    try:
-        body = _booking_event_body(booking, settings)
-    except (ValueError, TypeError) as exc:
-        logger.warning(
-            "Google Calendar sync skipped - invalid booking datetime (booking=%s, date=%r, time=%r): %s",
-            getattr(booking, "id", None),
-            getattr(booking, "date", None),
-            getattr(booking, "time", None),
-            exc,
-        )
-        return getattr(booking, "google_event_id", None), False
-
-    ok_any = False
+    body = _booking_event_body(booking, settings) if action == "upsert" else {}
+    tracking = tracking if tracking is not None else {}
+    cycle = tracking.get("cycle", "")
+    outcomes = dict(tracking.get("calendars") or {})
+    successful = True
+    changed = False
     for conn in connections:
-        conn_id = str(conn.get("id"))
-        event_id = event_ids.get(conn_id)
+        cid = str(conn["id"])
+        known = event_ids.get(cid)
+        candidate = _event_key(str(booking.id), cid, cycle)
+        previous = outcomes.get(cid, {})
+        if (previous.get("state") == "sent" and previous.get("action") == action
+                and previous.get("event") == known and previous.get("version") == tracking.get("version")):
+            continue
+        result = {"version": tracking.get("version"), "action": action, "state": "retry"}
+        outcomes[cid] = result
         try:
-            if event_id:
-                _calendar_request(
-                    db,
-                    settings,
-                    "PATCH",
-                    f"calendars/primary/events/{event_id}",
-                    params={"sendUpdates": "none"},
-                    body=body,
-                    conn=conn,
-                )
-                ok_any = True
+            if action == "delete":
+                uncertain = previous.get("candidate") or (candidate if tracking.get("uncertain") else None)
+                _event_delete(db, settings, conn, str(booking.id), known, uncertain)
+                event_ids.pop(cid, None)
+                changed |= bool(known or uncertain)
             else:
-                created = _calendar_request(
-                    db,
-                    settings,
-                    "POST",
-                    "calendars/primary/events",
-                    params={"sendUpdates": "none"},
-                    body=body,
-                    conn=conn,
-                )
-                new_id = created.get("id")
-                if new_id:
-                    event_ids[conn_id] = str(new_id)
-                    ok_any = True
-        except _GoogleApiError as exc:
-            if _is_token_revoked_error(exc):
-                logger.warning(
-                    "Google Calendar sync skipped - token revoked/expired "
-                    "(booking=%s, calendar=%s). Please reconnect. Details: %s",
-                    getattr(booking, "id", None),
-                    conn.get("name") or conn_id,
-                    exc.details or exc,
-                )
-                _disable_integration_on_revoked(db, connection_id=conn_id)
-            else:
-                logger.exception(
-                    "Google Calendar sync failed (booking=%s, calendar=%s)",
-                    getattr(booking, "id", None),
-                    conn.get("name") or conn_id,
-                )
-        except Exception:
-            logger.exception(
-                "Google Calendar sync failed (booking=%s, calendar=%s)",
-                getattr(booking, "id", None),
-                conn.get("name") or conn_id,
-            )
-
-    if ok_any:
+                result["candidate"] = candidate
+                event_ids[cid] = _event_write(db, settings, conn, str(booking.id), body, known, candidate)
+                changed = True
+            result.update(state="sent", event=event_ids.get(cid))
+            result.pop("candidate", None)
+        except Exception as exc:  # noqa: BLE001 — сохраняем результаты других календарей при сбое одного
+            successful = False
+            if isinstance(exc, _GoogleApiError):
+                result["status"] = exc.status
+                if _is_token_revoked_error(exc):
+                    _disable_integration_on_revoked(db, connection_id=cid)
+            logger.warning("Google Calendar %s failed (booking=%s calendar=%s error=%s)",
+                           action, booking.id, cid, type(exc).__name__)
+    tracking["calendars"] = outcomes
+    if changed:
         booking.google_updated_at = datetime.now(UTC)
-    primary = event_ids.get(str(connections[0].get("id"))) or None
+    primary = event_ids.get(str(connections[0]["id"]))
     booking.google_event_ids = dict(event_ids)
     booking.google_event_id = primary
     _persist_dirty_connections(db, connections)
-    return primary, ok_any
+    return primary, successful
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1499,8 +1480,25 @@ def _parse_event_text_loose(text: Any, service_names: list[str]) -> dict[str, st
 class _CalendarPage:
     """Справочники нужны только при разборе одной страницы ответа Google."""
 
-    def __init__(self, db: Any) -> None:
+    def __init__(
+        self, db: Any, connection_id: str = "", *, primary: bool = True,
+        event_ids: tuple[str, ...] = (),
+    ) -> None:
         self.db = db
+        self.connection_id = connection_id
+        self.primary = primary
+        self.event_ids = event_ids
+        self.imported: dict[str, Any] = {}
+        self._reserved = False
+
+    def reserve_import(self) -> None:
+        # Два запуска могут получить одну страницу от Google. Ждём перед
+        # поиском записей, чтобы увидеть уже сохранённые события конкурента.
+        if not self._reserved:
+            from .reminder_jobs import locked_state
+
+            locked_state(self.db, GOOGLE_CALENDAR_LAST_SYNC_KEY)
+            self._reserved = True
 
     @cached_property
     def service_names(self) -> list[str]:
@@ -1512,29 +1510,56 @@ class _CalendarPage:
     def secondary_booking_ids(self) -> dict[str, str]:
         from .models import Booking
 
-        candidates = (
-            self.db.query(Booking.id, Booking.google_event_ids)
-            .filter(Booking.google_event_ids.isnot(None))
-            .order_by(Booking.created_at.desc())
-            .limit(500)
+        candidates = self.db.query(Booking.id, Booking.google_event_ids).filter(
+            Booking.google_event_ids.isnot(None)
         )
+        # В списке Google не больше одной страницы. Ищем все её идентификаторы
+        # в нужном календаре, независимо от возраста заказа в CRM.
+        if self.connection_id and self.event_ids:
+            candidates = candidates.filter(
+                Booking.google_event_ids[self.connection_id].as_string().in_(self.event_ids)
+            )
         by_event: dict[str, str] = {}
-        for booking_id, mapping in candidates:
+        for booking_id, mapping in candidates.order_by(Booking.created_at.desc()).yield_per(500):
             if isinstance(mapping, dict):
-                for event_id in mapping.values():
-                    # При повторе идентификатора сохраняем самую новую запись.
-                    by_event.setdefault(str(event_id), booking_id)
+                values = (mapping.get(self.connection_id),) if self.connection_id else mapping.values()
+                for event_id in values:
+                    if event_id and (not self.event_ids or event_id in self.event_ids):
+                        by_event.setdefault(str(event_id), booking_id)
         return by_event
+
+    def linked_booking(self, booking_id: str, event_id: str) -> Any | None:
+        """Перепроверяем связь после ожидания параллельной правки или оплаты."""
+        from .models import Booking
+        from .record_integrity import lock_money_record
+
+        lock_money_record(self.db, Booking, booking_id)
+        booking = self.db.get(Booking, booking_id, populate_existing=True)
+        if booking is None:
+            return None
+        mapping = booking.google_event_ids
+        if self.connection_id and isinstance(mapping, dict) and mapping:
+            return booking if mapping.get(self.connection_id) == event_id else None
+        # До появления нескольких календарей хранилась только основная связь.
+        if self.primary and booking.google_event_id == event_id:
+            return booking
+        if not self.connection_id and isinstance(mapping, dict) and event_id in mapping.values():
+            return booking
+        return None
 
     def booking_by_google_event(self, event_id: str) -> Any | None:
         from .models import Booking
 
-        # Основной идентификатор может появиться в ходе обработки этой же страницы.
-        booking = self.db.query(Booking).filter(Booking.google_event_id == event_id).first()
-        if booking is not None:
-            return booking
+        if event_id in self.imported:
+            return self.imported[event_id]
+        if self.primary:
+            primary = self.db.query(Booking.id).filter(Booking.google_event_id == event_id).first()
+            if primary is not None:
+                booking = self.linked_booking(primary[0], event_id)
+                if booking is not None:
+                    return booking
         booking_id = self.secondary_booking_ids.get(event_id)
-        return self.db.get(Booking, booking_id) if booking_id is not None else None
+        return self.linked_booking(booking_id, event_id) if booking_id is not None else None
 
 
 def _event_updated_utc(event: dict[str, Any]) -> datetime | None:
@@ -1582,6 +1607,8 @@ def _update_booking_from_event(
     (или старее). Правка в Google всегда обновляет event.updated — тогда
     переносим.
     """
+    if getattr(booking, "deleted_at", None) is not None or booking.status in {"completed", "cancelled"}:
+        return
     if _event_is_stale(event, booking):
         return
 
@@ -1712,6 +1739,7 @@ def _create_booking_from_event(
     Возвращает True, если запись создана, False — если это дубль уже
     существующей активной записи клиента (созданной, например, из бота).
     """
+    from .client_archive import change_archive, phone_candidates, unique_phone_match
     from .models import Booking, Client
     from .schemas import normalize_phone_digits
 
@@ -1740,44 +1768,26 @@ def _create_booking_from_event(
     plate = fields.get("Номер") or loose.get("plate") or ""
     box = fields.get("Бокс") or ""
 
-    # Сопоставляем с уже известным клиентом: в первую очередь по телефону
-    # (точное совпадение, при неудаче — нормализованное сравнение), затем по
-    # имени. Найденного клиента НЕ дублируем, а пополняем карточку данными.
+    # Формат записи номера не определяет, кому принадлежит заказ.
+    # При совпадении нескольких номеров телефон остаётся на самом визите.
     db = page.db
-    client = None
-    if phone:
-        client = (
-            db.query(Client)
-            .filter(Client.phone == phone, Client.deleted_at.is_(None))
-            .first()
-        )
-        if client is None:
-            normalized = phone
-            for cand in (
-                db.query(Client)
-                .filter(Client.phone != "", Client.deleted_at.is_(None))
-                .all()
-            ):
-                try:
-                    if normalize_phone_digits(cand.phone) == normalized:
-                        client = cand
-                        break
-                except ValueError:
-                    continue
-    if client is None and client_name not in {"", "Из Google-календаря"}:
+    matches = phone_candidates(db, phone) if phone else []
+    client = unique_phone_match(db, phone, candidates=matches)
+    # При наличии другого номера совпадение имени не подтверждает личность.
+    if client is None and not phone_raw and client_name not in {"", "Из Google-календаря"}:
         same = (
             db.query(Client)
             .filter(Client.name == client_name, Client.deleted_at.is_(None))
             .all()
         )
-        if len(same) == 1:
+        if len(same) == 1 and same[0].archived_at is None:
             client = same[0]
 
     if client is None:
         client = Client(
             id=f"c-{uuid4()}",
             name=client_name,
-            phone=phone,
+            phone=phone if not matches else "",
             car=car,
             plate=plate,
             registered=True,
@@ -1820,10 +1830,13 @@ def _create_booking_from_event(
         car=car,
         plate=plate,
         source="google",
-        google_event_id=event.get("id"),
+        google_event_id=event.get("id") if page.primary else None,
+        google_event_ids={page.connection_id: event["id"]} if page.connection_id else None,
         google_updated_at=datetime.now(UTC),
     )
+    change_archive(db, client, False, "google")
     db.add(booking)
+    page.imported[event["id"]] = booking
     return True
 
 
@@ -1832,29 +1845,30 @@ def _apply_calendar_event(
 ) -> None:
     """Применить одно событие Google к CRM (создать/обновить/отменить)."""
     event_id = event.get("id")
-    if event.get("status") == "cancelled":
+    if not isinstance(event_id, str) or not event_id.strip():
+        logger.warning("Пропущено событие календаря без идентификатора")
+        return
+    page.reserve_import()
+    private = (event.get("extendedProperties") or {}).get("private") or {}
+    crm_booking_id = private.get("crmBookingId")
+    # Google выдаёт идентификаторы в пределах одного календаря. Для
+    # старой копии или чужого подключения совпадения crmBookingId недостаточно.
+    if crm_booking_id:
+        if not isinstance(crm_booking_id, str):
+            return
+        booking = page.linked_booking(crm_booking_id, event_id)
+        if booking is None:
+            return
+    else:
         booking = page.booking_by_google_event(event_id)
+    if booking is not None and booking.deleted_at is not None:
+        return
+    if event.get("status") == "cancelled":
         if booking is not None and booking.status not in {"completed", "cancelled"}:
             booking.status = "cancelled"
             result["cancelled"] += 1
         return
 
-    private = (event.get("extendedProperties") or {}).get("private") or {}
-    crm_booking_id = private.get("crmBookingId")
-    if crm_booking_id:
-        from .models import Booking
-
-        booking = page.db.get(Booking, crm_booking_id)
-        # Событие принадлежит нашей записи: переносим время в CRM, но только
-        # если событие действительно наше (google_event_id совпадает/пуст).
-        if booking is not None and booking.google_event_id in (None, event_id):
-            _update_booking_from_event(page, booking, event, settings)
-            if not booking.google_event_id:
-                booking.google_event_id = event_id
-            result["updated"] += 1
-        return
-
-    booking = page.booking_by_google_event(event_id)
     if booking is not None:
         _update_booking_from_event(page, booking, event, settings)
         result["updated"] += 1
@@ -1910,7 +1924,9 @@ def _empty_pull_result() -> dict[str, Any]:
     }
 
 
-def _pull_one_calendar(db: Any, settings: Settings, conn: dict[str, Any]) -> dict[str, Any]:
+def _pull_one_calendar(
+    db: Any, settings: Settings, conn: dict[str, Any], *, primary: bool = True,
+) -> dict[str, Any]:
     """Обратная синхронизация одного календаря. Возвращает свою статистику.
 
     result["ok"]=False при ошибке календаря; отозванный токен удаляет
@@ -1942,8 +1958,12 @@ def _pull_one_calendar(db: Any, settings: Settings, conn: dict[str, Any]) -> dic
                     db, settings, "GET", "calendars/primary/events",
                     params=query, conn=conn,
                 )
-                page_data = _CalendarPage(db)
-                for item in page.get("items", []):
+                items = page.get("items", [])
+                page_data = _CalendarPage(
+                    db, str(conn.get("id") or ""), primary=primary,
+                    event_ids=tuple(item["id"] for item in items if isinstance(item.get("id"), str)),
+                )
+                for item in items:
                     _apply_calendar_event(page_data, settings, item, result)
                 page_token = page.get("nextPageToken")
                 if not page_token:
@@ -1980,7 +2000,7 @@ def _pull_calendar_changes_impl(db: Any, settings: Settings) -> dict[str, Any]:
     for conn in connections:
         conn_label = str(conn.get("name") or conn.get("id") or "")
         try:
-            stats = _pull_one_calendar(db, settings, conn)
+            stats = _pull_one_calendar(db, settings, conn, primary=conn is connections[0])
         except _GoogleApiError as exc:
             if _is_token_revoked_error(exc):
                 logger.warning(

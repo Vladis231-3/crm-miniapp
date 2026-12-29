@@ -60,7 +60,8 @@ export function OutsourcerFields({
   const [adding, setAdding] = useState(false);
   const [newName, setNewName] = useState('');
   const [error, setError] = useState<string | null>(null);
-  useEffect(api.ensureLoaded, [api.ensureLoaded]);
+  const { ensureLoaded } = api;
+  useEffect(() => { ensureLoaded(); }, [ensureLoaded]);
   const options = api.outsourcers.filter((item) => item.active || item.id === outsourcerId);
   const left = (Number(price) || 0) - (Number(amount) || 0);
 
@@ -163,9 +164,10 @@ export function BookingOutsourceEditor({ api, booking, onSave, inputCls, sub, pr
     (sum, item) => sum + (item.priceMode === 'subtract' ? 0 : Number(item.price) || 0), 0,
   );
   const mainPrice = Math.max(0, (Number(booking.price) || 0) - additionalTotal);
+  const { ensureLoaded } = api;
   useEffect(() => {
-    if (booking.isOutsource && booking.outsourcerId) api.ensureLoaded();
-  }, [api.ensureLoaded, booking.isOutsource, booking.outsourcerId]);
+    if (booking.isOutsource && booking.outsourcerId) ensureLoaded();
+  }, [ensureLoaded, booking.isOutsource, booking.outsourcerId]);
   const missingName = api.status === 'loading' ? 'Загрузка…' : 'имя недоступно';
   const name = booking.outsourcerId
     ? api.outsourcers.find((item) => item.id === booking.outsourcerId)?.name || missingName

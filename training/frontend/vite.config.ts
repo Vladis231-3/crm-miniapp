@@ -91,7 +91,6 @@ export default defineConfig({
       'react-popper',
       'react-resizable-panels',
       'react-responsive-masonry',
-      'react-router',
       'react-slick',
       'recharts',
       'sonner',

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 
 import pytest
+
 from app.config import _normalize_database_url, get_settings
 
 

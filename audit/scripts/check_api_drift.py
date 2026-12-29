@@ -13,21 +13,26 @@ import re
 import sys
 from pathlib import Path
 
+if __package__:
+    from .route_matrix import route_nodes
+else:
+    from route_matrix import route_nodes
+
 REPO = Path(__file__).resolve().parents[2]
 FRONTEND_SRC = REPO / "frontend" / "src"
 CARWASH_SRC = REPO / "carwash" / "src"
+SHOWCASE_SRC = REPO / "Showcase" / "src"
+TRAINING_LANDING = REPO / "training" / "frontend" / "src" / "app" / "components" / "landing"
 MAIN = REPO / "backend" / "app" / "main.py"
 
 URL_RE = re.compile(r"""['"`](\/api\/[^'"`\s]*)['"`]""")
 METHOD_RE = re.compile(r"""method\s*:\s*['"](GET|POST|PUT|PATCH|DELETE)['"]""")
-NEXT_CALL_RE = re.compile(r"(apiRequest|apiDownload|fetch)\s*(?:<(?:[^<>]|<[^<>]*>)*>)?\s*\(")
-ROUTE_RE = re.compile(
-    r"""@(?:app|router)\.(get|post|put|delete|patch)\(\s*["']([^"']+)["']"""
-)
-# декоратор может быть разорван: @app.post(\n    "/api/...",\n ...
-ROUTE_MULTILINE_RE = re.compile(
-    r"""@app\.(get|post|put|delete|patch)\(\s*\n?\s*["']([^"']+)["']""",
-    re.MULTILINE,
+# Поддерживаем многострочные типы, в том числе Array<Omit<T, ...> & {...}>.
+_GENERICS = r"[^<>]*"
+for _ in range(3):
+    _GENERICS = rf"[^<>]*(?:<{_GENERICS}>[^<>]*)*"
+NEXT_CALL_RE = re.compile(
+    rf"\b(apiRequest|apiDownload|useFinanceQuery|financePath|payrollPath|fetch)\s*(?:<{_GENERICS}>)?\s*\("
 )
 
 
@@ -39,91 +44,95 @@ def normalize(path: str) -> str:
     return path
 
 
-def call_method(text: str, url_start: int, url_end: int) -> str:
-    """Метод из 2-го аргумента ТОГО ЖЕ вызова (скобочный баланс), иначе GET.
-
-    Если ближайший вызов начинается более чем на 3 строки выше URL
-    (URL собран в переменную динамически) — DYNAMIC, не вердикт.
-    """
-    # начало вызова — ближайший apiRequest(/fetch( слева
-    starts = [(m.start(), m.group(0)) for m in NEXT_CALL_RE.finditer(text[:url_start])]
-    if not starts:
-        return "GET"
-    call_pos = starts[-1][0]
-    url_line = text[:url_start].count("\n")
-    call_line = text[:call_pos].count("\n")
-    if url_line - call_line > 3:
-        return "DYNAMIC"
-    # пропустить имя вызова + опциональный дженерик <T> + пробелы до '('
-    k = call_pos
-    while k < len(text) and (text[k].isspace() or text[k].isalpha()):
-        k += 1
-    while k < len(text) and text[k].isspace():
-        k += 1
-    if k < len(text) and text[k] == "<":
-        depth_angle = 0
-        while k < len(text):
-            if text[k] == "<":
-                depth_angle += 1
-            elif text[k] == ">":
-                depth_angle -= 1
-                if depth_angle == 0:
-                    k += 1
-                    break
-            k += 1
-        while k < len(text) and text[k].isspace():
-            k += 1
-    # k теперь на '(' вызова (или около); страховка — ближайшая '(' вперёд
-    if k >= len(text) or text[k] != "(":
-        k = text.find("(", call_pos)
-    paren = 0
-    in_str: str | None = None
-    current: list[str] = []
-    args: list[str] = []
-    while k < len(text) and k < url_start + 2000:
+def request_args(text: str, url_start: int) -> tuple[str, str] | None:
+    """Найти второй аргумент того же вызова, включая вложенные объекты и функции."""
+    matches = list(NEXT_CALL_RE.finditer(text, max(0, url_start - 4096), url_start))
+    if not matches:
+        return None
+    call = matches[-1]
+    begin = call.end()
+    closing = {"(": ")", "[": "]", "{": "}"}
+    stack = [")"]
+    quote = ""
+    second = None
+    k = begin
+    while k < min(len(text), url_start + 8192):
         ch = text[k]
-        if in_str:
-            if ch == in_str and text[k - 1] != "\\":
-                in_str = None
+        if quote:
+            if ch == "\\":
+                k += 1
+            elif ch == quote:
+                quote = ""
         elif ch in "\"'`":
-            in_str = ch
-        elif ch == "(":
-            paren += 1
-        elif ch == ")":
-            paren -= 1
-            if paren == 0:
-                current.append(text[k])
-                args.append("".join(current))
-                break
-        elif ch == "," and paren == 1:
-            args.append("".join(current))
-            current = []
+            quote = ch
+        elif text.startswith("//", k):
+            k = text.find("\n", k + 2)
+            if k < 0:
+                return None
+        elif text.startswith("/*", k):
+            k = text.find("*/", k + 2)
+            if k < 0:
+                return None
             k += 1
-            continue
-        current.append(ch)
+        elif ch in closing:
+            stack.append(closing[ch])
+        elif ch in ")]}":
+            if stack.pop() != ch:
+                return None
+            if not stack:
+                if k <= url_start:
+                    return None
+                return call.group(1), text[second:k] if second is not None else ""
+        elif ch == "," and len(stack) == 1:
+            if k < url_start:
+                return None
+            if second is not None:
+                return call.group(1), text[second:k]
+            second = k + 1
         k += 1
-    if len(args) >= 2:
-        method_match = METHOD_RE.search(args[1])
-        if method_match:
-            return method_match.group(1)
+    return None
+
+
+def call_method(text: str, url_start: int, url_end: int) -> str:
+    """Для переменного URL или метода не подставляем GET из соседнего вызова."""
+    args = request_args(text, url_start)
+    if not args:
+        return "DYNAMIC"
+    name, options = args
+    if name in {"apiDownload", "useFinanceQuery", "financePath", "payrollPath"}:
+        return "GET"
+    if name == "apiRequest" and re.search(r"\bbody\s*:\s*JSON\s*\.\s*stringify\s*\(", options):
+        raise ValueError(f"Двойное кодирование {text[url_start:url_end]} в apiRequest")
+    method = METHOD_RE.search(options)
+    if method:
+        return method.group(1)
+    if re.search(r"\bmethod\b", options) or (options.strip() and not options.strip().startswith("{")):
+        return "DYNAMIC"
     return "GET"
 
 
 def frontend_calls() -> dict[tuple[str, str], list[str]]:
     """(METHOD, path) -> [file:line, ...]. Метод — из того же вызова."""
     found: dict[tuple[str, str], list[str]] = {}
-    for root in (FRONTEND_SRC, CARWASH_SRC):
+    for root in (FRONTEND_SRC, CARWASH_SRC, SHOWCASE_SRC, TRAINING_LANDING):
         if not root.exists():
             continue
         for path in sorted(root.rglob("*")):
             if path.suffix not in (".ts", ".tsx") or "node_modules" in path.parts:
                 continue
+            if ".test." in path.name or ".bak." in path.name:
+                continue
             text = path.read_text(encoding="utf-8", errors="replace")
             for match in URL_RE.finditer(text):
                 raw = match.group(1)
-                method = call_method(text, match.start(), match.end())
+                if re.search(r"(?:[!=]==?|[!=]=)\s*$", text[max(0, match.start() - 12):match.start()]):
+                    continue
+                loc = f"{path.relative_to(REPO).as_posix()}:{text[: match.start()].count(chr(10)) + 1}"
+                try:
+                    method = call_method(text, match.start(), match.end())
+                except ValueError as exc:
+                    raise ValueError(f"{loc} — {exc}") from exc
                 key = (method, normalize(raw))
-                loc = f"{path.relative_to(REPO)}:{text[: match.start()].count(chr(10)) + 1}"
                 found.setdefault(key, []).append(loc)
     return found
 
@@ -136,45 +145,12 @@ def backend_routes() -> dict[tuple[str, str], str]:
         for path in (REPO / "backend" / "app" / "routers").glob("*.py")
         if path.name != "__init__.py"
     )
-    for source in sources:
-        _routes_from_source(source, routes)
+    for method, path, node in route_nodes(sources):
+        key = (method, normalize(path) if path.startswith("/") else path)
+        if key in routes:
+            raise ValueError(f"Повтор маршрута {method} {path} в {routes[key]} и {node.name}")
+        routes[key] = node.name
     return routes
-
-
-def _routes_from_source(source, routes: dict[tuple[str, str], str]) -> None:
-    tree_lines = source.read_text(encoding="utf-8").splitlines()
-    # склеить разорванные декораторы: от "@app/router.<method>(" до баланса скобок
-    joined: list[str] = []
-    index = 0
-    while index < len(tree_lines):
-        line = tree_lines[index]
-        if re.match(r"""\s*@(app|router)\.(get|post|put|delete|patch)\(""", line):
-            depth = line.count("(") - line.count(")")
-            lookahead = 0
-            while depth > 0 and lookahead < 8 and index + lookahead + 1 < len(tree_lines):
-                lookahead += 1
-                line = line + " " + tree_lines[index + lookahead].strip()
-                depth = line.count("(") - line.count(")")
-            index += lookahead
-        joined.append(line)
-        index += 1
-    tree_lines = joined
-    current_handler = "?"
-    for index, line in enumerate(tree_lines):
-        match = re.match(r"\s*def (\w+)\(", line)
-        if match:
-            current_handler = match.group(1)
-        route = ROUTE_RE.search(line)
-        if route:
-            method, path = route.group(1).upper(), normalize(route.group(2))
-            # хендлер — ближайший def ниже декоратора
-            handler = current_handler
-            for following in tree_lines[index + 1 : index + 12]:
-                func = re.match(r"\s*def (\w+)\(", following)
-                if func:
-                    handler = func.group(1)
-                    break
-            routes[(method, path)] = handler
 
 
 def main() -> int:
@@ -211,7 +187,7 @@ def main() -> int:
     lines = [
         "# API drift — фронт↔бэк (статика, эвристика)",
         "",
-        f"Вызовов фронта: **{len(calls)}** (frontend + carwash; Showcase без API).",
+        f"Вызовов фронта: **{len(calls)}** (CRM, carwash, Showcase и учебный лендинг).",
         f"Роутов бэка: **{len(routes)}**.",
         "",
         f"## A. Вызовы без роута: {len(truly_broken)}",
@@ -223,7 +199,7 @@ def main() -> int:
         for (method, path), locs in truly_broken:
             lines.append(f"| {method} | `{path}` | {locs[0]} |")
     else:
-        lines.append("Чисто — все пути фронта резолвятся в роуты бэка.")
+        lines.append("Для всех распознанных вызовов найден маршрут.")
     lines += ["", f"## B. Метод не совпал: {len(method_mismatch)}", ""]
     if method_mismatch:
         lines.append("| Фронт | Роут имеет | Где |")
@@ -240,7 +216,7 @@ def main() -> int:
     for (method, path), handler in orphan_routes:
         lines.append(f"| {method} | `{path}` | {handler} |")
     lines += ["", f"## D. Динамические URL (вне вердикта): {len(dynamic)}", ""]
-    lines.append("URL собран в переменную — проверить вручную.")
+    lines.append("Метод или путь определяется во время выполнения. Нужна проверка запроса.")
     lines.append("")
     if dynamic:
         lines.append("| Path | Где |")
@@ -249,6 +225,7 @@ def main() -> int:
             lines.append(f"| `{path}` | {locs[0]} |")
     else:
         lines.append("Нет.")
+    out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(
         f"calls={len(calls)} routes={len(routes)} "
