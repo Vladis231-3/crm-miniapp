@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { ChevronDown, Star, Clock, Shield } from 'lucide-react';
 import type { ContentHero } from '../../context/AppContext';
 
@@ -38,7 +39,10 @@ function scrollToSection(action: string) {
 
 export function Hero({ content }: { content?: { hero?: ContentHero } | null }) {
   const h = content?.hero || FALLBACK_HERO;
-  const bg = h.backgroundImage || FALLBACK_HERO.backgroundImage;
+  const [unavailable, setUnavailable] = useState('');
+  const requested = content?.hero?.backgroundImage || '';
+  const useDefault = !requested || requested === unavailable || (!API_BASE && requested === FALLBACK_HERO.backgroundImage);
+  const bg = useDefault ? FALLBACK_HERO.backgroundImage : resolveImageUrl(requested);
   const stats = h.stats.length >= 3 ? h.stats : FALLBACK_HERO.stats;
 
   const { before, highlight, after } = h.title;
@@ -47,10 +51,16 @@ export function Hero({ content }: { content?: { hero?: ContentHero } | null }) {
     <section className="relative min-h-screen flex items-center overflow-hidden">
       <div className="absolute inset-0">
         <picture>
-          {bg === FALLBACK_HERO.backgroundImage && (!API_BASE || !content?.hero?.backgroundImage) && (
+          {useDefault && (
             <source type="image/webp" srcSet={`${heroSmall} 640w, ${heroLarge} 1088w`} sizes="(orientation: portrait) max(100vw, 76vh), 100vw" />
           )}
-          <img src={resolveImageUrl(bg)} alt="Профессиональный детейлинг" className="w-full h-full object-cover" />
+          <img
+            key={bg}
+            src={bg}
+            onError={useDefault ? undefined : () => setUnavailable(requested)}
+            alt="Профессиональный детейлинг"
+            className="w-full h-full object-cover"
+          />
         </picture>
         <div className="absolute inset-0 bg-gradient-to-r from-black/75 via-black/50 to-transparent" />
       </div>

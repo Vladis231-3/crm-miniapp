@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, ZoomIn } from 'lucide-react';
+import studioPhoto from '../../../assets/hero-1088.webp';
 import type { ContentWorks } from '../../context/AppContext';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
@@ -13,7 +14,7 @@ function resolveImageUrl(url: string): string {
 }
 
 const FALLBACK_WORKS: (ContentWorks & { span?: string })[] = [
-  { title: 'Полный детейлинг купе', description: 'Чёрный BMW M4  -  восстановление ЛКП, керамика 9H', image_url: 'https://downloader.disk.yandex.ru/preview/50d1901fe794bdd07b3b5399856df8e162c4d41cfb7abb083baabe710438d14b/6a57bb5d/ElQ6rI0Jt3lcY4oGt7v3tRzAUbAH0hFgGrDJCHcxCWSxemg8lQSVTV4--Tnua0OW1jGY3abBKuhxm77f9y_hZg%3D%3D?uid=0&filename=IMG_1270.JPG&disposition=inline&hash=&limit=0&content_type=image%2Fjpeg&owner_uid=0&tknv=v3&is_direct_zip_experiment=1&size=1901x930', span: 'col-span-2 row-span-2' },
+  { title: 'Мойка кузова', description: 'Белый BMW в студии ATMOSFERA', image_url: studioPhoto, span: 'col-span-2 row-span-2' },
   { title: 'Пенная обработка', description: 'Наружная мойка премиум-класса', image_url: 'https://images.unsplash.com/photo-1608506375591-b90e1f955e4b?crop=entropy&cs=tinysrgb&fit=max&fm=jpg&q=80&w=400', span: '' },
   { title: 'Детейлинг колёс', description: 'Полная чистка и покрытие шин', image_url: 'https://images.unsplash.com/photo-1565689876697-e467b6c54da2?crop=entropy&cs=tinysrgb&fit=max&fm=jpg&q=80&w=400', span: '' },
   { title: 'Кожаный салон', description: 'Химчистка и кондиционирование кожи', image_url: 'https://images.unsplash.com/photo-1605437241278-c1806d14a4d9?crop=entropy&cs=tinysrgb&fit=max&fm=jpg&q=80&w=400', span: '' },
@@ -23,7 +24,10 @@ const FALLBACK_WORKS: (ContentWorks & { span?: string })[] = [
 
 export function Works({ apiWorks }: { apiWorks: ContentWorks[] }) {
   const [lightbox, setLightbox] = useState<number | null>(null);
-  const items = apiWorks.length > 0 ? apiWorks.map(w => ({ ...w, span: '' })) : FALLBACK_WORKS;
+  const items = apiWorks.length > 0
+    ? apiWorks.map(w => ({ ...w, image_url: resolveImageUrl(w.image_url), span: '' }))
+    : FALLBACK_WORKS;
+  const selected = lightbox === null ? undefined : items[lightbox];
 
   return (
     <section id="gallery" className="py-20 bg-gray-50">
@@ -41,7 +45,7 @@ export function Works({ apiWorks }: { apiWorks: ContentWorks[] }) {
           {items.map((item, i) => (
             <motion.div
               key={i}
-              className={`relative overflow-hidden rounded-xl cursor-pointer group ${(item as any).span || ''}`}
+              className={`relative overflow-hidden rounded-xl cursor-pointer group ${item.span || ''}`}
               initial={{ opacity: 0, scale: 0.95 }}
               whileInView={{ opacity: 1, scale: 1 }}
               viewport={{ once: true }}
@@ -49,7 +53,7 @@ export function Works({ apiWorks }: { apiWorks: ContentWorks[] }) {
               onClick={() => setLightbox(i)}
             >
               <img
-                src={resolveImageUrl(item.image_url)}
+                src={item.image_url}
                 alt={item.title}
                 className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
                 loading="lazy"
@@ -66,7 +70,7 @@ export function Works({ apiWorks }: { apiWorks: ContentWorks[] }) {
       </div>
 
       <AnimatePresence>
-        {lightbox !== null && (
+        {selected && (
           <motion.div
             className="fixed inset-0 z-[100] bg-black/95 flex items-center justify-center p-6"
             initial={{ opacity: 0 }}
@@ -81,8 +85,8 @@ export function Works({ apiWorks }: { apiWorks: ContentWorks[] }) {
               <X className="w-8 h-8" />
             </button>
             <motion.img
-              src={resolveImageUrl(items[lightbox].image_url)}
-              alt={items[lightbox].title}
+              src={selected.image_url}
+              alt={selected.title}
               className="max-w-full max-h-full object-contain rounded-xl"
               initial={{ scale: 0.9, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
@@ -90,7 +94,7 @@ export function Works({ apiWorks }: { apiWorks: ContentWorks[] }) {
               onClick={(e) => e.stopPropagation()}
             />
             <div className="absolute bottom-8 left-0 right-0 text-center text-white/60 text-sm px-6">
-              {items[lightbox].title}{items[lightbox].description ? `  -  ${items[lightbox].description}` : ''}
+              {selected.title}{selected.description ? `  -  ${selected.description}` : ''}
             </div>
           </motion.div>
         )}

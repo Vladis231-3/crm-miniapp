@@ -1,10 +1,26 @@
 import importlib.util
 import os
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing
 from pathlib import Path
 
 import pytest
+
+
+def test_build_cli_redirects_russian_output_as_utf8(tmp_path):
+    script = Path(__file__).resolve().parents[2] / "desktop" / "build.py"
+    result = subprocess.run(
+        [sys.executable, str(script), "--help"],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONIOENCODING": "cp1252:strict"},
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
+    assert "Собрать сервер" in result.stdout.decode("utf-8")
 
 
 @pytest.fixture

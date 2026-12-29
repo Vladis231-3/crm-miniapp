@@ -53,6 +53,8 @@ def check_form(browser: Browser, client: TestClient, source: str) -> str:
     page = browser.new_page(viewport={"width": 390, "height": 844}, service_workers="block")
     page.set_default_timeout(12000)
     errors, requests, receipts, api_requests = [], [], [], []
+    obsolete_background = "/static/uploads/old-background.jpg"
+    attempted_background = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
 
     def handle(route: Route) -> None:
@@ -80,13 +82,23 @@ def check_form(browser: Browser, client: TestClient, source: str) -> str:
             route.fulfill(status=503 if len(receipts) == 1 else 200,
                           headers={"access-control-allow-origin": HOST},
                           json={"detail": "Temporary error"} if len(receipts) == 1 else response.json())
+        elif source == "crm" and path == "/api/content" and request.method == "GET":
+            content = client.get(path).json()
+            content["hero"]["backgroundImage"] = obsolete_background
+            content["hero"]["badgeText"] = "Проверка фотографии"
+            content["works"] = []
+            route.fulfill(json=content)
+        elif source == "crm" and path == obsolete_background:
+            # A missing legacy path may return the SPA document with HTTP 200.
+            attempted_background.append(path)
+            route.fulfill(status=200, content_type="text/html", body="<!doctype html>")
         elif path.startswith("/api/"):
             if request.method != "GET":
                 errors.append(f"Unexpected write {path}")
             route.fulfill(status=404, json={})
         elif url.netloc == "crm.invalid":
             candidate = (assets / path.lstrip("/")).resolve()
-            if path in {"/", "/about", "/help"}:
+            if path in {"/", "/about", "/help", "/works"}:
                 candidate = assets / "index.html"
             if candidate.is_relative_to(assets) and candidate.is_file():
                 route.fulfill(path=candidate)
@@ -113,6 +125,22 @@ def check_form(browser: Browser, client: TestClient, source: str) -> str:
         assert len(requests) == len(receipts) == 2 and requests[0] == requests[1]
         assert isinstance(requests[0], dict) and requests[0]["source"] == source
         assert requests[0]["clientRequestId"] and receipts[0] == receipts[1]
+        if source == "crm":
+            expect(page.get_by_text("Проверка фотографии", exact=True)).to_be_visible()
+            page.wait_for_function("""() => {
+                const img = document.querySelector('main picture img')
+                return img?.complete && img.naturalWidth > 0 && img.src.endsWith('/hero-bg.jpg')
+            }""")
+            assert attempted_background, "The original studio photo was never requested"
+            page.goto(HOST + "/works")
+            page.locator("#gallery .group").first.click()
+            page.wait_for_function("""() => {
+                const images = document.querySelectorAll('#gallery img')
+                const full = images[images.length - 1]
+                return images.length === 7 && images[0].naturalWidth > 0 &&
+                    full.naturalWidth > 0 && full.src === images[0].src &&
+                    full.src.startsWith(location.origin + '/assets/')
+            }""")
         if source == "training":
             api_requests.clear()
             for path in ("/help", "/about?help=1", "/"):

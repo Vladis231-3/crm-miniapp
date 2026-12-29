@@ -1,6 +1,6 @@
 # PROJECT_MAP — карта проекта
 
-> Автосгенерировано 2026-12-29 18:02 UTC. **НЕ РЕДАКТИРОВАТЬ ВРУЧНУЮ.**
+> Автосгенерировано 2026-12-29 18:19 UTC. **НЕ РЕДАКТИРОВАТЬ ВРУЧНУЮ.**
 
 **Обновление:**
 
@@ -14,7 +14,7 @@ python scripts/generate_project_map.py --install-hook  # git pre-commit хук (
 
 - Файлов кода: **611**
 - Декораторов FastAPI: **181**
-- Строк кода: **183 421**
+- Строк кода: **183 484**
 - По расширениям: `.js`: 5, `.mjs`: 6, `.py`: 198, `.ts`: 74, `.tsx`: 328
 
 ## Архитектура
@@ -3333,23 +3333,24 @@ concept1.0/
 - `def test_overview_groups_charges_and_respects_closed_months(deposits, plan, payable):` (стр. 115)
 - `def test_overview_closed_month_without_operations_uses_snapshot(deposits):` (стр. 135)
 
-### backend/tests/test_desktop_storage.py (187 строк)
+### backend/tests/test_desktop_storage.py (203 строк)
 
-Классы и функции (13):
+Классы и функции (14):
 
-- `def storage(tmp_path, monkeypatch):` (стр. 11)
-- `def make_crm(db_file, initial_start='2030-01-03T08:00:00'):` (стр. 26)
-- `def test_separate_unpackings_resolve_to_one_database_and_uploads(storage, tmp_path, monkeypatch):` (стр. 37)
-- `def test_rejects_missing_database_after_successful_install(storage, tmp_path):` (стр. 56)
-- `def test_explicit_folder_and_external_database_take_precedence(storage, tmp_path, monkeypatch):` (стр. 64)
-- `def test_legacy_or_unwritable_paths_never_start_with_empty_database(storage, tmp_path, monkeypatch):` (стр. 78)
-- `def test_legacy_or_unwritable_paths_never_start_with_empty_database.denied(**_kwargs):` (стр. 90)
-- `def test_explicit_sqlite_missing_or_truncated_never_reinitialized(storage, tmp_path, monkeypatch, placeholder):` (стр. 100)
-- `def test_whole_database_directory_missing_after_first_run(storage, tmp_path, monkeypatch):` (стр. 115)
-- `def test_unpaired_sqlite_files_prevent_silent_recreation(storage, tmp_path, suffix):` (стр. 128)
-- `def test_server_database_does_not_require_local_sqlite(storage, tmp_path, monkeypatch):` (стр. 139)
-- `def test_different_nonempty_database_never_reinitialized(storage, tmp_path, replacement):` (стр. 149)
-- `def test_disappearing_external_directory_uses_program_marker(storage, tmp_path, monkeypatch):` (стр. 177)
+- `def test_build_cli_redirects_russian_output_as_utf8(tmp_path):` (стр. 12)
+- `def storage(tmp_path, monkeypatch):` (стр. 27)
+- `def make_crm(db_file, initial_start='2030-01-03T08:00:00'):` (стр. 42)
+- `def test_separate_unpackings_resolve_to_one_database_and_uploads(storage, tmp_path, monkeypatch):` (стр. 53)
+- `def test_rejects_missing_database_after_successful_install(storage, tmp_path):` (стр. 72)
+- `def test_explicit_folder_and_external_database_take_precedence(storage, tmp_path, monkeypatch):` (стр. 80)
+- `def test_legacy_or_unwritable_paths_never_start_with_empty_database(storage, tmp_path, monkeypatch):` (стр. 94)
+- `def test_legacy_or_unwritable_paths_never_start_with_empty_database.denied(**_kwargs):` (стр. 106)
+- `def test_explicit_sqlite_missing_or_truncated_never_reinitialized(storage, tmp_path, monkeypatch, placeholder):` (стр. 116)
+- `def test_whole_database_directory_missing_after_first_run(storage, tmp_path, monkeypatch):` (стр. 131)
+- `def test_unpaired_sqlite_files_prevent_silent_recreation(storage, tmp_path, suffix):` (стр. 144)
+- `def test_server_database_does_not_require_local_sqlite(storage, tmp_path, monkeypatch):` (стр. 155)
+- `def test_different_nonempty_database_never_reinitialized(storage, tmp_path, replacement):` (стр. 165)
+- `def test_disappearing_external_directory_uses_program_marker(storage, tmp_path, monkeypatch):` (стр. 193)
 
 ### backend/tests/test_double_booking.py (165 строк)
 
@@ -6002,18 +6003,20 @@ concept1.0/
 - `Footer` (стр. 3)
 - `year` (стр. 4) — локальный
 
-### frontend/src/app/components/landing/Hero.tsx (122 строк)
+### frontend/src/app/components/landing/Hero.tsx (132 строк)
 
-- `API_BASE` (стр. 7) — локальный
-- `resolveImageUrl` (стр. 9) — локальный
-- `STAT_ICONS` (стр. 32) — локальный
-- `scrollToSection` (стр. 34) — локальный
-- `id` (стр. 35) — локальный
-- `Hero` (стр. 39)
-- `h` (стр. 40) — локальный
-- `bg` (стр. 41) — локальный
-- `stats` (стр. 42) — локальный
-- `Icon` (стр. 98) — локальный
+- `API_BASE` (стр. 8) — локальный
+- `resolveImageUrl` (стр. 10) — локальный
+- `STAT_ICONS` (стр. 33) — локальный
+- `scrollToSection` (стр. 35) — локальный
+- `id` (стр. 36) — локальный
+- `Hero` (стр. 40)
+- `h` (стр. 41) — локальный
+- `requested` (стр. 43) — локальный
+- `useDefault` (стр. 44) — локальный
+- `bg` (стр. 45) — локальный
+- `stats` (стр. 46) — локальный
+- `Icon` (стр. 108) — локальный
 
 ### frontend/src/app/components/landing/LandingPage.tsx (44 строк)
 
@@ -6056,12 +6059,13 @@ concept1.0/
 - `reviews` (стр. 3) — локальный
 - `Testimonials` (стр. 10)
 
-### frontend/src/app/components/landing/Works.tsx (100 строк)
+### frontend/src/app/components/landing/Works.tsx (104 строк)
 
-- `API_BASE` (стр. 6) — локальный
-- `resolveImageUrl` (стр. 8) — локальный
-- `Works` (стр. 24)
-- `items` (стр. 26) — локальный
+- `API_BASE` (стр. 7) — локальный
+- `resolveImageUrl` (стр. 9) — локальный
+- `Works` (стр. 25)
+- `items` (стр. 27) — локальный
+- `selected` (стр. 30) — локальный
 
 ### frontend/src/app/components/landing/WorksPage.tsx (39 строк)
 
@@ -8814,7 +8818,7 @@ concept1.0/
 
 ## Desktop (PyInstaller)
 
-### desktop/build.py (113 строк)
+### desktop/build.py (118 строк)
 
 Классы и функции (5):
 
@@ -10977,6 +10981,11 @@ concept1.0/
 
 ## Недавно изменённые файлы
 
+- `audit/scripts/check_contact_flows.py` (2026-12-29 18:17 UTC)
+- `frontend/src/app/components/landing/Hero.tsx` (2026-12-29 18:17 UTC)
+- `frontend/src/app/components/landing/Works.tsx` (2026-12-29 18:17 UTC)
+- `backend/tests/test_desktop_storage.py` (2026-12-29 18:11 UTC)
+- `desktop/build.py` (2026-12-29 18:11 UTC)
 - `DEPLOY_VERCEL.md` (2026-12-29 18:02 UTC)
 - `docs/BACKUP_RESTORE.md` (2026-12-29 18:02 UTC)
 - `backend/app/main.py` (2026-12-29 17:59 UTC)
@@ -10987,8 +10996,3 @@ concept1.0/
 - `audit/scripts/check_test_isolation.py` (2026-12-29 16:02 UTC)
 - `backend/tests/conftest.py` (2026-12-29 16:02 UTC)
 - `backend/tests/test_broadcast_edge_cases.py` (2026-12-29 16:02 UTC)
-- `backend/tests/isolation.py` (2026-12-29 16:02 UTC)
-- `.github/workflows/ci.yml` (2026-12-29 15:01 UTC)
-- `scripts/generate_project_map.py` (2026-12-29 15:01 UTC)
-- `scripts/tests/test_project_map.py` (2026-12-29 15:00 UTC)
-- `.gitignore` (2026-12-29 14:50 UTC)

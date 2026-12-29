@@ -108,6 +108,11 @@ def build(portable: bool) -> None:
 
 
 if __name__ == "__main__":
+    # В канале npm/CI системная cp1252 не кодирует русский текст и пути.
+    # PYTHONUTF8 в build() действует только на дочерние процессы.
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and not stream.isatty():
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     parser = argparse.ArgumentParser()
     parser.add_argument("--portable", action="store_true", help="Собрать сервер для portable/start.bat")
     build(parser.parse_args().portable)
